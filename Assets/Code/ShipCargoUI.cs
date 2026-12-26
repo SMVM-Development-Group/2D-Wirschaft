@@ -218,7 +218,7 @@ public class ShipCargoUI : MonoBehaviour
         hpFillRT.offsetMin = new Vector2(2f, 2f);
         hpFillRT.offsetMax = new Vector2(-2f, -2f);
         hpFill = hpFillRT.gameObject.AddComponent<Image>();
-        hpFill.sprite = UITheme.RoundedSmallSprite;
+        hpFill.sprite = UITheme.GlossyBarSprite;
         hpFill.type = Image.Type.Filled;
         hpFill.fillMethod = Image.FillMethod.Horizontal;
         hpFill.color = UITheme.AccentGreenHi;

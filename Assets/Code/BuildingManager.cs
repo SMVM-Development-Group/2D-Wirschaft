@@ -9,7 +9,8 @@ public enum PlacementRule { LandOnly, WaterOnly, Pier, Ship }
 
 /// <summary>
 /// Manages building/pier/ship instantiation, grid occupancy (with proper unregister!),
-/// fast O(log N) binary-heap A* land & full-map water pathfinding, and Photon building sync.
+/// fast O(log N) binary-heap A* land & 8-direction diagonal water pathfinding with FindNearestWaterCell,
+/// FogMemory integration for remote structures, and Photon building sync.
 /// </summary>
 public class BuildingManager : MonoBehaviour, IOnEventCallback
 {
@@ -26,11 +27,15 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
     [Header("Ship Settings")]
     public int defaultShipLevel = 1;
-    public float maxSailDistance = 120f;
+    public float maxSailDistance = 140f;
     public int shipPathSearchRadius = 60;
 
     private static BuildingData runtimeMainWarehouseData;
     private static BuildingData runtimeColonyWarehouseData;
+
+    public static int MapCellLimit => GridManager.Instance != null
+        ? Mathf.CeilToInt(GridManager.Instance.HalfGridSize)
+        : 500;
 
     private void Awake()
     {
@@ -80,15 +85,15 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return occupiedBuildingCells.Contains(g) || stegByGrid.ContainsKey(g);
     }
 
-    public static bool IsStegAt(Vector2 pos)
-    {
-        return stegByGrid.ContainsKey(ToGrid(pos));
-    }
+    public static bool IsStegAt(Vector2 pos) => stegByGrid.ContainsKey(ToGrid(pos));
 
+    /// <summary>
+    /// Land or piers ONLY — villagers and soldiers never wade into water!
+    /// </summary>
     public static bool IsWalkable(Vector2 pos)
     {
         Vector2Int grid = ToGrid(pos);
-        return IslandManager.IsLand(grid) || IslandManager.IsShallowWater(grid) || stegByGrid.ContainsKey(grid);
+        return IslandManager.IsLand(grid) || stegByGrid.ContainsKey(grid);
     }
 
     public static bool CanPlacePierAt(Vector2Int grid)
@@ -112,9 +117,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
     }
 
-    /// <summary>
-    /// Properly frees occupied grid cells when a building is demolished/destroyed or a ship leaves dock.
-    /// </summary>
     public static void UnregisterOccupancy(Vector2 center, int width, int height)
     {
         float startX = -(width - 1) / 2f;
@@ -129,7 +131,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
     }
 
-    // ── Steg / Pier Management ───────────────────────────────────────────────
+    // ── Steg / Pier Management (Compatible with dev-franzose Steg.cs!) ───────
 
     public static void RegisterSteg(Steg s)
     {
@@ -147,6 +149,18 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             stegByGrid.Remove(s.GridPosition);
         }
         occupiedBuildingCells.Remove(s.GridPosition);
+    }
+
+    public static void StegGridChanged(Steg s, Vector2Int oldGrid, Vector2Int newGrid)
+    {
+        if (s == null) return;
+        if (stegByGrid.TryGetValue(oldGrid, out Steg existing) && existing == s)
+        {
+            stegByGrid.Remove(oldGrid);
+            occupiedBuildingCells.Remove(oldGrid);
+        }
+        stegByGrid[newGrid] = s;
+        occupiedBuildingCells.Add(newGrid);
     }
 
     public static void RemoveStegAtGrid(Vector2Int grid, bool broadcast = true)
@@ -192,15 +206,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
 
         go.name = $"Steg_{grid.x}_{grid.y}";
+        Steg steg = go.GetComponent<Steg>() ?? go.AddComponent<Steg>();
 
-        // Auto-attach Steg component if stegPrefab lacks it (fixes 100% pier build failure!)
-        Steg steg = go.GetComponent<Steg>();
-        if (steg == null)
-        {
-            steg = go.AddComponent<Steg>();
-        }
-
-        // Normalize visual scale to 1x1 cell
         SpriteRenderer sr = go.GetComponentInChildren<SpriteRenderer>();
         if (sr != null && sr.sprite != null)
         {
@@ -215,8 +222,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
 
         steg.Initialize(new Vector3(grid.x, grid.y, -0.21f));
-        RegisterSteg(steg);
         occupiedBuildingCells.Add(grid);
+        if (!isLocal) FogMemory.Add(go);
         return true;
     }
 
@@ -280,10 +287,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
                stegByGrid.ContainsKey(grid + Vector2Int.down);
     }
 
-    /// <summary>
-    /// BFS along connected pier cells to find the island ID that supports this pier chain.
-    /// Returns -1 if not connected to any land.
-    /// </summary>
     public static int GetPierConnectedIslandId(Vector2Int startPierCell)
     {
         Vector2Int[] dirs = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
@@ -300,10 +303,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
                 Vector2Int n = cur + dirs[i];
                 int islandId = IslandManager.GetIslandIdAt(n);
                 if (islandId >= 0) return islandId;
-                if (stegByGrid.ContainsKey(n) && visited.Add(n))
-                {
-                    q.Enqueue(n);
-                }
+                if (stegByGrid.ContainsKey(n) && visited.Add(n)) q.Enqueue(n);
             }
         }
         return -1;
@@ -313,9 +313,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     {
         List<Vector2Int> positions = new List<Vector2Int>(stegByGrid.Count);
         foreach (var kvp in stegByGrid)
-        {
             if (kvp.Value != null) positions.Add(kvp.Key);
-        }
         return positions;
     }
 
@@ -347,28 +345,16 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     public BuildingData GetBuildingDataByName(string name)
     {
         if (string.IsNullOrEmpty(name)) return null;
-
-        if (name == "Lagerhaus")
-        {
-            return GetOrCreateColonyWarehouseData();
-        }
-
-        if (name == "Hauptlager")
-        {
-            return GetOrCreateMainWarehouseData();
-        }
+        if (name == "Lagerhaus") return GetOrCreateColonyWarehouseData();
+        if (name == "Hauptlager") return GetOrCreateMainWarehouseData();
 
         BuildingData[] allData = Resources.FindObjectsOfTypeAll<BuildingData>();
         foreach (var d in allData)
-        {
             if (d != null && d.buildingName == name) return d;
-        }
 
         BuildingData[] resourceData = Resources.LoadAll<BuildingData>("BuildingData");
         foreach (var d in resourceData)
-        {
             if (d != null && d.buildingName == name) return d;
-        }
 
         return null;
     }
@@ -382,16 +368,11 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             runtimeMainWarehouseData.placementRule = PlacementRule.LandOnly;
             runtimeMainWarehouseData.width = 3;
             runtimeMainWarehouseData.height = 3;
-            runtimeMainWarehouseData.woodCost = 0;
-            runtimeMainWarehouseData.stoneCost = 0;
             runtimeMainWarehouseData.buildTime = 1f;
-            runtimeMainWarehouseData.requiredWorkers = 0;
-            runtimeMainWarehouseData.workersNeeded = 0;
             runtimeMainWarehouseData.sleepCapacity = 6;
             runtimeMainWarehouseData.maxHP = 2000;
             runtimeMainWarehouseData.isWarehouseType = true;
             runtimeMainWarehouseData.fogRevealRadius = 18f;
-            runtimeMainWarehouseData.canBuildOnOtherIslands = false;
         }
         return runtimeMainWarehouseData;
     }
@@ -408,11 +389,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             runtimeColonyWarehouseData.height = 3;
             runtimeColonyWarehouseData.woodCost = 20;
             runtimeColonyWarehouseData.stoneCost = 10;
-            runtimeColonyWarehouseData.ironCost = 0;
-            runtimeColonyWarehouseData.goldCost = 0;
             runtimeColonyWarehouseData.buildTime = 8f;
             runtimeColonyWarehouseData.requiredWorkers = 2;
-            runtimeColonyWarehouseData.workersNeeded = 0;
             runtimeColonyWarehouseData.sleepCapacity = 4;
             runtimeColonyWarehouseData.maxHP = 1200;
             runtimeColonyWarehouseData.isWarehouseType = true;
@@ -442,15 +420,9 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         bool resolvedLocal = resolvedOwner == NetEvents.LocalActorNumber;
         int resolvedNetId = netIdOverride > 0 ? netIdOverride : NetEvents.AllocateNetId();
 
-        GameObject building;
-        if (data.prefab != null)
-        {
-            building = Instantiate(data.prefab, new Vector3(position.x, position.y, -0.21f), Quaternion.identity);
-        }
-        else
-        {
-            building = CreateWarehouseQuad(position);
-        }
+        GameObject building = data.prefab != null
+            ? Instantiate(data.prefab, new Vector3(position.x, position.y, -0.21f), Quaternion.identity)
+            : CreateWarehouseQuad(position);
 
         building.name = $"{data.buildingName}_{resolvedNetId}";
         building.transform.rotation = Quaternion.Euler(0f, 0f, rotationDegrees);
@@ -486,9 +458,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         float scaleY = (rot == 90 || rot == 270) ? (occupiedWidth / naturalH) : (occupiedHeight / naturalH);
         building.transform.localScale = new Vector3(scaleX, scaleY, 1f);
 
-        // Clean BoxCollider2D sized to exact local-space bounds (matches footprint!)
-        BoxCollider2D box = building.GetComponent<BoxCollider2D>();
-        if (box == null) box = building.AddComponent<BoxCollider2D>();
+        BoxCollider2D box = building.GetComponent<BoxCollider2D>() ?? building.AddComponent<BoxCollider2D>();
         box.size = new Vector2(naturalW, naturalH);
 
         BuildingInstance instance = building.AddComponent<BuildingInstance>();
@@ -516,7 +486,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         {
             Steg steg = building.GetComponent<Steg>() ?? building.AddComponent<Steg>();
             steg.Initialize(new Vector3(position.x, position.y, -0.21f));
-            RegisterSteg(steg);
         }
 
         if (data.placementRule == PlacementRule.Ship)
@@ -533,15 +502,19 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             ship.SyncFromData();
         }
 
-        if (data.isDefenseTower)
+        if (data.isDefenseTower && building.GetComponent<DefenseTower>() == null)
         {
-            if (building.GetComponent<DefenseTower>() == null)
-                building.AddComponent<DefenseTower>();
+            building.AddComponent<DefenseTower>();
         }
 
         FogRevealer revealer = building.GetComponent<FogRevealer>() ?? building.AddComponent<FogRevealer>();
         revealer.isLocalPlayer = resolvedLocal;
         revealer.radius = data.fogRevealRadius > 0f ? data.fogRevealRadius : 7f;
+
+        if (!resolvedLocal)
+        {
+            FogMemory.Add(building);
+        }
 
         instance.ApplyOwnerVisualTint();
         RegisterOccupancy(position, occupiedWidth, occupiedHeight);
@@ -552,7 +525,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     {
         int resolvedOwner = ownerActor > 0 ? ownerActor : (isLocal ? NetEvents.LocalActorNumber : 99);
         bool resolvedLocal = resolvedOwner == NetEvents.LocalActorNumber;
-        // Deterministic netId for each player's main warehouse so all clients agree without extra messages!
         int deterministicNetId = resolvedOwner * 100000 + 99999;
 
         BuildingInstance existing = BuildingInstance.FindByNetId(deterministicNetId);
@@ -563,7 +535,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         warehouse.name = resolvedLocal ? $"MyWarehouse_{resolvedOwner}" : $"EnemyWarehouse_{resolvedOwner}";
         warehouse.transform.localScale = new Vector3(3f, 3f, 1f);
 
-        // Exact 3x3 world-space collider (1x1 local * 3x3 scale = 3x3 world, NOT 9x9!)
         BoxCollider2D box = warehouse.AddComponent<BoxCollider2D>();
         box.size = Vector2.one;
 
@@ -591,6 +562,11 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         lodging.footprintWidthOverride = 3;
         lodging.footprintHeightOverride = 3;
         lodging.ApplyOwnerVisualTint();
+
+        if (!resolvedLocal)
+        {
+            FogMemory.Add(warehouse);
+        }
 
         RegisterOccupancy(position, 3, 3);
         WarehouseManager.Instance?.RegisterWarehouse(wh);
@@ -621,9 +597,9 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return quad;
     }
 
-    // ── Fast Binary-Heap A* Pathfinding (Land & Full-Map Water) ──────────────
+    // ── Fast Binary-Heap A* Pathfinding (Land & 8-Dir Diagonal Water!) ───────
 
-    public static List<Vector2> FindPath(Vector2 start, Vector2 destination, int maxIterations = 6000)
+    public static List<Vector2> FindPath(Vector2 start, Vector2 destination, int maxIterations = 8000)
     {
         List<Vector2> empty = new List<Vector2>();
         Vector2Int startGrid = ToGrid(start);
@@ -637,6 +613,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
         Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
         Dictionary<Vector2Int, float> costSoFar = new Dictionary<Vector2Int, float> { [startGrid] = 0f };
+        HashSet<Vector2Int> closed = new HashSet<Vector2Int>();
         Vector2Int[] dirs = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
 
         int iterations = 0;
@@ -644,6 +621,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         {
             Vector2Int current = frontier.Pop();
             if (current == destGrid) return ReconstructPath(cameFrom, destGrid);
+            if (!closed.Add(current)) continue;
 
             float currentCost = costSoFar[current];
             for (int i = 0; i < 4; i++)
@@ -651,56 +629,117 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
                 Vector2Int next = current + dirs[i];
                 if (!IsWalkable(next)) continue;
 
-                float stepCost = IslandManager.IsShallowWater(next) ? 3f : 1f;
-                float newCost = currentCost + stepCost;
+                float newCost = currentCost + 1f;
                 if (costSoFar.TryGetValue(next, out float existing) && newCost >= existing) continue;
 
                 costSoFar[next] = newCost;
                 cameFrom[next] = current;
-                frontier.Push(next, newCost + Manhattan(next, destGrid));
+                frontier.Push(next, newCost + Manhattan(next, destGrid) * 1.001f);
             }
         }
 
         return empty;
     }
 
-    public static List<Vector2> FindWaterPath(Vector2 start, Vector2 destination, int maxIterations = 8000)
+    /// <summary>
+    /// BFS to snap a land coordinate to the nearest reachable water cell (from dev-franzose!).
+    /// </summary>
+    public static Vector2Int FindNearestWaterCell(Vector2Int from, int maxRadius = 150)
+    {
+        if (!IslandManager.IsLand(from)) return from;
+
+        Queue<Vector2Int> queue = new Queue<Vector2Int>();
+        HashSet<Vector2Int> visited = new HashSet<Vector2Int>();
+        queue.Enqueue(from);
+        visited.Add(from);
+
+        Vector2Int[] dirs =
+        {
+            new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1),
+            new Vector2Int(1, 1), new Vector2Int(-1, 1), new Vector2Int(1, -1), new Vector2Int(-1, -1)
+        };
+
+        while (queue.Count > 0)
+        {
+            Vector2Int curr = queue.Dequeue();
+            if (Mathf.Abs(curr.x - from.x) > maxRadius || Mathf.Abs(curr.y - from.y) > maxRadius) continue;
+
+            for (int i = 0; i < dirs.Length; i++)
+            {
+                Vector2Int n = curr + dirs[i];
+                if (visited.Add(n))
+                {
+                    if (!IslandManager.IsLand(n)) return n;
+                    queue.Enqueue(n);
+                }
+            }
+        }
+        return from;
+    }
+
+    /// <summary>
+    /// 8-Direction Octile A* water pathfinding with corner-cutting prevention & automatic shore-snapping!
+    /// </summary>
+    public static List<Vector2> FindWaterPath(Vector2 start, Vector2 destination, int maxIterations = 60000)
     {
         Vector2Int startGrid = ToGrid(start);
         Vector2Int destGrid = ToGrid(destination);
         List<Vector2> empty = new List<Vector2>();
 
-        if (startGrid == destGrid) { empty.Add(destination); return empty; }
-        if (IslandManager.IsLand(destGrid)) return empty;
+        if (IslandManager.IsLand(startGrid)) startGrid = FindNearestWaterCell(startGrid);
+        if (IslandManager.IsLand(destGrid)) destGrid = FindNearestWaterCell(destGrid);
 
-        int bound = GridManager.Instance != null ? Mathf.CeilToInt(GridManager.Instance.HalfGridSize) : 500;
+        if (startGrid == destGrid)
+        {
+            empty.Add(new Vector2(destGrid.x, destGrid.y));
+            return empty;
+        }
 
+        int bound = MapCellLimit;
         MinHeap frontier = new MinHeap();
         frontier.Push(startGrid, 0f);
 
         Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
         Dictionary<Vector2Int, float> costSoFar = new Dictionary<Vector2Int, float> { [startGrid] = 0f };
-        Vector2Int[] dirs = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
+        HashSet<Vector2Int> closed = new HashSet<Vector2Int>();
+
+        Vector2Int[] dirs =
+        {
+            new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1),
+            new Vector2Int(1, 1), new Vector2Int(-1, 1), new Vector2Int(1, -1), new Vector2Int(-1, -1)
+        };
+        float[] stepCosts = { 1f, 1f, 1f, 1f, 1.4142f, 1.4142f, 1.4142f, 1.4142f };
 
         int iterations = 0;
         while (frontier.Count > 0 && iterations++ < maxIterations)
         {
             Vector2Int current = frontier.Pop();
             if (current == destGrid) return ReconstructPath(cameFrom, destGrid);
+            if (!closed.Add(current)) continue;
 
             float currentCost = costSoFar[current];
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < dirs.Length; i++)
             {
                 Vector2Int next = current + dirs[i];
                 if (next.x < -bound || next.x > bound || next.y < -bound || next.y > bound) continue;
                 if (IslandManager.IsLand(next)) continue;
 
-                float newCost = currentCost + 1f;
+                // Prevent cutting across diagonal land corners
+                if (i >= 4)
+                {
+                    if (IslandManager.IsLand(new Vector2Int(current.x + dirs[i].x, current.y)) ||
+                        IslandManager.IsLand(new Vector2Int(current.x, current.y + dirs[i].y)))
+                    {
+                        continue;
+                    }
+                }
+
+                float newCost = currentCost + stepCosts[i];
                 if (costSoFar.TryGetValue(next, out float existing) && newCost >= existing) continue;
 
                 costSoFar[next] = newCost;
                 cameFrom[next] = current;
-                frontier.Push(next, newCost + Manhattan(next, destGrid));
+                frontier.Push(next, newCost + OctileDistance(next, destGrid) * 1.001f);
             }
         }
 
@@ -721,9 +760,13 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return path;
     }
 
-    private static float Manhattan(Vector2Int a, Vector2Int b)
+    private static float Manhattan(Vector2Int a, Vector2Int b) => Mathf.Abs(a.x - b.x) + Mathf.Abs(a.y - b.y);
+
+    private static float OctileDistance(Vector2Int a, Vector2Int b)
     {
-        return Mathf.Abs(a.x - b.x) + Mathf.Abs(a.y - b.y);
+        int dx = Mathf.Abs(a.x - b.x);
+        int dy = Mathf.Abs(a.y - b.y);
+        return (dx + dy) + (1.4142f - 2f) * Mathf.Min(dx, dy);
     }
 
     public static HashSet<Vector2Int> FloodFillIsland(Vector2Int start, int maxCells = 10000)
@@ -752,9 +795,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return island;
     }
 
-    /// <summary>
-    /// Proper O(log N) binary min-heap replacing the slow O(N) list scan.
-    /// </summary>
     private sealed class MinHeap
     {
         private readonly List<(Vector2Int node, float priority)> heap = new List<(Vector2Int, float)>(128);
@@ -768,9 +808,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             {
                 int parent = (i - 1) >> 1;
                 if (heap[parent].priority <= heap[i].priority) break;
-                var tmp = heap[parent];
-                heap[parent] = heap[i];
-                heap[i] = tmp;
+                var tmp = heap[parent]; heap[parent] = heap[i]; heap[i] = tmp;
                 i = parent;
             }
         }
@@ -788,17 +826,12 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
                 int left = (i << 1) + 1;
                 int right = left + 1;
                 int smallest = i;
-
                 if (left < heap.Count && heap[left].priority < heap[smallest].priority) smallest = left;
                 if (right < heap.Count && heap[right].priority < heap[smallest].priority) smallest = right;
                 if (smallest == i) break;
-
-                var tmp = heap[i];
-                heap[i] = heap[smallest];
-                heap[smallest] = tmp;
+                var tmp = heap[i]; heap[i] = heap[smallest]; heap[smallest] = tmp;
                 i = smallest;
             }
-
             return result;
         }
     }

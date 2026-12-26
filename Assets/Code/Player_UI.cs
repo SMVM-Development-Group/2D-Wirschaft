@@ -86,6 +86,8 @@ public class Player_UI : MonoBehaviour
     private readonly Dictionary<string, TextMeshProUGUI> valueTexts = new Dictionary<string, TextMeshProUGUI>();
     private readonly Dictionary<string, TextMeshProUGUI> rateTexts = new Dictionary<string, TextMeshProUGUI>();
     private readonly Dictionary<string, Image> slotIcons = new Dictionary<string, Image>();
+    private readonly Dictionary<string, UIResourcePop> slotPops = new Dictionary<string, UIResourcePop>();
+    private Image moodGaugeFill;
 
     // Cached rate calculations (updated 1Hz)
     private readonly Dictionary<string, (float prod, float cons)> cachedRates = new Dictionary<string, (float, float)>();
@@ -94,6 +96,7 @@ public class Player_UI : MonoBehaviour
     // Build Menu UI
     private RectTransform topBarContainer;
     private GameObject subMenuRoot;
+    private UIPanelAnimator subMenuAnimator;
     private TextMeshProUGUI subMenuTitle;
     private RectTransform subMenuGridContent;
     private string activeCategoryId = "";
@@ -103,12 +106,16 @@ public class Player_UI : MonoBehaviour
     // Army Command Bar UI
     private GameObject armyPanelGO;
     private TextMeshProUGUI armyHintText;
+    private TextMeshProUGUI armyCompositionText;
+    private Image armySquadHpFill;
     private Button btnCmdMove;
     private Button btnCmdAttack;
     private Button btnCmdObserve;
     private Button btnStanceDef;
     private Button btnStanceAgg;
     private Button btnStanceHold;
+    private Button btnSchoolModeToggle;
+    private TextMeshProUGUI txtSchoolModeToggle;
 
     // Placement Banner UI
     private GameObject placementBannerGO;
@@ -192,6 +199,7 @@ public class Player_UI : MonoBehaviour
         BuildPauseMenuModal();
         BuildScoreboardPanel();
         BuildGameOverModal();
+        SchoolModeUI.Install(LayerHUD);
 
         RefreshAllSlotDisplays();
     }
@@ -424,9 +432,28 @@ public class Player_UI : MonoBehaviour
     {
         if (string.IsNullOrEmpty(id)) return;
         int clamped = Mathf.Max(0, val);
-        if (values.TryGetValue(id, out int oldVal) && oldVal == clamped) return;
+        int oldVal = values.TryGetValue(id, out int existing) ? existing : clamped;
+        if (oldVal == clamped && values.ContainsKey(id)) return;
         values[id] = clamped;
         UpdateSlotDisplay(id);
+
+        int delta = clamped - oldVal;
+        if (delta != 0 && id != "stimmung" && id != "bevolkerung" && id != "dorfbewohner" && id != "arbeiter")
+        {
+            if (slotPops.TryGetValue(id, out UIResourcePop pop) && pop != null)
+            {
+                pop.TriggerDelta(delta);
+            }
+        }
+    }
+
+    public void DebugFillResources(int amount)
+    {
+        string[] ids = { "holz", "stein", "eisen", "gold", "weizen", "fleisch", "wüstenfrucht" };
+        for (int i = 0; i < ids.Length; i++)
+        {
+            SetResource(ids[i], amount);
+        }
     }
 
     public void AddResource(string id, int delta)
@@ -566,9 +593,36 @@ public class Player_UI : MonoBehaviour
         valTxt.textWrappingMode = TextWrappingModes.NoWrap;
         valueTexts[resId] = valTxt;
 
-        TextMeshProUGUI rateTxt = UITheme.CreateText(col, "Rate", GetShortLabel(resId), 10f, UITheme.TextMuted, TextAlignmentOptions.MidlineLeft);
-        rateTxt.textWrappingMode = TextWrappingModes.NoWrap;
-        rateTexts[resId] = rateTxt;
+        UIResourcePop pop = slot.gameObject.AddComponent<UIResourcePop>();
+        pop.Configure(valTxt, LayerTooltips);
+        slotPops[resId] = pop;
+
+        if (resId == "stimmung")
+        {
+            RectTransform gaugeBg = UITheme.CreateRect("MoodGaugeBG", col);
+            gaugeBg.gameObject.AddComponent<LayoutElement>().preferredHeight = 6f;
+            Image gbg = gaugeBg.gameObject.AddComponent<Image>();
+            gbg.sprite = UITheme.RoundedSmallSprite;
+            gbg.type = Image.Type.Sliced;
+            gbg.color = UITheme.PanelBgDeep;
+            gbg.raycastTarget = false;
+
+            RectTransform gFillRT = UITheme.CreateRect("Fill", gaugeBg);
+            gFillRT.anchorMin = Vector2.zero; gFillRT.anchorMax = Vector2.one;
+            gFillRT.offsetMin = Vector2.zero; gFillRT.offsetMax = Vector2.zero;
+            moodGaugeFill = gFillRT.gameObject.AddComponent<Image>();
+            moodGaugeFill.sprite = UITheme.GlossyBarSprite;
+            moodGaugeFill.type = Image.Type.Filled;
+            moodGaugeFill.fillMethod = Image.FillMethod.Horizontal;
+            moodGaugeFill.color = UITheme.AccentGreenHi;
+            moodGaugeFill.raycastTarget = false;
+        }
+        else
+        {
+            TextMeshProUGUI rateTxt = UITheme.CreateText(col, "Rate", GetShortLabel(resId), 10f, UITheme.TextMuted, TextAlignmentOptions.MidlineLeft);
+            rateTxt.textWrappingMode = TextWrappingModes.NoWrap;
+            rateTexts[resId] = rateTxt;
+        }
     }
 
     private Sprite ResolveResourceIcon(string id)
@@ -638,7 +692,13 @@ public class Player_UI : MonoBehaviour
         else if (id == "stimmung")
         {
             valTxt.text = $"{cur}%";
-            valTxt.color = cur >= 60 ? UITheme.TextPositive : (cur >= 35 ? UITheme.TextWarning : UITheme.TextNegative);
+            Color moodCol = cur >= 60 ? UITheme.TextPositive : (cur >= 35 ? UITheme.TextWarning : UITheme.TextNegative);
+            valTxt.color = moodCol;
+            if (moodGaugeFill != null)
+            {
+                moodGaugeFill.fillAmount = Mathf.Clamp01(cur / 100f);
+                moodGaugeFill.color = moodCol;
+            }
             if (slotIcons.TryGetValue("stimmung", out Image moodImg) && moodImg != null)
             {
                 string path = cur >= 60 ? "Textures/Gutemood" : (cur >= 35 ? "Textures/okemood" : "Textures/schlechtemood");
@@ -780,8 +840,9 @@ public class Player_UI : MonoBehaviour
         root.anchorMax = new Vector2(0.5f, 0f);
         root.pivot = new Vector2(0.5f, 0f);
         root.anchoredPosition = new Vector2(0f, 88f);
-        root.sizeDelta = new Vector2(820f, 250f);
+        root.sizeDelta = new Vector2(820f, 256f);
         UITheme.ApplyPanelStyle(root.gameObject, UITheme.PanelBg, UITheme.BorderGold);
+        subMenuAnimator = subMenuRoot.AddComponent<UIPanelAnimator>();
 
         // Header
         subMenuTitle = UITheme.CreateText(root, "SubMenuTitle", "BAUMENÜ", 16f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
@@ -844,7 +905,8 @@ public class Player_UI : MonoBehaviour
 
         activeCategoryId = categoryId;
         PopulateBuildCards(categoryId);
-        subMenuRoot.SetActive(true);
+        if (subMenuAnimator != null) subMenuAnimator.ShowAnimated();
+        else subMenuRoot.SetActive(true);
 
         // Highlight active dock category
         foreach (var kvp in categoryDockButtons)
@@ -855,7 +917,11 @@ public class Player_UI : MonoBehaviour
 
     public void CloseSubMenu()
     {
-        if (subMenuRoot != null) subMenuRoot.SetActive(false);
+        if (subMenuRoot != null && subMenuRoot.activeSelf)
+        {
+            if (subMenuAnimator != null) subMenuAnimator.HideAnimated();
+            else subMenuRoot.SetActive(false);
+        }
         activeCategoryId = "";
         foreach (var kvp in categoryDockButtons)
         {
@@ -903,9 +969,15 @@ public class Player_UI : MonoBehaviour
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
 
-        // Icon
-        RectTransform icoRT = UITheme.CreateRect("Icon", cardBtn.transform);
-        icoRT.gameObject.AddComponent<LayoutElement>().preferredHeight = 76f;
+        // Icon Pedestal Frame
+        RectTransform pedestal = UITheme.CreateRect("IconPedestal", cardBtn.transform);
+        pedestal.gameObject.AddComponent<LayoutElement>().preferredHeight = 78f;
+        Image pedImg = UITheme.ApplyPanelStyle(pedestal.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+        pedImg.raycastTarget = false;
+
+        RectTransform icoRT = UITheme.CreateRect("Icon", pedestal);
+        icoRT.anchorMin = Vector2.zero; icoRT.anchorMax = Vector2.one;
+        icoRT.offsetMin = new Vector2(8f, 6f); icoRT.offsetMax = new Vector2(-8f, -6f);
         Image icoImg = icoRT.gameObject.AddComponent<Image>();
         icoImg.preserveAspect = true;
         icoImg.raycastTarget = false;
@@ -986,7 +1058,7 @@ public class Player_UI : MonoBehaviour
         panel.anchorMax = new Vector2(0.5f, 0f);
         panel.pivot = new Vector2(0.5f, 0f);
         panel.anchoredPosition = new Vector2(0f, 88f);
-        panel.sizeDelta = new Vector2(680f, 110f);
+        panel.sizeDelta = new Vector2(720f, 138f);
         UITheme.ApplyPanelStyle(armyPanelGO, UITheme.PanelBg, UITheme.BorderGold);
 
         VerticalLayoutGroup vlg = armyPanelGO.AddComponent<VerticalLayoutGroup>();
@@ -996,8 +1068,35 @@ public class Player_UI : MonoBehaviour
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
 
-        armyHintText = UITheme.CreateText(panel, "ArmyHint", "Einheiten gewählt", 13f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
-        armyHintText.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+        // Top Squad Summary + Glossy Squad HP Bar
+        RectTransform topRow = UITheme.CreateRect("SquadTopRow", panel);
+        topRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
+        HorizontalLayoutGroup topHlg = topRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        topHlg.spacing = 12f;
+        topHlg.childAlignment = TextAnchor.MiddleLeft;
+        topHlg.childControlWidth = true;
+        topHlg.childControlHeight = true;
+
+        armyCompositionText = UITheme.CreateText(topRow, "Composition", "Trupp", 12f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        armyCompositionText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        RectTransform hpBarBg = UITheme.CreateRect("SquadHPBG", topRow);
+        LayoutElement hpLe = hpBarBg.gameObject.AddComponent<LayoutElement>();
+        hpLe.preferredWidth = 150f; hpLe.preferredHeight = 12f;
+        UITheme.ApplyPanelStyle(hpBarBg.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+
+        RectTransform hpFillRT = UITheme.CreateRect("Fill", hpBarBg);
+        hpFillRT.anchorMin = Vector2.zero; hpFillRT.anchorMax = Vector2.one;
+        hpFillRT.offsetMin = new Vector2(1f, 1f); hpFillRT.offsetMax = new Vector2(-1f, -1f);
+        armySquadHpFill = hpFillRT.gameObject.AddComponent<Image>();
+        armySquadHpFill.sprite = UITheme.GlossyBarSprite;
+        armySquadHpFill.type = Image.Type.Filled;
+        armySquadHpFill.fillMethod = Image.FillMethod.Horizontal;
+        armySquadHpFill.color = UITheme.AccentGreenHi;
+        armySquadHpFill.raycastTarget = false;
+
+        armyHintText = UITheme.CreateText(panel, "ArmyHint", "Einheiten gewählt", 12f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
+        armyHintText.gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
 
         // Command Row
         RectTransform cmdRow = UITheme.CreateRect("CmdRow", panel);
@@ -1047,10 +1146,42 @@ public class Player_UI : MonoBehaviour
 
         if (SelectionManager.Instance != null && SelectionManager.Instance.SelectedSoldiers.Count > 0)
         {
-            SoldierStance st = SelectionManager.Instance.SelectedSoldiers[0].stance;
+            var sel = SelectionManager.Instance.SelectedSoldiers;
+            SoldierStance st = sel[0].stance;
             UITheme.SetButtonBaseColor(btnStanceDef, st == SoldierStance.Defensive ? UITheme.ButtonGold : UITheme.ButtonNeutral);
             UITheme.SetButtonBaseColor(btnStanceAgg, st == SoldierStance.Aggressive ? UITheme.ButtonGold : UITheme.ButtonNeutral);
             UITheme.SetButtonBaseColor(btnStanceHold, st == SoldierStance.HoldPosition ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+
+            int spear = 0, shield = 0, sword = 0, bow = 0;
+            float hpSum = 0f, maxHpSum = 0f;
+            for (int i = 0; i < sel.Count; i++)
+            {
+                Soldier s = sel[i];
+                if (s == null) continue;
+                switch (s.soldierType)
+                {
+                    case SoldierType.Spear: spear++; break;
+                    case SoldierType.Shield: shield++; break;
+                    case SoldierType.Sword: sword++; break;
+                    case SoldierType.Bow: bow++; break;
+                }
+                hpSum += s.currentHealth;
+                maxHpSum += s.maxHealth;
+            }
+
+            List<string> comp = new List<string>();
+            if (spear > 0) comp.Add($"<color=#F2C25C>Speer</color> x{spear}");
+            if (shield > 0) comp.Add($"<color=#64B5F6>Schild</color> x{shield}");
+            if (sword > 0) comp.Add($"<color=#F56B6B>Schwert</color> x{sword}");
+            if (bow > 0) comp.Add($"<color=#6FE38B>Bogen</color> x{bow}");
+            if (armyCompositionText != null) armyCompositionText.text = string.Join("   |   ", comp);
+
+            if (armySquadHpFill != null)
+            {
+                float avgPct = maxHpSum > 0f ? Mathf.Clamp01(hpSum / maxHpSum) : 1f;
+                armySquadHpFill.fillAmount = avgPct;
+                armySquadHpFill.color = Color.Lerp(UITheme.AccentRedHi, UITheme.AccentGreenHi, avgPct);
+            }
         }
     }
 
@@ -1196,12 +1327,23 @@ public class Player_UI : MonoBehaviour
         frame.sizeDelta = new Vector2(184f, 202f);
         UITheme.ApplyPanelStyle(frame.gameObject, UITheme.PanelBg, UITheme.BorderGold, true);
 
-        TextMeshProUGUI hdr = UITheme.CreateText(frame, "MiniTitle", "KARTE", 11f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
+        TextMeshProUGUI hdr = UITheme.CreateText(frame, "MiniTitle", "WELTKARTE", 11f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         hdr.rectTransform.anchorMin = new Vector2(0f, 1f);
         hdr.rectTransform.anchorMax = new Vector2(1f, 1f);
         hdr.rectTransform.pivot = new Vector2(0.5f, 1f);
-        hdr.rectTransform.anchoredPosition = new Vector2(0f, -4f);
-        hdr.rectTransform.sizeDelta = new Vector2(0f, 16f);
+        hdr.rectTransform.anchoredPosition = new Vector2(0f, -3f);
+        hdr.rectTransform.sizeDelta = new Vector2(-18f, 18f);
+
+        Button miniHome = UITheme.CreateButton(frame, "MiniHome", "H", UITheme.ButtonGold, UITheme.BorderGold, 10f, () =>
+        {
+            if (CameraController.Instance != null && GameManager.Instance != null)
+                CameraController.Instance.FocusOnWorldPosition(GameManager.Instance.LocalHomeIslandPos);
+        });
+        RectTransform mhRT = miniHome.GetComponent<RectTransform>();
+        mhRT.anchorMin = new Vector2(1f, 1f); mhRT.anchorMax = new Vector2(1f, 1f);
+        mhRT.pivot = new Vector2(1f, 1f);
+        mhRT.anchoredPosition = new Vector2(-6f, -3f);
+        mhRT.sizeDelta = new Vector2(20f, 18f);
 
         minimapRect = UITheme.CreateRect("MinimapSurface", frame);
         minimapRect.anchorMin = new Vector2(0f, 0f);
@@ -1265,10 +1407,30 @@ public class Player_UI : MonoBehaviour
             PlotMinimapDot(s.Position2D, half, s.IsOwnedByLocalPlayer ? Color.white : Color.red, 1);
         }
 
-        // Draw Camera center marker
+        // Draw crisp Camera Viewport Frame Rectangle on Minimap!
         if (Camera.main != null)
         {
-            PlotMinimapDot(Camera.main.transform.position, half, UITheme.AccentGold, 2);
+            Camera cam = Camera.main;
+            float camHalfH = cam.orthographicSize;
+            float camHalfW = camHalfH * cam.aspect;
+            Vector3 cp = cam.transform.position;
+
+            int x0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x - camHalfW) * (MinimapRes - 1)), 0, MinimapRes - 1);
+            int x1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x + camHalfW) * (MinimapRes - 1)), 0, MinimapRes - 1);
+            int y0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y - camHalfH) * (MinimapRes - 1)), 0, MinimapRes - 1);
+            int y1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y + camHalfH) * (MinimapRes - 1)), 0, MinimapRes - 1);
+            Color32 vpCol = new Color32(250, 220, 120, 255);
+
+            for (int x = x0; x <= x1; x++)
+            {
+                minimapPixels[y0 * MinimapRes + x] = vpCol;
+                minimapPixels[y1 * MinimapRes + x] = vpCol;
+            }
+            for (int y = y0; y <= y1; y++)
+            {
+                minimapPixels[y * MinimapRes + x0] = vpCol;
+                minimapPixels[y * MinimapRes + x1] = vpCol;
+            }
         }
 
         minimapTex.SetPixels32(minimapPixels);
@@ -1489,6 +1651,16 @@ public class Player_UI : MonoBehaviour
         CreateVolumeSliderRow(win, "Soundeffekte", AudioManager.Instance != null ? AudioManager.Instance.SfxVolume : 0.90f,
             v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, AudioManager.Instance.AmbientVolume, v));
 
+        // Schulmodus (Accessibility Dwell-Click) Toggle
+        btnSchoolModeToggle = UITheme.CreateButton(win, "SchoolModeToggleBtn", "Schulmodus (Auto-Klick): AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, () =>
+        {
+            SchoolModeUI.Instance?.Toggle();
+            RefreshSchoolModeButtonLabel();
+        });
+        btnSchoolModeToggle.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+        txtSchoolModeToggle = btnSchoolModeToggle.GetComponentInChildren<TextMeshProUGUI>();
+        RefreshSchoolModeButtonLabel();
+
         UITheme.CreateDivider(win);
 
         // Compact Controls Cheat-Sheet
@@ -1587,8 +1759,18 @@ public class Player_UI : MonoBehaviour
         else
         {
             CloseAllModalsExcept("pause");
+            RefreshSchoolModeButtonLabel();
             pauseAnimator.ShowAnimated();
         }
+    }
+
+    private void RefreshSchoolModeButtonLabel()
+    {
+        bool on = SchoolModeUI.Instance != null && SchoolModeUI.Instance.IsEnabled;
+        if (txtSchoolModeToggle != null)
+            txtSchoolModeToggle.text = on ? "Schulmodus (Auto-Klick bei Stillstand): AN" : "Schulmodus (Auto-Klick bei Stillstand): AUS";
+        if (btnSchoolModeToggle != null)
+            UITheme.SetButtonBaseColor(btnSchoolModeToggle, on ? UITheme.ButtonGold : UITheme.ButtonNeutral);
     }
 
     // ── Multiplayer Scoreboard Panel ─────────────────────────────────────────

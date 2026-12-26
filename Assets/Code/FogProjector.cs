@@ -2,14 +2,11 @@ using UnityEngine;
 using System.Collections.Generic;
 
 /// <summary>
-/// Overhauled Fog of War Projector.
-/// Fixes:
-/// - IndexFormat.UInt32 on ExploredMesh (fixes 16-bit vertex overflow on frame 1!)
-/// - Strips BOTH Layer 30 (ExploredMesh) AND Layer 31 (MaskIndicator) from Camera.main!
-/// - Clears static exploredCells & revealers cleanly on Awake/OnDestroy (no cross-match leaks!)
-/// - Releases RenderTextures & Meshes cleanly on OnDestroy
-/// - Throttles ExploredMesh rebuilds to max 4Hz and ONLY calls exploredCamera.Render() when dirty!
-/// - Adds RegisterSingleCell() for instant colony island reveal.
+/// Hybrid Fog of War Projector combining:
+/// - CPU-backed Texture2D for _ExploredTex (works 100% reliably with URP RenderGraph & survives Alt-Tab!)
+/// - Throttled 16 FPS live visibility mask camera (Layer 31)
+/// - VisibilityDepth() / IsVisible() API powering FogMemory last-seen ghosts!
+/// - Clean static reset on Awake/OnDestroy (zero cross-match leaks) & RegisterSingleCell()
 /// </summary>
 public class FogProjector : MonoBehaviour
 {
@@ -17,35 +14,73 @@ public class FogProjector : MonoBehaviour
     private static readonly HashSet<Vector2Int> exploredCells = new HashSet<Vector2Int>();
     private static int explorationVersion = 0;
 
+    private static Texture2D exploredTexture;
+    private static Color32[] exploredPixels;
+    private static bool exploredDirty;
+    private static int exploredResolution = 1024;
+    private static float exploredWorldSize = 1000f;
+
+    public static int ExplorationVersion => explorationVersion;
+
     [Header("Fog Settings (Preserved Scene Bindings)")]
     [SerializeField] private Material fogMaterial;
     [SerializeField] private int maskResolution = 1024;
-    [SerializeField] private float mapSize = 2000f;
+    [SerializeField] private float mapSize = 0f;
 
     private RenderTexture maskTexture;
-    private RenderTexture exploredTexture;
     private Camera maskCamera;
-    private Camera exploredCamera;
     private GameObject fogQuad;
+    private Material instancedFogMat;
 
-    private GameObject exploredMeshObj;
-    private Mesh exploredMesh;
-    private Material exploredMeshMat;
-    private int cachedExploredVersion = -1;
-    private float nextRebuildAllowedTime;
+    private const float MaskRenderInterval = 0.06f; // ~16 FPS
+    private const float ExploredApplyInterval = 0.14f;
+    private float maskRenderTimer;
+    private float exploredApplyTimer;
 
     public static bool IsExplored(Vector2 pos)
     {
         return exploredCells.Contains(new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y)));
     }
 
+    /// <summary>
+    /// Distance inside the nearest active local FogRevealer's vision circle (>0 visible, <0 outside).
+    /// Used by FogMemory to freeze/unfreeze and purge enemy last-seen ghosts cleanly!
+    /// </summary>
+    public static float VisibilityDepth(Vector2 pos)
+    {
+        float best = float.NegativeInfinity;
+        for (int i = revealers.Count - 1; i >= 0; i--)
+        {
+            FogRevealer r = revealers[i];
+            if (r == null)
+            {
+                revealers.RemoveAt(i);
+                continue;
+            }
+            if (!r.isLocalPlayer || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+
+            float rad = r.radius * 1.1f;
+            float depth = rad - Vector2.Distance(pos, r.transform.position);
+            if (depth > best) best = depth;
+        }
+        return best;
+    }
+
+    public static bool IsVisible(Vector2 pos) => VisibilityDepth(pos) >= 0f;
+
     public static void RegisterSingleCell(Vector2Int cell)
     {
-        if (exploredCells.Add(cell)) explorationVersion++;
+        if (exploredCells.Add(cell))
+        {
+            explorationVersion++;
+            PaintExploredCell(cell);
+        }
     }
 
     public static void RegisterExploration(Vector2 center, float radius)
     {
+        if (radius <= 0f) return;
+
         int r = Mathf.CeilToInt(radius);
         float rSq = radius * radius;
         int cx = Mathf.RoundToInt(center.x);
@@ -57,9 +92,11 @@ public class FogProjector : MonoBehaviour
             {
                 if (x * x + y * y <= rSq)
                 {
-                    if (exploredCells.Add(new Vector2Int(cx + x, cy + y)))
+                    Vector2Int cell = new Vector2Int(cx + x, cy + y);
+                    if (exploredCells.Add(cell))
                     {
                         explorationVersion++;
+                        PaintExploredCell(cell);
                     }
                 }
             }
@@ -76,12 +113,60 @@ public class FogProjector : MonoBehaviour
         revealers.Remove(r);
     }
 
+    private static void PaintExploredCell(Vector2Int cell)
+    {
+        if (exploredPixels == null || exploredResolution <= 0) return;
+
+        float res = exploredResolution;
+        float size = exploredWorldSize;
+
+        int x0 = Mathf.FloorToInt(((cell.x - 0.65f) / size + 0.5f) * res);
+        int x1 = Mathf.CeilToInt(((cell.x + 0.65f) / size + 0.5f) * res);
+        int y0 = Mathf.FloorToInt(((cell.y - 0.65f) / size + 0.5f) * res);
+        int y1 = Mathf.CeilToInt(((cell.y + 0.65f) / size + 0.5f) * res);
+
+        if (x1 <= x0) x1 = x0 + 1;
+        if (y1 <= y0) y1 = y0 + 1;
+
+        x0 = Mathf.Clamp(x0, 0, exploredResolution - 1);
+        x1 = Mathf.Clamp(x1, 0, exploredResolution);
+        y0 = Mathf.Clamp(y0, 0, exploredResolution - 1);
+        y1 = Mathf.Clamp(y1, 0, exploredResolution);
+
+        Color32 white = new Color32(255, 255, 255, 255);
+        for (int py = y0; py < y1; py++)
+        {
+            int row = py * exploredResolution;
+            for (int px = x0; px < x1; px++)
+            {
+                exploredPixels[row + px] = white;
+            }
+        }
+        exploredDirty = true;
+    }
+
+    private static void RepaintAllExplored()
+    {
+        if (exploredTexture == null || exploredPixels == null) return;
+        Color32 clear = new Color32(0, 0, 0, 0);
+        for (int i = 0; i < exploredPixels.Length; i++) exploredPixels[i] = clear;
+
+        foreach (Vector2Int cell in exploredCells)
+        {
+            PaintExploredCell(cell);
+        }
+
+        exploredTexture.SetPixels32(exploredPixels);
+        exploredTexture.Apply(false);
+        exploredDirty = false;
+    }
+
     private void Awake()
     {
         exploredCells.Clear();
         revealers.Clear();
         explorationVersion = 0;
-        cachedExploredVersion = -1;
+        exploredDirty = false;
     }
 
     private void Start()
@@ -93,18 +178,19 @@ public class FogProjector : MonoBehaviour
         }
         else
         {
-            mapSize = Mathf.Clamp(mapSize, 600f, 1600f);
+            mapSize = mapSize > 100f ? Mathf.Clamp(mapSize, 600f, 1600f) : 900f;
         }
 
         SetupFog();
+        RepaintAllExplored();
     }
 
     private void OnDestroy()
     {
         if (maskTexture != null) { maskTexture.Release(); Destroy(maskTexture); }
-        if (exploredTexture != null) { exploredTexture.Release(); Destroy(exploredTexture); }
-        if (exploredMesh != null) Destroy(exploredMesh);
-        if (exploredMeshMat != null) Destroy(exploredMeshMat);
+        if (exploredTexture != null) { Destroy(exploredTexture); exploredTexture = null; }
+        if (instancedFogMat != null) Destroy(instancedFogMat);
+        exploredPixels = null;
         exploredCells.Clear();
         revealers.Clear();
     }
@@ -120,25 +206,23 @@ public class FogProjector : MonoBehaviour
             if (fogShader == null) fogMaterial.color = new Color(0.12f, 0.14f, 0.18f, 0.72f);
         }
 
-        maskTexture = new RenderTexture(maskResolution, maskResolution, 16, RenderTextureFormat.ARGB32);
+        int maskRes = Mathf.Clamp(maskResolution, 512, 2048);
+        maskTexture = new RenderTexture(maskRes, maskRes, 16, RenderTextureFormat.ARGB32);
         maskTexture.filterMode = FilterMode.Bilinear;
         maskTexture.Create();
 
-        exploredTexture = new RenderTexture(maskResolution, maskResolution, 0, RenderTextureFormat.ARGB32);
+        exploredResolution = Mathf.Min(maskRes, 1024);
+        exploredWorldSize = mapSize;
+        exploredTexture = new Texture2D(exploredResolution, exploredResolution, TextureFormat.RGBA32, false);
         exploredTexture.filterMode = FilterMode.Bilinear;
-        exploredTexture.Create();
-        RenderTexture prev = RenderTexture.active;
-        RenderTexture.active = exploredTexture;
-        GL.Clear(true, true, Color.clear);
-        RenderTexture.active = prev;
+        exploredTexture.wrapMode = TextureWrapMode.Clamp;
+        exploredPixels = new Color32[exploredResolution * exploredResolution];
 
         CreateMaskCamera();
-        CreateExploredCamera();
 
         Camera mainCamera = Camera.main;
         if (mainCamera != null)
         {
-            // Strip BOTH Layer 30 (ExploredMesh) AND Layer 31 (Live Fog Masks)!
             mainCamera.cullingMask &= ~((1 << 30) | (1 << 31));
         }
 
@@ -158,22 +242,7 @@ public class FogProjector : MonoBehaviour
         maskCamera.backgroundColor = Color.black;
         maskCamera.cullingMask = 1 << 31;
         maskCamera.depth = -2;
-    }
-
-    private void CreateExploredCamera()
-    {
-        GameObject camObj = new GameObject("ExploredMaskCamera");
-        camObj.transform.SetParent(transform);
-        camObj.transform.position = new Vector3(0f, 0f, -49f);
-        exploredCamera = camObj.AddComponent<Camera>();
-        exploredCamera.orthographic = true;
-        exploredCamera.orthographicSize = mapSize * 0.5f;
-        exploredCamera.targetTexture = exploredTexture;
-        exploredCamera.clearFlags = CameraClearFlags.SolidColor;
-        exploredCamera.backgroundColor = Color.clear;
-        exploredCamera.cullingMask = 1 << 30;
-        exploredCamera.depth = -3;
-        exploredCamera.enabled = false; // Manually rendered ONLY when exploration changes!
+        maskCamera.enabled = false; // Manually rendered at ~16 FPS in Update
     }
 
     private void CreateFogOverlay()
@@ -188,86 +257,40 @@ public class FogProjector : MonoBehaviour
         Renderer fogRenderer = fogQuad.GetComponent<Renderer>();
         if (fogRenderer == null) return;
 
-        Material instancedMat = new Material(fogMaterial);
-        fogRenderer.material = instancedMat;
+        instancedFogMat = new Material(fogMaterial);
+        fogRenderer.material = instancedFogMat;
 
-        if (instancedMat.HasProperty("_MaskTex")) instancedMat.SetTexture("_MaskTex", maskTexture);
-        if (instancedMat.HasProperty("_ExploredTex")) instancedMat.SetTexture("_ExploredTex", exploredTexture);
+        if (instancedFogMat.HasProperty("_MaskTex")) instancedFogMat.SetTexture("_MaskTex", maskTexture);
+        if (instancedFogMat.HasProperty("_ExploredTex")) instancedFogMat.SetTexture("_ExploredTex", exploredTexture);
 
         Texture2D fog1 = Resources.Load<Texture2D>("Textures/Fog1") ?? Resources.Load<Texture2D>("Fog1");
         Texture2D fog2 = Resources.Load<Texture2D>("Textures/Fog2") ?? Resources.Load<Texture2D>("Fog2");
-        if (fog1 != null && instancedMat.HasProperty("_MainTex")) instancedMat.SetTexture("_MainTex", fog1);
-        if (fog2 != null && instancedMat.HasProperty("_DetailTex")) instancedMat.SetTexture("_DetailTex", fog2);
+        if (fog1 != null && instancedFogMat.HasProperty("_MainTex")) instancedFogMat.SetTexture("_MainTex", fog1);
+        if (fog2 != null && instancedFogMat.HasProperty("_DetailTex")) instancedFogMat.SetTexture("_DetailTex", fog2);
     }
 
     private void Update()
     {
-        if (exploredTexture == null || exploredCamera == null) return;
-
-        if (explorationVersion != cachedExploredVersion && Time.unscaledTime >= nextRebuildAllowedTime)
+        if (maskCamera != null)
         {
-            cachedExploredVersion = explorationVersion;
-            nextRebuildAllowedTime = Time.unscaledTime + 0.25f;
-            RebuildExploredMesh();
-            exploredCamera.Render();
-        }
-    }
-
-    private void RebuildExploredMesh()
-    {
-        if (exploredCells.Count == 0) return;
-
-        if (exploredMeshObj == null)
-        {
-            exploredMeshObj = new GameObject("ExploredMesh");
-            exploredMeshObj.layer = 30;
-            exploredMeshObj.transform.SetParent(transform);
-            exploredMeshObj.transform.position = Vector3.zero;
-            exploredMeshObj.AddComponent<MeshFilter>();
-            MeshRenderer mr = exploredMeshObj.AddComponent<MeshRenderer>();
-            exploredMeshMat = new Material(Shader.Find("Unlit/Color"));
-            exploredMeshMat.color = Color.white;
-            mr.sharedMaterial = exploredMeshMat;
+            maskRenderTimer -= Time.unscaledDeltaTime;
+            if (maskRenderTimer <= 0f)
+            {
+                maskRenderTimer = MaskRenderInterval;
+                maskCamera.Render();
+            }
         }
 
-        int count = exploredCells.Count;
-        Vector3[] verts = new Vector3[count * 4];
-        int[] tris = new int[count * 6];
-
-        int vi = 0;
-        int ti = 0;
-        foreach (Vector2Int cell in exploredCells)
+        if (exploredDirty && exploredTexture != null && exploredPixels != null)
         {
-            float cx = cell.x;
-            float cy = cell.y;
-            verts[vi]     = new Vector3(cx - 0.55f, cy - 0.55f, 0f);
-            verts[vi + 1] = new Vector3(cx + 0.55f, cy - 0.55f, 0f);
-            verts[vi + 2] = new Vector3(cx + 0.55f, cy + 0.55f, 0f);
-            verts[vi + 3] = new Vector3(cx - 0.55f, cy + 0.55f, 0f);
-
-            tris[ti]     = vi;
-            tris[ti + 1] = vi + 1;
-            tris[ti + 2] = vi + 2;
-            tris[ti + 3] = vi;
-            tris[ti + 4] = vi + 2;
-            tris[ti + 5] = vi + 3;
-
-            vi += 4;
-            ti += 6;
+            exploredApplyTimer -= Time.unscaledDeltaTime;
+            if (exploredApplyTimer <= 0f)
+            {
+                exploredApplyTimer = ExploredApplyInterval;
+                exploredTexture.SetPixels32(exploredPixels);
+                exploredTexture.Apply(false);
+                exploredDirty = false;
+            }
         }
-
-        if (exploredMesh == null)
-        {
-            exploredMesh = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
-        }
-        else
-        {
-            exploredMesh.Clear();
-            exploredMesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
-        }
-
-        exploredMesh.vertices = verts;
-        exploredMesh.triangles = tris;
-        exploredMeshObj.GetComponent<MeshFilter>().sharedMesh = exploredMesh;
     }
 }
