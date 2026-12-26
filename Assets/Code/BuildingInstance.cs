@@ -2,101 +2,481 @@ using UnityEngine;
 using System.Collections;
 using System.Collections.Generic;
 using Photon.Pun;
-using ExitGames.Client.Photon;
-using Photon.Realtime;
 
+/// <summary>
+/// Completely overhauled Building, House, Production, Barracks, Upgrade, Repair & Combat component.
+/// Fixes & Improvements:
+/// - True House System: no bogus factory cycle or forced operating worker on houses; proper MaxPop &
+///   MaxSoldiers tracking added on build/upgrade AND cleanly removed on demolish/destroy/capture!
+/// - House Growth checks TOTAL population ("bevolkerung") vs MaxPopulation, scales with food & comfort,
+///   and syncs newborn villagers over Photon!
+/// - House Upgrades (Tier 1 -> 2 -> 3) increase beds, population cap, soldier cap, comfort & HP!
+/// - Proper Bed Reservation system so villagers don't fight over the same bed!
+/// - Building Repair for damaged local structures!
+/// - Pause actually stays paused (Update won't re-hire operating workers while paused) and pauses Barracks!
+/// - Zero 3-player infinite damage loop, zero MainWarehouse NREs, proper multi-player island capture!
+/// - Footprint-edge distance helper so melee soldiers can attack 3x3 warehouses cleanly!
+/// </summary>
 public class BuildingInstance : MonoBehaviour
 {
-    public static List<BuildingInstance> AllBuildings = new List<BuildingInstance>();
+    public static readonly List<BuildingInstance> AllBuildings = new List<BuildingInstance>();
+    private static readonly Dictionary<int, BuildingInstance> buildingByNetId = new Dictionary<int, BuildingInstance>();
+
+    public static BuildingInstance FindByNetId(int id)
+    {
+        if (id <= 0) return null;
+        if (buildingByNetId.TryGetValue(id, out BuildingInstance b) && b != null) return b;
+        return null;
+    }
 
     public BuildingData data;
-    public bool isLocal;
-    [HideInInspector] public int footprintWidthOverride;
-    [HideInInspector] public int footprintHeightOverride;
+    public int netId;
+    public int ownerActorNumber = 1;
+    public bool isLocal = true;
+    public bool startPreConstructed = false;
+    public int footprintWidthOverride = -1;
+    public int footprintHeightOverride = -1;
 
-    [Header("Health")]
+    // ── Health ──
     public int maxHP = 100;
     public int currentHP = 100;
-    private GameObject healthBar;
-    private const float HealthBarWidth = 0.8f;
-    private const float HealthBarHeight = 0.08f;
-    private const byte BuildingCaptureEventCode = 17;
-    private const float HealthBarY = -0.5f;
-    
+    private GameObject healthBarObj;
+    private Transform healthBarFill;
+    private Renderer healthBarFillRenderer;
+
+    // ── Construction ──
     private bool isConstructed = false;
-    private float constructionProgress = 0f;
-    private Renderer[] renderers;
-    private FogRevealer revealer;
+    public float ConstructionProgress { get; private set; }
+    private readonly List<Villager> assignedWorkers = new List<Villager>();
+    private int workersArrived = 0;
 
-    // ── Produktion ────────────────────────────────────────────────────────
-    public bool IsProductionPaused { get; private set; } = false;
-    public int  TotalProduced      { get; private set; } = 0;
-    public float ProductionProgress { get; private set; } = 0f;
-    private float productionTimer = 0f;
-
-    // ── Schedule ─────────────────────────────────────────────────────────
+    // ── Production & Schedule ──
     public enum ScheduleMode { Continuous, DayOnly, Leisure }
     public ScheduleMode currentSchedule = ScheduleMode.DayOnly;
-    
-    [HideInInspector]
+    private readonly List<Villager> operatingWorkers = new List<Villager>();
+    private float productionTimer = 0f;
+    public bool IsProductionPaused { get; private set; }
+    public int TotalProduced { get; private set; }
+    public float ProductionProgress { get; private set; }
+    private GameObject missingResourceWarningObj;
+
+    // ── Housing System ──
+    public bool isPreBuiltLodging = false;
+    public string displayNameOverride = "";
+    public int sleepCapacityOverride = 0;
     public bool isBuilderHut = false;
+    public int houseLevel = 1;
+    private int appliedPopBonus = 0;
+    private int appliedSoldierBonus = 0;
+    private readonly List<Villager> reservedBeds = new List<Villager>();
+    private readonly List<Villager> sleepingVillagers = new List<Villager>();
+    private float houseGrowthTimer = 0f;
+    public float HouseGrowthProgress { get; private set; }
+    public string HouseGrowthStatus { get; private set; } = "";
 
-    // ── Barracks Settings & Recruitment ────────────────────────────────────
-    [Header("Barracks settings")]
+    // ── Barracks System ──
     public bool spearSelected = true;
-    public bool shieldSelected = true;
-    public bool swordSelected = true;
-    public bool bowSelected = true;
+    public bool shieldSelected = false;
+    public bool swordSelected = false;
+    public bool bowSelected = false;
 
-    [Header("Barracks Cost Settings")]
-    public int woodSoldierCost = 5;
-    public int stoneSoldierCost = 5;
-    public int goldSoldierCost = 5;
-    public int ironSoldierCost = 5;
+    public int spearSoldierCost = 5;
+    public int shieldSoldierCost = 8;
+    public int swordSoldierCost = 6;
+    public int bowSoldierCost = 7;
 
     public enum BarracksResource { Wood, Stone, Gold, Iron }
-    public BarracksResource selectedResource = BarracksResource.Stone;
-
+    public BarracksResource selectedResource = BarracksResource.Wood;
     public bool autoRecruit = false;
-    
-    public Queue<SoldierType> recruitQueue = new Queue<SoldierType>();
-    public Queue<BarracksResource> recruitResourceQueue = new Queue<BarracksResource>();
-    public SoldierType currentRecruitingType;
-    private BarracksResource currentRecruitingResource;
-    private float recruitmentTimer = 0f;
-    private const float RECRUIT_INTERVAL = 8f;
+    public readonly List<SoldierType> recruitQueue = new List<SoldierType>();
+    public SoldierType? currentRecruitingType = null;
+    private float recruitTimer = 0f;
+    private const float RecruitDuration = 7f;
+    public float RecruitProgress => currentRecruitingType.HasValue ? Mathf.Clamp01(recruitTimer / RecruitDuration) : 0f;
 
-    public bool IsConstructed() => isConstructed;
+    // Cached renderers & visual state
+    private Renderer[] cachedRenderers;
+    private Color[] baseRendererColors;
+    private bool isDying;
+    private bool occupancyRegistered = true;
 
-    private int workersArrived = 0;
-    private int workersAssigned = 0;
-    private List<Villager> assignedWorkers = new List<Villager>();
-    private List<Villager> operatingWorkers = new List<Villager>();
+    public bool IsHouse
+    {
+        get
+        {
+            if (isPreBuiltLodging) return true;
+            if (data == null) return false;
+            return data.sleepCapacity > 0 || data.producesVillagers || data.productionResourceId == "bevolkerung";
+        }
+    }
 
-    [HideInInspector] public bool isPreBuiltLodging = false;
-    [HideInInspector] public string displayNameOverride = "";
-    [HideInInspector] public int sleepCapacityOverride = 0;
-    private readonly List<Villager> sleepingVillagers = new List<Villager>();
+    public bool ProvidesSleep => GetSleepCapacity() > 0;
+    public int FootprintWidth => footprintWidthOverride > 0 ? footprintWidthOverride : (data != null ? Mathf.Max(1, data.width) : 1);
+    public int FootprintHeight => footprintHeightOverride > 0 ? footprintHeightOverride : (data != null ? Mathf.Max(1, data.height) : 1);
+
+    private void Awake()
+    {
+        CacheRenderers();
+    }
+
+    private void OnEnable()
+    {
+        if (!AllBuildings.Contains(this)) AllBuildings.Add(this);
+        if (netId > 0) buildingByNetId[netId] = this;
+    }
+
+    private void OnDisable()
+    {
+        AllBuildings.Remove(this);
+        if (netId > 0 && buildingByNetId.TryGetValue(netId, out BuildingInstance cur) && cur == this)
+            buildingByNetId.Remove(netId);
+    }
+
+    private void Start()
+    {
+        if (netId > 0) buildingByNetId[netId] = this;
+        isLocal = ownerActorNumber == NetEvents.LocalActorNumber;
+
+        maxHP = (data != null && data.maxHP > 0) ? data.maxHP : (isPreBuiltLodging ? 2000 : 100);
+        if (currentHP <= 0 || currentHP > maxHP) currentHP = maxHP;
+
+        CreateHealthBar();
+
+        if (isPreBuiltLodging || startPreConstructed)
+        {
+            isConstructed = true;
+            ConstructionProgress = 1f;
+            if (isLocal) ApplyHousingBonus();
+            ApplyOwnerVisualTint();
+            return;
+        }
+
+        if (data == null)
+        {
+            isConstructed = true;
+            ConstructionProgress = 1f;
+            return;
+        }
+
+        // Hide fog revealer until construction completes
+        FogRevealer fr = GetComponent<FogRevealer>();
+        if (fr != null) fr.enabled = false;
+
+        if (isLocal && VillagerManager.Instance != null)
+        {
+            VillagerManager.Instance.RequestConstruction(this);
+        }
+
+        StartCoroutine(ConstructionRoutine());
+    }
+
+    private void OnDestroy()
+    {
+        CleanupAllLinks();
+    }
+
+    private void CleanupAllLinks()
+    {
+        if (occupancyRegistered)
+        {
+            occupancyRegistered = false;
+            Ship ship = GetComponent<Ship>();
+            // Only unregister footprint if not a ship that already undocked
+            if (ship == null || !ship.HasLeftDock)
+            {
+                BuildingManager.UnregisterOccupancy(transform.position, FootprintWidth, FootprintHeight);
+            }
+        }
+
+        if (isLocal) RemoveHousingBonus();
+
+        // Release all sleepers & reservations
+        for (int i = sleepingVillagers.Count - 1; i >= 0; i--)
+        {
+            if (sleepingVillagers[i] != null) sleepingVillagers[i].ClearSleepHouseReference();
+        }
+        sleepingVillagers.Clear();
+
+        for (int i = reservedBeds.Count - 1; i >= 0; i--)
+        {
+            if (reservedBeds[i] != null) reservedBeds[i].ClearSleepHouseReference();
+        }
+        reservedBeds.Clear();
+
+        // Release operating & construction workers
+        for (int i = operatingWorkers.Count - 1; i >= 0; i--)
+        {
+            if (operatingWorkers[i] != null) operatingWorkers[i].Release();
+        }
+        operatingWorkers.Clear();
+
+        for (int i = assignedWorkers.Count - 1; i >= 0; i--)
+        {
+            if (assignedWorkers[i] != null) assignedWorkers[i].Release();
+        }
+        assignedWorkers.Clear();
+
+        if (BuildingInfoPanel.Instance != null)
+        {
+            BuildingInfoPanel.Instance.NotifyBuildingDestroyed(this);
+        }
+    }
+
+    // ── Update Loop ──────────────────────────────────────────────────────────
+
+    private void Update()
+    {
+        if (!isLocal || !isConstructed || data == null) return;
+
+        // 1. Houses: organic population growth (NO operating worker required!)
+        if (IsHouse && !isPreBuiltLodging)
+        {
+            UpdateHouseGrowth();
+            return;
+        }
+
+        if (isPreBuiltLodging) return;
+
+        // 2. Barracks recruitment (respects pause!)
+        if (data.isBarracks)
+        {
+            if (!IsProductionPaused) UpdateBarracksRecruitment();
+            return;
+        }
+
+        // 3. Operating workers (ONLY hire if NOT paused!)
+        if (!IsProductionPaused && data.workersNeeded > 0 && operatingWorkers.Count < data.workersNeeded)
+        {
+            TryHireOperatingWorkers();
+        }
+
+        // 4. Resource Production
+        if (IsProductionPaused)
+        {
+            ProductionProgress = 0f;
+            SetMissingResourceWarning(false, "");
+            return;
+        }
+
+        if (string.IsNullOrEmpty(data.productionResourceId) || data.productionAmount <= 0) return;
+
+        // Clean out dead/null workers
+        operatingWorkers.RemoveAll(w => w == null);
+        if (operatingWorkers.Count < data.workersNeeded)
+        {
+            ProductionProgress = 0f;
+            return;
+        }
+
+        if (!IsCurrentlyWorkTime())
+        {
+            return;
+        }
+
+        bool hasInput = string.IsNullOrEmpty(data.consumedResourceId) || data.consumedAmount <= 0 ||
+                        (ResourceManager.Instance != null && ResourceManager.Instance.HasResource(data.consumedResourceId, data.consumedAmount));
+
+        if (!hasInput)
+        {
+            SetMissingResourceWarning(true, $"{data.consumedResourceId} fehlt!");
+            return;
+        }
+        SetMissingResourceWarning(false, "");
+
+        float interval = Mathf.Max(2f, data.productionInterval);
+        productionTimer += Time.deltaTime;
+        ProductionProgress = Mathf.Clamp01(productionTimer / interval);
+
+        if (productionTimer >= interval)
+        {
+            productionTimer = 0f;
+            ProductionProgress = 0f;
+            TriggerProductionCycle();
+        }
+    }
+
+    // ── House Logic (Beds, Population Cap, Comfort, Growth, Upgrades) ────────
 
     public string GetDisplayName()
     {
         if (!string.IsNullOrEmpty(displayNameOverride)) return displayNameOverride;
-        return data != null ? data.buildingName : gameObject.name;
+        if (data == null) return gameObject.name;
+
+        if (IsHouse && !isPreBuiltLodging && houseLevel > 1)
+        {
+            bool isLarge = data.sleepCapacity >= 4 || data.buildingName.Contains("Groß");
+            if (!isLarge)
+            {
+                if (houseLevel == 2) return "Ausgebautes Haus (St. 2)";
+                if (houseLevel >= 3) return "Herrenhaus (St. 3)";
+            }
+            else
+            {
+                return $"Großes Herrenhaus (St. {houseLevel})";
+            }
+        }
+        return data.buildingName;
     }
 
     public int GetSleepCapacity()
     {
         if (sleepCapacityOverride > 0) return sleepCapacityOverride;
         if (data == null) return 0;
-        if (data.sleepCapacity > 0) return data.sleepCapacity;
-        if (data.productionResourceId == "bevolkerung")
-        {
-            return data.buildingName.Contains("Groß") ? 4 : 2;
-        }
-        return 0;
+
+        int baseBeds = data.sleepCapacity;
+        if (baseBeds <= 0 && (data.producesVillagers || data.productionResourceId == "bevolkerung"))
+            baseBeds = data.buildingName.Contains("Groß") ? 4 : 2;
+
+        if (baseBeds <= 0) return 0;
+        // Each upgrade adds +2 beds (+3 for large houses)
+        int perLevel = baseBeds >= 4 ? 3 : 2;
+        return baseBeds + (houseLevel - 1) * perLevel;
     }
 
-    public bool ProvidesSleep => GetSleepCapacity() > 0;
+    public int GetHousePopCapBonus()
+    {
+        if (isPreBuiltLodging) return 8;
+        if (!IsHouse || data == null) return 0;
+
+        int basePop = data.productionResourceId == "bevolkerung" && data.productionAmount > 0
+            ? data.productionAmount
+            : (GetSleepCapacity() * 2);
+
+        int bonusPerLevel = basePop >= 10 ? 6 : 4;
+        return basePop + (houseLevel - 1) * bonusPerLevel;
+    }
+
+    public int GetHouseSoldierCapBonus()
+    {
+        int popBonus = GetHousePopCapBonus();
+        if (popBonus <= 0) return 0;
+        return Mathf.Max(2, popBonus / 2);
+    }
+
+    public float GetSleepMoodRecovery()
+    {
+        // Higher tier houses give better rest & comfort recovery!
+        int cap = GetSleepCapacity();
+        if (cap >= 7) return 0.45f;
+        if (cap >= 5) return 0.34f;
+        if (cap >= 3) return 0.25f;
+        return 0.18f;
+    }
+
+    public float GetHouseComfortMultiplier()
+    {
+        float mood = VillagerManager.Instance != null ? VillagerManager.Instance.globalMood : 60f;
+        float moodFactor = Mathf.Lerp(0.45f, 1.45f, Mathf.Clamp01(mood / 100f));
+        float levelFactor = 1f + (houseLevel - 1) * 0.25f;
+        bool hasLuxury = Player_UI.Instance != null &&
+                         (Player_UI.Instance.GetResource("fleisch") > 0 || Player_UI.Instance.GetResource("wüstenfrucht") > 0);
+        return moodFactor * levelFactor * (hasLuxury ? 1.15f : 1.0f);
+    }
+
+    private void ApplyHousingBonus()
+    {
+        if (!IsHouse || Player_UI.Instance == null) return;
+
+        int desiredPop = GetHousePopCapBonus();
+        int desiredSol = GetHouseSoldierCapBonus();
+
+        int popDelta = desiredPop - appliedPopBonus;
+        int solDelta = desiredSol - appliedSoldierBonus;
+
+        if (popDelta != 0)
+        {
+            Player_UI.Instance.AddMaxPopulation(popDelta);
+            appliedPopBonus = desiredPop;
+        }
+        if (solDelta != 0)
+        {
+            int curMaxSol = Player_UI.Instance.GetMaxResource("soldaten");
+            Player_UI.Instance.SetMaxResource("soldaten", Mathf.Max(5, curMaxSol + solDelta));
+            appliedSoldierBonus = desiredSol;
+        }
+    }
+
+    private void RemoveHousingBonus()
+    {
+        if (Player_UI.Instance == null) return;
+        if (appliedPopBonus > 0)
+        {
+            Player_UI.Instance.AddMaxPopulation(-appliedPopBonus);
+            appliedPopBonus = 0;
+        }
+        if (appliedSoldierBonus > 0)
+        {
+            int curMaxSol = Player_UI.Instance.GetMaxResource("soldaten");
+            Player_UI.Instance.SetMaxResource("soldaten", Mathf.Max(5, curMaxSol - appliedSoldierBonus));
+            appliedSoldierBonus = 0;
+        }
+    }
+
+    private void UpdateHouseGrowth()
+    {
+        if (IsProductionPaused)
+        {
+            HouseGrowthStatus = "Wachstum pausiert";
+            return;
+        }
+
+        if (Player_UI.Instance == null || VillagerManager.Instance == null) return;
+
+        // FIX: Check TOTAL population ("bevolkerung"), NOT unemployed ("dorfbewohner")!
+        int totalPop = Player_UI.Instance.GetResource("bevolkerung");
+        int maxPop = Player_UI.Instance.GetMaxPopulation();
+        if (totalPop >= maxPop)
+        {
+            HouseGrowthStatus = $"Bevölkerungslimit erreicht ({totalPop}/{maxPop})";
+            HouseGrowthProgress = 0f;
+            return;
+        }
+
+        int wheat = Player_UI.Instance.GetResource("weizen");
+        if (wheat < 2)
+        {
+            HouseGrowthStatus = "Benötigt mind. 2 Weizen für Zuwachs";
+            return;
+        }
+
+        if (VillagerManager.Instance.globalMood < 25f)
+        {
+            HouseGrowthStatus = "Stimmung zu niedrig (< 25%)";
+            return;
+        }
+
+        float baseInterval = data.sleepCapacity >= 4 ? 26f : 38f;
+        float speedMult = GetHouseComfortMultiplier();
+        houseGrowthTimer += Time.deltaTime * speedMult;
+        HouseGrowthProgress = Mathf.Clamp01(houseGrowthTimer / baseInterval);
+        HouseGrowthStatus = isBuilderHut
+            ? $"Bildet neuen Bauarbeiter aus ({Mathf.RoundToInt(HouseGrowthProgress * 100f)}%)"
+            : $"Neuer Bewohner wächst heran ({Mathf.RoundToInt(HouseGrowthProgress * 100f)}%)";
+
+        if (houseGrowthTimer >= baseInterval)
+        {
+            houseGrowthTimer = 0f;
+            HouseGrowthProgress = 0f;
+
+            // Consume 1 wheat for new citizen
+            ResourceManager.Instance?.SpendResource("weizen", 1);
+
+            Villager.Role spawnRole = isBuilderHut ? Villager.Role.Worker : Villager.Role.Villager;
+            Vector2 spawnPos = FindSafeLandSpawnAroundBuilding();
+            Villager v = VillagerManager.Instance.SpawnVillagerAt(spawnPos, spawnRole, true);
+            TotalProduced++;
+
+            if (v != null && PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseReliable(NetEvents.VillagerSpawn, new object[]
+                {
+                    ownerActorNumber, v.netId, (int)v.role, spawnPos.x, spawnPos.y
+                });
+            }
+        }
+    }
+
+    // ── Bed Reservation & Sleepers ──
 
     public int GetSleepingCount()
     {
@@ -104,934 +484,919 @@ public class BuildingInstance : MonoBehaviour
         return sleepingVillagers.Count;
     }
 
-    public bool HasFreeSleepSlot(Villager villager)
+    public int GetReservedCount()
     {
-        if (!ProvidesSleep || !IsConstructed()) return false;
+        reservedBeds.RemoveAll(v => v == null);
         sleepingVillagers.RemoveAll(v => v == null);
-        if (villager != null && sleepingVillagers.Contains(villager)) return true;
-        return sleepingVillagers.Count < GetSleepCapacity();
+        int count = sleepingVillagers.Count;
+        for (int i = 0; i < reservedBeds.Count; i++)
+        {
+            if (!sleepingVillagers.Contains(reservedBeds[i])) count++;
+        }
+        return count;
     }
 
-    public bool TryRegisterSleeper(Villager villager)
+    public bool HasFreeSleepSlot(Villager requester = null)
     {
-        if (villager == null || !ProvidesSleep || !IsConstructed()) return false;
-        sleepingVillagers.RemoveAll(v => v == null);
-        if (sleepingVillagers.Contains(villager)) return true;
-        if (sleepingVillagers.Count >= GetSleepCapacity()) return false;
-        sleepingVillagers.Add(villager);
+        int cap = GetSleepCapacity();
+        if (cap <= 0 || !isConstructed) return false;
+        if (requester != null && (sleepingVillagers.Contains(requester) || reservedBeds.Contains(requester)))
+            return true;
+        return GetReservedCount() < cap;
+    }
+
+    public bool TryReserveBed(Villager v)
+    {
+        if (v == null || !HasFreeSleepSlot(v)) return false;
+        if (!reservedBeds.Contains(v)) reservedBeds.Add(v);
         return true;
     }
 
-    public void UnregisterSleeper(Villager villager)
+    public bool TryRegisterSleeper(Villager v)
     {
-        if (villager == null) return;
-        sleepingVillagers.Remove(villager);
+        if (v == null || !HasFreeSleepSlot(v)) return false;
+        if (!reservedBeds.Contains(v)) reservedBeds.Add(v);
+        if (!sleepingVillagers.Contains(v)) sleepingVillagers.Add(v);
+        return true;
     }
 
-    private void Update()
+    public void UnregisterSleeper(Villager v)
     {
-        if (data == null) return;
-        if (!isLocal) return;
+        if (v == null) return;
+        sleepingVillagers.Remove(v);
+        reservedBeds.Remove(v);
+    }
 
-        UpdateHealthBar();
+    // ── House Upgrade System ──
 
-        if (isConstructed && operatingWorkers.Count < data.workersNeeded)
+    public bool CanUpgradeHouse()
+    {
+        if (!isLocal || !isConstructed || !IsHouse || isPreBuiltLodging || data == null) return false;
+        int maxLevel = data.sleepCapacity >= 4 ? 2 : 3;
+        return houseLevel < maxLevel;
+    }
+
+    public void GetUpgradeCost(out int wood, out int stone, out int iron)
+    {
+        if (houseLevel == 1)
         {
-            TryHireOperatingWorkers();
-        }
-
-        // Handle Barracks recruitment if this is a constructed barracks
-        if (isConstructed && data.isBarracks)
-        {
-            UpdateBarracksRecruitment();
-        }
-
-        // Production timer logic (pauses during night / when understaffed / when paused)
-        if (isConstructed && !IsProductionPaused)
-        {
-            // Do not run standard production if this is a barracks (barracks only recruits soldiers)
-            bool canProduce = (!string.IsNullOrEmpty(data.productionResourceId) || data.producesVillagers) && !data.isBarracks;
-            if (canProduce)
-            {
-                if (operatingWorkers.Count >= data.workersNeeded && IsCurrentlyWorkTime())
-                {
-                    productionTimer += Time.deltaTime;
-                    float interval = data.productionInterval > 0f ? data.productionInterval : 1f;
-                    ProductionProgress = Mathf.Clamp01(productionTimer / interval);
-
-                    if (productionTimer >= interval)
-                     {
-                         productionTimer = 0f;
-                         ProductionProgress = 0f;
-                         TriggerProductionCycle();
-                     }
-                }
-                else
-                {
-                    // Freeze progress! Do not wipe the production timer or progress to 0.
-                    // This allows workers to resume exactly where they left off when returning from breaks or sleep.
-                }
-            }
-            else
-            {
-                ProductionProgress = 0f;
-            }
+            wood = 10; stone = 8; iron = 0;
         }
         else
         {
-            ProductionProgress = 0f;
+            wood = 16; stone = 14; iron = 5;
         }
     }
 
-    public void TryHireOperatingWorkers()
+    public bool TryUpgradeHouse()
     {
-        if (VillagerManager.Instance == null) return;
-
-        while (operatingWorkers.Count < data.workersNeeded)
+        if (!CanUpgradeHouse() || ResourceManager.Instance == null) return false;
+        GetUpgradeCost(out int wood, out int stone, out int iron);
+        if (!ResourceManager.Instance.CanAfford(wood, stone, iron, 0))
         {
-            Villager v = VillagerManager.Instance.GetAvailableVillager();
-            if (v != null)
-            {
-                v.AssignAsOperatingWorker(this);
-                operatingWorkers.Add(v);
-            }
-            else
-            {
-                break; 
-            }
+            NotificationManager.Instance?.Notify("upgrade_cost", $"Nicht genug Rohstoffe für Ausbau ({wood} Holz, {stone} Stein{(iron > 0 ? $", {iron} Eisen" : "")}).", 3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return false;
         }
+
+        ResourceManager.Instance.SpendResources(wood, stone, iron, 0);
+        ApplyHouseUpgradeInternal(houseLevel + 1, broadcast: true);
+        AudioManager.Instance?.PlayConstructionSound(transform.position);
+        NotificationManager.Instance?.Notify("house_upgraded", $"{GetDisplayName()} fertiggestellt! (+Betten & Bevölkerungslimit)", 4f, NotificationType.Success);
+        return true;
     }
 
-    public bool IsCurrentlyWorkTime()
+    public void ApplyNetworkUpgrade(int newLevel)
     {
-        if (!isConstructed || IsProductionPaused) return false;
-        if (DayNightManager.Instance == null) return true;
-
-        float hour = DayNightManager.Instance.currentHour;
-
-        switch (currentSchedule)
+        if (newLevel > houseLevel)
         {
-            case ScheduleMode.Continuous:
-                return true;
-
-            case ScheduleMode.DayOnly:
-                return hour >= 6f && hour < 18f;
-
-            case ScheduleMode.Leisure:
-                bool isDay = hour >= 6f && hour < 18f;
-                bool isLeisureTime = hour >= 12f && hour < 15f;
-                return isDay && !isLeisureTime;
-
-            default:
-                return true;
+            ApplyHouseUpgradeInternal(newLevel, broadcast: false);
         }
     }
 
-    public void RemoveOperatingWorker(Villager v)
+    private void ApplyHouseUpgradeInternal(int newLevel, bool broadcast)
     {
-        if (operatingWorkers.Contains(v))
+        houseLevel = newLevel;
+        int hpGain = 75;
+        maxHP += hpGain;
+        currentHP = Mathf.Min(maxHP, currentHP + hpGain);
+        UpdateHealthBar();
+
+        // Subtle visual upgrade scale boost
+        transform.localScale *= 1.06f;
+
+        if (isLocal) ApplyHousingBonus();
+
+        if (broadcast && PhotonNetwork.InRoom)
         {
-            operatingWorkers.Remove(v);
+            NetEvents.RaiseReliable(NetEvents.BuildingUpgrade, new object[] { netId, houseLevel });
         }
     }
 
-    private void Start()
+    // ── Building Repair System ──
+
+    public bool CanRepair()
     {
-        AllBuildings.Add(this);
+        return isLocal && isConstructed && currentHP < maxHP && currentHP > 0;
+    }
 
-        renderers = GetComponentsInChildren<Renderer>();
-        revealer = GetComponent<FogRevealer>();
-        if (revealer != null) revealer.enabled = false;
+    public void GetRepairCost(out int wood, out int stone)
+    {
+        float missingRatio = 1f - ((float)currentHP / Mathf.Max(1, maxHP));
+        int baseW = data != null ? Mathf.Max(2, data.woodCost) : 10;
+        int baseS = data != null ? Mathf.Max(1, data.stoneCost) : 6;
+        wood = Mathf.Max(1, Mathf.CeilToInt(baseW * 0.4f * missingRatio));
+        stone = Mathf.Max(0, Mathf.CeilToInt(baseS * 0.4f * missingRatio));
+    }
 
-        if (isPreBuiltLodging)
+    public bool TryRepair()
+    {
+        if (!CanRepair() || ResourceManager.Instance == null) return false;
+        GetRepairCost(out int wood, out int stone);
+        if (!ResourceManager.Instance.CanAfford(wood, stone, 0, 0))
         {
-            isConstructed = true;
-            if (revealer != null) revealer.enabled = true;
-            EnsureLodgingCollider();
-            return;
+            NotificationManager.Instance?.Notify("repair_cost", $"Nicht genug Rohstoffe zur Reparatur ({wood} Holz, {stone} Stein).", 3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return false;
         }
 
-        if (data == null)
+        ResourceManager.Instance.SpendResources(wood, stone, 0, 0);
+        currentHP = maxHP;
+        UpdateHealthBar();
+        AudioManager.Instance?.PlayConstructionSound(transform.position);
+
+        if (PhotonNetwork.InRoom)
         {
-            Debug.LogWarning($"[BuildingInstance] {name} has no BuildingData.");
-            return;
+            NetEvents.RaiseReliable(NetEvents.BuildingRepair, new object[] { netId, currentHP });
         }
-
-        maxHP = data.maxHP;
-        currentHP = data.maxHP;
-        CreateHealthBar();
-
-        EnsureBuildingCollider();
-
-        if (VillagerManager.Instance != null && isLocal)
-            VillagerManager.Instance.RequestConstruction(this);
-
-        StartCoroutine(ConstructionRoutine());
+        return true;
     }
 
-    private void EnsureBuildingCollider()
+    public void ApplyNetworkRepair(int newHP)
     {
-        if (GetComponent<Collider2D>() != null) return;
-
-        var existing3D = GetComponent<Collider>();
-        if (existing3D != null)
-        {
-            Debug.Log("[BuildingInstance] Entferne inkompatiblen 3D-Collider vor dem Hinzufügen eines 2D-Colliders.");
-            DestroyImmediate(existing3D);
-        }
-
-        var col = gameObject.AddComponent<BoxCollider2D>();
-        Vector3 s = transform.localScale;
-        int footprintWidth = footprintWidthOverride > 0 ? footprintWidthOverride : data.width;
-        int footprintHeight = footprintHeightOverride > 0 ? footprintHeightOverride : data.height;
-        col.size = new Vector2(
-            s.x > 0.001f ? footprintWidth / s.x : footprintWidth,
-            s.y > 0.001f ? footprintHeight / s.y : footprintHeight
-        );
+        currentHP = Mathf.Clamp(newHP, 1, maxHP);
+        UpdateHealthBar();
     }
 
-    private void EnsureLodgingCollider()
-    {
-        if (GetComponent<Collider2D>() != null) return;
-
-        var existing3D = GetComponent<Collider>();
-        if (existing3D != null)
-        {
-            Debug.Log("[BuildingInstance] Entferne inkompatiblen 3D-Collider vor dem Hinzufügen eines 2D-Colliders.");
-            DestroyImmediate(existing3D);
-        }
-
-        var col = gameObject.AddComponent<BoxCollider2D>();
-        Vector3 s = transform.localScale;
-        float sx = Mathf.Max(1f, s.x);
-        float sy = Mathf.Max(1f, s.y);
-        col.size = new Vector2(sx / Mathf.Max(0.001f, s.x), sy / Mathf.Max(0.001f, s.y));
-    }
-
-    public bool NeedsMoreWorkers() => data != null && workersAssigned < data.requiredWorkers;
-    public int GetAssignedWorkerCount() => workersAssigned;
-    public int GetOperatingWorkerCount() => operatingWorkers.Count;
-
-    public void RegisterWorker(Villager v)
-    {
-        workersAssigned++;
-        assignedWorkers.Add(v);
-    }
-
-    public void NotifyWorkerArrived(Villager v)
-    {
-        workersArrived++;
-        Debug.Log($"[BuildingInstance] Worker arrived at {data.buildingName}. Total: {workersArrived}/{data.requiredWorkers}");
-    }
+    // ── Construction Coroutine ───────────────────────────────────────────────
 
     private IEnumerator ConstructionRoutine()
     {
-        // 1. Blueprint Phase: Blueish and very transparent
-        SetColor(Color.cyan);
-        SetAlpha(0.2f);
+        float buildDuration = data != null ? Mathf.Max(1f, data.buildTime) : 3f;
+        int reqWorkers = data != null ? Mathf.Max(0, data.requiredWorkers) : 0;
 
-        // Wait for all workers to arrive at the site, but only for local buildings
-        if (isLocal)
+        // Blueprint cyan translucent visual
+        SetVisualTint(new Color(0.45f, 0.85f, 1f, 0.35f));
+
+        if (isLocal && reqWorkers > 0)
         {
-            while (workersArrived < data.requiredWorkers)
+            while (workersArrived < reqWorkers)
             {
                 yield return null;
             }
         }
 
-        // 2. Building Phase: Normal colors, fading in
-        SetColor(Color.white);
-        
-        while (constructionProgress < 1f)
+        float elapsed = 0f;
+        float soundTimer = 0f;
+        while (elapsed < buildDuration)
         {
-            constructionProgress += Time.deltaTime / data.buildTime;
-            SetAlpha(Mathf.Lerp(0.1f, 1f, constructionProgress));
+            float workerSpeedBonus = (isLocal && workersArrived > reqWorkers) ? 1.25f : 1f;
+            elapsed += Time.deltaTime * workerSpeedBonus;
+            ConstructionProgress = Mathf.Clamp01(elapsed / buildDuration);
+
+            soundTimer += Time.deltaTime;
+            if (isLocal && soundTimer >= 1.2f)
+            {
+                soundTimer = 0f;
+                AudioManager.Instance?.PlayConstructionSound(transform.position);
+            }
+
+            SetVisualTint(Color.Lerp(new Color(0.6f, 0.88f, 1f, 0.45f), GetOwnerTargetTint(), ConstructionProgress));
             yield return null;
         }
 
         CompleteConstruction();
     }
 
-    private void SetAlpha(float alpha)
-    {
-        foreach (var r in renderers)
-        {
-            if (r.gameObject.name == "FogMask") continue;
-            Color c = r.material.color;
-            c.a = alpha;
-            r.material.color = c;
-        }
-    }
-
-    private void SetColor(Color color)
-    {
-        foreach (var r in renderers)
-        {
-            if (r.gameObject.name == "FogMask") continue;
-            float currentAlpha = r.material.color.a;
-            Color newCol = color;
-            newCol.a = currentAlpha;
-            r.material.color = newCol;
-        }
-    }
-
     private void CompleteConstruction()
     {
         isConstructed = true;
-        if (revealer != null && isLocal) revealer.enabled = true;
-        
-        // Lagerhaus-Typ: Enthülle die ganze Insel
-        if (isLocal && data != null && data.isWarehouseType)
+        ConstructionProgress = 1f;
+        ApplyOwnerVisualTint();
+
+        // Release builders
+        for (int i = assignedWorkers.Count - 1; i >= 0; i--)
         {
-            Vector2Int start = new Vector2Int(Mathf.RoundToInt(transform.position.x), Mathf.RoundToInt(transform.position.y));
-            var islandCells = BuildingManager.FloodFillIsland(start);
-            foreach (var cell in islandCells)
-            {
-                FogProjector.RegisterExploration(new Vector2(cell.x, cell.y), 1f);
-            }
-            Debug.Log($"[BuildingInstance] Insel enthüllt ({islandCells.Count} Zellen) durch {name}");
+            if (assignedWorkers[i] != null) assignedWorkers[i].Release();
         }
-        
+        assignedWorkers.Clear();
+        workersArrived = 0;
+
+        // Re-enable FogRevealer now that construction finished
+        FogRevealer fr = GetComponent<FogRevealer>();
+        if (fr != null)
+        {
+            fr.isLocalPlayer = isLocal;
+            fr.enabled = true;
+            if (isLocal) FogProjector.RegisterExploration(transform.position, fr.radius);
+        }
+
         if (isLocal)
         {
-            AudioManager.Instance?.PlayConstructionSound(transform.position);
-
-            // Release workers
-            foreach (var w in assignedWorkers) w.Release();
-            assignedWorkers.Clear();
-
-            // Hire operating workers
-            TryHireOperatingWorkers();
-
-            // If it's a worker hub, maybe it converts nearby villagers? 
-            if (data.productionResourceId == "bevolkerung")
+            if (IsHouse) ApplyHousingBonus();
+            if (data != null && data.isWarehouseType)
             {
-                Player_UI.Instance.AddMaxPopulation(data.productionAmount);
-                int soldierLimitBonus = Mathf.Max(1, data.productionAmount / 2);
-                Player_UI.Instance.SetMaxResource("soldaten", Player_UI.Instance.GetMaxResource("soldaten") + soldierLimitBonus);
+                RevealWholeIsland();
+                NotificationManager.Instance?.Notify("colony_done", "Neues Lagerhaus errichtet! Du kannst nun auf dieser Insel bauen.", 5f, NotificationType.Success);
+            }
+            if (!IsHouse && !data.isBarracks && data.workersNeeded > 0 && !IsProductionPaused)
+            {
+                TryHireOperatingWorkers();
             }
         }
+    }
+
+    private void RevealWholeIsland()
+    {
+        Vector2Int origin = BuildingManager.ToGrid(transform.position);
+        HashSet<Vector2Int> cells = BuildingManager.FloodFillIsland(origin);
+        foreach (Vector2Int c in cells)
+        {
+            FogProjector.RegisterSingleCell(c);
+        }
+    }
+
+    // ── Production Cycle & Workers ───────────────────────────────────────────
+
+    public bool IsConstructed() => isConstructed;
+    public bool NeedsMoreWorkers() => !isConstructed && data != null && assignedWorkers.Count < data.requiredWorkers;
+    public int GetAssignedWorkerCount() { assignedWorkers.RemoveAll(w => w == null); return assignedWorkers.Count; }
+    public int GetOperatingWorkerCount() { operatingWorkers.RemoveAll(w => w == null); return operatingWorkers.Count; }
+
+    public void RegisterWorker(Villager v)
+    {
+        if (v != null && !assignedWorkers.Contains(v)) assignedWorkers.Add(v);
+    }
+
+    public void UnregisterWorker(Villager v)
+    {
+        if (v == null) return;
+        if (assignedWorkers.Remove(v))
+        {
+            workersArrived = Mathf.Max(0, workersArrived - 1);
+            // Re-request a replacement builder if still under construction!
+            if (!isConstructed && isLocal && VillagerManager.Instance != null)
+            {
+                VillagerManager.Instance.RequestConstruction(this);
+            }
+        }
+    }
+
+    public void NotifyWorkerArrived(Villager v)
+    {
+        if (v != null && assignedWorkers.Contains(v))
+        {
+            workersArrived++;
+        }
+    }
+
+    public void RemoveOperatingWorker(Villager v)
+    {
+        if (v != null) operatingWorkers.Remove(v);
+    }
+
+    private void TryHireOperatingWorkers()
+    {
+        if (IsProductionPaused || VillagerManager.Instance == null || data == null) return;
+        operatingWorkers.RemoveAll(w => w == null);
+
+        while (operatingWorkers.Count < data.workersNeeded)
+        {
+            Villager v = VillagerManager.Instance.GetAvailableVillager(transform.position);
+            if (v == null) break;
+            operatingWorkers.Add(v);
+            v.AssignAsOperatingWorker(this);
+        }
+    }
+
+    public bool IsCurrentlyWorkTime()
+    {
+        if (currentSchedule == ScheduleMode.Continuous) return true;
+        if (DayNightManager.Instance == null) return true;
+
+        float h = DayNightManager.Instance.currentHour;
+        if (currentSchedule == ScheduleMode.DayOnly) return h >= 6f && h < 19f;
+        // Leisure: morning + afternoon with midday break
+        return (h >= 6f && h < 12f) || (h >= 15f && h < 19f);
+    }
+
+    public float GetMoodEfficiency()
+    {
+        float mood = VillagerManager.Instance != null ? VillagerManager.Instance.globalMood : 60f;
+        return Mathf.Lerp(0.4f, 1.15f, Mathf.Clamp01(mood / 100f));
     }
 
     private void TriggerProductionCycle()
     {
-        // Check if building has enough operating workers to produce
-        if (operatingWorkers.Count < data.workersNeeded) return;
+        if (ResourceManager.Instance == null || data == null) return;
 
-        // Check if it's currently work time according to the schedule
-        if (!IsCurrentlyWorkTime()) return;
-
-        if (ResourceManager.Instance != null)
+        if (!string.IsNullOrEmpty(data.consumedResourceId) && data.consumedAmount > 0)
         {
-            // 1. Verbrauch prüfen
-            if (!string.IsNullOrEmpty(data.consumedResourceId) && data.consumedAmount > 0)
-            {
-                if (ResourceManager.Instance.HasResource(data.consumedResourceId, data.consumedAmount))
-                    ResourceManager.Instance.SpendResource(data.consumedResourceId, data.consumedAmount);
-                else
-                    return; // Ressourcen fehlen, Zyklus überspringen
-            }
-
-            // 2. Produzieren
-            bool producedSomething = false;
-            if (!string.IsNullOrEmpty(data.productionResourceId))
-            {
-                int baseAmount = data.productionAmount;
-                float globalMood = 100f;
-                if (VillagerManager.Instance != null)
-                {
-                    globalMood = VillagerManager.Instance.globalMood;
-                }
-                
-                // Mood modifier: slowly declining yield down to 30% under worst conditions (0% mood)
-                float yieldModifier = Mathf.Lerp(0.3f, 1.0f, globalMood / 100f);
-                int actualProduction = Mathf.Max(1, Mathf.RoundToInt(baseAmount * yieldModifier));
-
-                ResourceManager.Instance.AddResource(data.productionResourceId, actualProduction);
-                TotalProduced += actualProduction;
-                producedSomething = true;
-            }
-
-            if (data.producesVillagers && VillagerManager.Instance != null)
-            {
-                if (Player_UI.Instance.GetResource("dorfbewohner") < Player_UI.Instance.GetMaxPopulation())
-                {
-                    Villager.Role spawnRole = isBuilderHut ? Villager.Role.Worker : Villager.Role.Villager;
-                    VillagerManager.Instance.SpawnVillagerAt(transform.position, spawnRole);
-                    TotalProduced++;
-                    producedSomething = true;
-                }
-            }
-
-            if (producedSomething)
-            {
-                SpawnProductionParticles();
-            }
-        }
-    }
-
-    private void SpawnProductionParticles()
-    {
-        GameObject pObj = new GameObject("ProductionParticles");
-        pObj.transform.position = transform.position + new Vector3(0f, 0f, -0.5f);
-        
-        ParticleSystem ps = pObj.AddComponent<ParticleSystem>();
-        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
-        
-        var main = ps.main;
-        main.duration = 1.0f;
-        main.loop = false;
-        main.startLifetime = 1.0f;
-        main.startSpeed = new ParticleSystem.MinMaxCurve(0.8f, 1.8f);
-        main.startSize = new ParticleSystem.MinMaxCurve(0.15f, 0.35f);
-        main.gravityModifier = -0.3f; // Rise upwards gently
-        main.stopAction = ParticleSystemStopAction.Destroy;
-
-        // Custom resource icon textures as sprites!
-        ParticleSystemRenderer psr = pObj.GetComponent<ParticleSystemRenderer>();
-        if (psr != null)
-        {
-            Sprite resSprite = null;
-            if (!string.IsNullOrEmpty(data.productionResourceId))
-            {
-                string capId = Capitalize(data.productionResourceId);
-                resSprite = Resources.Load<Sprite>($"{capId}_Icon");
-                if (resSprite == null) resSprite = Resources.Load<Sprite>($"{capId}_Overlay");
-            }
-            else if (data.producesVillagers)
-            {
-                resSprite = Resources.Load<Sprite>("Villager");
-            }
-
-            if (resSprite != null)
-            {
-                psr.renderMode = ParticleSystemRenderMode.Billboard;
-                Material mat = new Material(Shader.Find("Sprites/Default"));
-                mat.mainTexture = resSprite.texture;
-                psr.material = mat;
-                main.startColor = Color.white; // Keep original texture colors
-            }
-            else
-            {
-                psr.renderMode = ParticleSystemRenderMode.Billboard;
-                psr.material = new Material(Shader.Find("Sprites/Default"));
-                
-                Color pColor = Color.green;
-                if (data.productionResourceId == "gold") pColor = new Color(1f, 0.85f, 0f);
-                else if (data.productionResourceId == "stein") pColor = Color.gray;
-                else if (data.productionResourceId == "eisen") pColor = new Color(0.7f, 0.7f, 0.8f);
-                else if (data.productionResourceId == "dorfbewohner") pColor = Color.cyan;
-                main.startColor = pColor;
-            }
+            if (!ResourceManager.Instance.HasResource(data.consumedResourceId, data.consumedAmount)) return;
+            ResourceManager.Instance.SpendResource(data.consumedResourceId, data.consumedAmount);
         }
 
-        // Add a gentle rotation over time
-        var rot = ps.rotationOverLifetime;
-        rot.enabled = true;
-        rot.z = new ParticleSystem.MinMaxCurve(-90f, 90f);
-
-        var emission = ps.emission;
-        emission.enabled = true;
-        emission.rateOverTime = 0f;
-        
-        var burst = new ParticleSystem.Burst(0f, 12);
-        emission.SetBursts(new ParticleSystem.Burst[] { burst });
-
-        var shape = ps.shape;
-        shape.shapeType = ParticleSystemShapeType.Circle;
-        shape.radius = 0.5f;
-
-        ps.Play();
+        int produced = Mathf.Max(1, Mathf.RoundToInt(data.productionAmount * GetMoodEfficiency()));
+        ResourceManager.Instance.AddResource(data.productionResourceId, produced);
+        TotalProduced += produced;
     }
 
-    private string Capitalize(string s) =>
-        string.IsNullOrEmpty(s) ? s : char.ToUpper(s[0]) + s.Substring(1);
-
-    // ── Öffentliche Steuerung ────────────────────────────────────────────────
-
-    /// <summary>Produktion pausieren / fortsetzen.</summary>
     public void ToggleProduction()
     {
-        if (!isLocal) return;
-
         IsProductionPaused = !IsProductionPaused;
-        Debug.Log($"[BuildingInstance] {data.buildingName} Produktion: {(IsProductionPaused ? "PAUSIERT" : "AKTIV")}");
-
         if (IsProductionPaused)
         {
-            // Alle Arbeiter entlassen, damit sie sich andere Arbeit suchen
-            foreach (var w in operatingWorkers)
+            for (int i = operatingWorkers.Count - 1; i >= 0; i--)
             {
-                if (w != null)
-                {
-                    w.Release();
-                }
+                if (operatingWorkers[i] != null) operatingWorkers[i].Release();
             }
             operatingWorkers.Clear();
+            SetMissingResourceWarning(false, "");
         }
-        else
+        else if (isConstructed && !IsHouse && !data.isBarracks)
         {
-            // Sofort versuchen neue Arbeiter zuzuweisen
             TryHireOperatingWorkers();
         }
     }
 
-    // ── Health System ────────────────────────────────────────────────────
-
-    private void CreateHealthBar()
+    public void ToggleHutType()
     {
-        Transform existing = transform.Find("_HealthBar");
-        if (existing != null) return;
-
-        healthBar = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        healthBar.name = "_HealthBar";
-        healthBar.transform.SetParent(transform, false);
-        healthBar.transform.localPosition = new Vector3(0f, HealthBarY, -0.2f);
-        healthBar.transform.localScale = new Vector3(HealthBarWidth, HealthBarHeight, 1f);
-
-        var rend = healthBar.GetComponent<Renderer>();
-        rend.material = new Material(Shader.Find("Sprites/Default"));
-        rend.material.color = Color.green;
-
-        Destroy(healthBar.GetComponent<Collider>());
-        healthBar.SetActive(false);
-    }
-
-    public void UpdateHealthBar()
-    {
-        if (healthBar == null) return;
-
-        if (currentHP >= maxHP)
-        {
-            healthBar.SetActive(false);
-            return;
-        }
-
-        healthBar.SetActive(true);
-        float ratio = Mathf.Clamp01((float)currentHP / maxHP);
-        healthBar.transform.localScale = new Vector3(HealthBarWidth * ratio, HealthBarHeight, 1f);
-        healthBar.transform.localPosition = new Vector3(-HealthBarWidth * (1f - ratio) * 0.5f, HealthBarY, -0.2f);
-
-        var rend = healthBar.GetComponent<Renderer>();
-        if (rend != null)
-        {
-            rend.material.color = ratio > 0.5f ? Color.green
-                : ratio > 0.25f ? Color.yellow
-                : Color.red;
-        }
-    }
-
-    public void TakeDamage(int amount)
-    {
-        currentHP -= amount;
-
-        if (PhotonNetwork.InRoom && !isLocal && data != null)
-        {
-            object[] damageData = new object[] { data.buildingName, transform.position.x, transform.position.y, amount };
-            SendOptions sendOpts = new SendOptions { Reliability = true };
-            PhotonNetwork.RaiseEvent(16, damageData,
-                new RaiseEventOptions { Receivers = ReceiverGroup.Others }, sendOpts);
-        }
-
-        UpdateHealthBar();
-
-        if (currentHP <= 0)
-        {
-            currentHP = 0;
-            Die();
-        }
-    }
-
-    private int OccupiedWidth => footprintWidthOverride > 0 ? footprintWidthOverride : (data != null ? data.width : 1);
-    private int OccupiedHeight => footprintHeightOverride > 0 ? footprintHeightOverride : (data != null ? data.height : 1);
-
-    private void TransferIslandBuildings()
-    {
-        Vector2Int gridPos = new Vector2Int(Mathf.RoundToInt(transform.position.x), Mathf.RoundToInt(transform.position.y));
-        var islandCells = BuildingManager.FloodFillIsland(gridPos);
-        BuildingInstance[] allBuildings = FindObjectsByType<BuildingInstance>();
-        foreach (var b in allBuildings)
-        {
-            if (b == null || b == this) continue;
-            Vector2Int bGrid = new Vector2Int(Mathf.RoundToInt(b.transform.position.x), Mathf.RoundToInt(b.transform.position.y));
-            if (islandCells.Contains(bGrid))
-            {
-                b.isLocal = !b.isLocal;
-                b.UpdateHealthBar();
-            }
-        }
-    }
-
-    private void Die()
-    {
-        // Belegte Zellen wieder freigeben (war vorher ein permanentes Leak!)
-        BuildingManager.FreeOccupancy(transform.position, OccupiedWidth, OccupiedHeight);
-
-        // Warehouse capture: Gebäude auf der Insel übernehmen
-        if (data != null && data.isWarehouseType)
-        {
-            if (PhotonNetwork.InRoom)
-            {
-                object[] capData = new object[] { data.buildingName, transform.position.x, transform.position.y };
-                SendOptions sendOpts = new SendOptions { Reliability = true };
-                PhotonNetwork.RaiseEvent(BuildingCaptureEventCode, capData,
-                    new RaiseEventOptions { Receivers = ReceiverGroup.Others }, sendOpts);
-            }
-
-            TransferIslandBuildings();
-
-            if (isLocal)
-            {
-                NotificationManager.Instance?.Notify("warehouse_lost",
-                    "LAGERHAUS ZERSTÖRT! Du verlierst alle Gebäude auf dieser Insel!", 6f);
-            }
-            else
-            {
-                NotificationManager.Instance?.Notify("warehouse_captured",
-                    "Lagerhaus zerstört! Alle Gebäude auf der Insel gehören dir.", 4f);
-            }
-        }
-
-        // Game Over check: nur für eigene Gebäude (Register statt FindObjectsOfType)
-        if (isLocal && data != null && (data.isWarehouseType || data.canBuildOnOtherIslands))
-        {
-            bool anyLeft = false;
-            if (WarehouseManager.Instance != null)
-            {
-                foreach (var wh in WarehouseManager.Instance.LocalWarehouses)
-                    if (wh != null && wh.isLocal) { anyLeft = true; break; }
-            }
-            if (!anyLeft)
-            {
-                foreach (var bi in BuildingInstance.AllBuildings)
-                    if (bi != null && bi.isLocal && bi.data != null && bi.data.isWarehouseType) { anyLeft = true; break; }
-            }
-            if (!anyLeft)
-            {
-                NotificationManager.Instance?.Notify("game_over",
-                    "ALLE LAGERHÄUSER ZERSTÖRT! DU HAST VERLOREN!", 30f);
-                Debug.LogError("[GAME OVER] Kein Lagerhaus mehr vorhanden!");
-            }
-        }
-
-        if (PhotonNetwork.InRoom && data != null)
-        {
-            object[] payload = new object[] { data.buildingName, transform.position.x, transform.position.y };
-            SendOptions sendOpts = new SendOptions { Reliability = true };
-            PhotonNetwork.RaiseEvent(13, payload,
-                new RaiseEventOptions { Receivers = ReceiverGroup.Others }, sendOpts);
-        }
-
-        Destroy(gameObject);
-    }
-
-    /// <summary>Gebäude abreißen – gibt Hälfte der Baukosten zurück.</summary>
-    public void Demolish()
-    {
-        if (!isLocal) return;
-
-        if (ResourceManager.Instance != null)
-        {
-            ResourceManager.Instance.AddResource("holz",  data.woodCost  / 2);
-            ResourceManager.Instance.AddResource("stein", data.stoneCost / 2);
-            ResourceManager.Instance.AddResource("eisen", data.ironCost  / 2);
-            ResourceManager.Instance.AddResource("gold",  data.goldCost  / 2);
-        }
-        Debug.Log($"[BuildingInstance] {data.buildingName} abgerissen.");
-        Destroy(gameObject);
-    }
-
-    public bool ToggleHutType()
-    {
-        if (!isLocal) return false;
-        if (Player_UI.Instance == null) return false;
-        
-        int wheat = Player_UI.Instance.GetResource("weizen");
-        if (wheat < 1)
-        {
-            Debug.LogWarning("[HutType] Not enough wheat to change house type!");
-            return false;
-        }
-
-        // Deduct 1 wheat!
-        Player_UI.Instance.AddResource("weizen", -1);
+        if (!isLocal || !IsHouse || isPreBuiltLodging) return;
 
         isBuilderHut = !isBuilderHut;
-        
-        if (isBuilderHut)
+
+        // Also offer instant conversion of 1 free local villager/worker on the same island if wheat >= 1
+        if (VillagerManager.Instance != null && ResourceManager.Instance != null && ResourceManager.Instance.HasResource("weizen", 1))
         {
-            // Convert one available general Villager (Dorfbewohner) to a Worker (Bauarbeiter)!
-            if (VillagerManager.Instance != null)
+            Villager target = isBuilderHut
+                ? VillagerManager.Instance.GetAvailableVillager(transform.position)
+                : VillagerManager.Instance.GetAvailableWorker(transform.position);
+
+            if (target != null && IslandManager.AreOnSameIsland(target.transform.position, transform.position))
             {
-                Villager v = VillagerManager.Instance.GetAvailableVillager();
-                if (v != null)
+                ResourceManager.Instance.SpendResource("weizen", 1);
+                target.role = isBuilderHut ? Villager.Role.Worker : Villager.Role.Villager;
+                if (PhotonNetwork.InRoom)
                 {
-                    v.role = Villager.Role.Worker;
-                    // Visually update the villager
-                    SpriteRenderer sr = v.GetComponent<SpriteRenderer>();
-                    if (sr != null)
-                    {
-                        sr.color = Color.orange;
-                        Sprite custom = Resources.Load<Sprite>("Worker");
-                        if (custom != null) sr.sprite = custom;
-                    }
-                    Debug.Log("[HutType] Converted 1 Villager to Worker (Builder)");
+                    NetEvents.RaiseReliable(NetEvents.VillagerRoleChange, new object[] { target.netId, (int)target.role });
                 }
             }
         }
-        else
+    }
+
+    // ── Barracks Recruitment ─────────────────────────────────────────────────
+
+    private int GetCostForSoldierType(SoldierType t)
+    {
+        switch (t)
         {
-            // Convert one available Worker (Bauarbeiter) to a Villager (Dorfbewohner)!
-            if (VillagerManager.Instance != null)
-            {
-                Villager w = VillagerManager.Instance.GetAvailableWorker();
-                if (w != null)
-                {
-                    w.role = Villager.Role.Villager;
-                    // Visually update the villager
-                    SpriteRenderer sr = w.GetComponent<SpriteRenderer>();
-                    if (sr != null)
-                    {
-                        sr.color = Color.white;
-                        Sprite custom = Resources.Load<Sprite>("Villager");
-                        if (custom != null) sr.sprite = custom;
-                    }
-                    Debug.Log("[HutType] Converted 1 Worker to Villager");
-                }
-            }
+            case SoldierType.Spear:  return spearSoldierCost;
+            case SoldierType.Shield: return shieldSoldierCost;
+            case SoldierType.Sword:  return swordSoldierCost;
+            case SoldierType.Bow:    return bowSoldierCost;
+            default:                 return 5;
         }
-        return true;
+    }
+
+    private string GetSelectedBarracksResourceId()
+    {
+        switch (selectedResource)
+        {
+            case BarracksResource.Wood:  return "holz";
+            case BarracksResource.Stone: return "stein";
+            case BarracksResource.Gold:  return "gold";
+            case BarracksResource.Iron:  return "eisen";
+            default:                     return "holz";
+        }
+    }
+
+    private WeaponMaterial GetSelectedWeaponMaterial()
+    {
+        switch (selectedResource)
+        {
+            case BarracksResource.Wood:  return WeaponMaterial.Wood;
+            case BarracksResource.Stone: return WeaponMaterial.Stone;
+            case BarracksResource.Gold:  return WeaponMaterial.Gold;
+            case BarracksResource.Iron:  return WeaponMaterial.Iron;
+            default:                     return WeaponMaterial.Wood;
+        }
+    }
+
+    public bool CanAffordSoldier(SoldierType type)
+    {
+        if (ResourceManager.Instance == null) return false;
+        return ResourceManager.Instance.HasResource(GetSelectedBarracksResourceId(), GetCostForSoldierType(type));
     }
 
     public bool CanAffordSoldier()
     {
-        if (ResourceManager.Instance == null) return false;
-        
-        switch (selectedResource)
-        {
-            case BarracksResource.Wood:
-                return ResourceManager.Instance.HasResource("holz", woodSoldierCost);
-            case BarracksResource.Stone:
-                return ResourceManager.Instance.HasResource("stein", stoneSoldierCost);
-            case BarracksResource.Gold:
-                return ResourceManager.Instance.HasResource("gold", goldSoldierCost);
-            case BarracksResource.Iron:
-                return ResourceManager.Instance.HasResource("eisen", ironSoldierCost);
-            default:
-                return true;
-        }
+        SoldierType t = spearSelected ? SoldierType.Spear
+                      : shieldSelected ? SoldierType.Shield
+                      : swordSelected ? SoldierType.Sword
+                      : SoldierType.Bow;
+        return CanAffordSoldier(t);
+    }
+
+    public void SpendSoldierResources(SoldierType type)
+    {
+        ResourceManager.Instance?.SpendResource(GetSelectedBarracksResourceId(), GetCostForSoldierType(type));
     }
 
     public void SpendSoldierResources()
     {
-        if (ResourceManager.Instance == null) return;
-        
-        switch (selectedResource)
-        {
-            case BarracksResource.Wood:
-                ResourceManager.Instance.SpendResource("holz", woodSoldierCost);
-                break;
-            case BarracksResource.Stone:
-                ResourceManager.Instance.SpendResource("stein", stoneSoldierCost);
-                break;
-            case BarracksResource.Gold:
-                ResourceManager.Instance.SpendResource("gold", goldSoldierCost);
-                break;
-            case BarracksResource.Iron:
-                ResourceManager.Instance.SpendResource("eisen", ironSoldierCost);
-                break;
-        }
+        SoldierType t = spearSelected ? SoldierType.Spear
+                      : shieldSelected ? SoldierType.Shield
+                      : swordSelected ? SoldierType.Sword
+                      : SoldierType.Bow;
+        SpendSoldierResources(t);
     }
 
-    public void OrderSoldier(SoldierType sType)
+    public bool OrderSoldier(SoldierType type)
     {
-        if (!isLocal) return;
+        if (!isLocal || !isConstructed || data == null || !data.isBarracks) return false;
 
-        // Vorab Limit-Check: Sonst laufen Ressourcen und Warteschlange ins Leere
-        // und der Spieler bekommt weder Soldat noch Rueckmeldung.
         if (Player_UI.Instance != null)
         {
-            int cur = Player_UI.Instance.GetResource("soldaten");
-            int cap = Player_UI.Instance.GetMaxResource("soldaten");
-            if (cur >= cap)
+            int curSol = Player_UI.Instance.GetResource("soldaten") + recruitQueue.Count + (currentRecruitingType.HasValue ? 1 : 0);
+            int maxSol = Player_UI.Instance.GetMaxResource("soldaten");
+            if (curSol >= maxSol)
             {
-                NotificationManager.Instance?.Notify("barracks_limit",
-                    $"Soldaten-Limit erreicht ({cur}/{cap})! Baue Wohnhäuser, um mehr Soldaten auszubilden.", 6f);
-                return;
+                NotificationManager.Instance?.Notify("sol_cap", $"Soldatenlimit erreicht ({maxSol}). Baue mehr Häuser!", 3f, NotificationType.Warning);
+                AudioManager.Instance?.PlayErrorSound();
+                return false;
             }
         }
 
-        if (CanAffordSoldier())
+        if (!CanAffordSoldier(type))
         {
-            SpendSoldierResources();
-            recruitQueue.Enqueue(sType);
-            recruitResourceQueue.Enqueue(selectedResource);
+            NotificationManager.Instance?.Notify("sol_cost", $"Nicht genug {GetSelectedBarracksResourceId()} für {type}-Soldat!", 3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return false;
         }
-        else
-        {
-            NotificationManager.Instance?.Notify("barracks_no_resources", "Nicht genügend Ressourcen für Soldaten-Ausbildung!", 5f);
-        }
+
+        SpendSoldierResources(type);
+        recruitQueue.Add(type);
+        return true;
+    }
+
+    public void CancelQueuedSoldier(int index)
+    {
+        if (index < 0 || index >= recruitQueue.Count) return;
+        SoldierType type = recruitQueue[index];
+        recruitQueue.RemoveAt(index);
+        ResourceManager.Instance?.AddResource(GetSelectedBarracksResourceId(), GetCostForSoldierType(type));
     }
 
     private void UpdateBarracksRecruitment()
     {
-        if (Player_UI.Instance == null) return;
-
-        // If not currently recruiting, try to start one
-        if (recruitmentTimer <= 0f)
+        if (!currentRecruitingType.HasValue)
         {
             if (recruitQueue.Count > 0)
             {
-                currentRecruitingType = recruitQueue.Dequeue();
-                currentRecruitingResource = recruitResourceQueue.Count > 0 ? recruitResourceQueue.Dequeue() : selectedResource;
-                recruitmentTimer = RECRUIT_INTERVAL;
+                currentRecruitingType = recruitQueue[0];
+                recruitQueue.RemoveAt(0);
+                recruitTimer = 0f;
             }
-            else if (autoRecruit)
+            else if (autoRecruit && Player_UI.Instance != null && VillagerManager.Instance != null)
             {
-                int currentSoldiers = Player_UI.Instance.GetResource("soldaten");
-                int currentVillagers = Player_UI.Instance.GetResource("dorfbewohner");
-                int totalPop = currentSoldiers + currentVillagers;
+                int curSol = Player_UI.Instance.GetResource("soldaten");
+                int maxSol = Player_UI.Instance.GetMaxResource("soldaten");
+                int freeVil = Player_UI.Instance.GetResource("dorfbewohner");
 
-                // Auto recruit if soldiers are less than 20% of population, and we have free villagers
-                if (currentSoldiers < 0.20f * totalPop && currentVillagers > 0)
+                if (curSol < maxSol && freeVil > 1 && VillagerManager.Instance.GetAvailableVillager(transform.position) != null)
                 {
-                    // Randomly pick an enabled type
-                    List<SoldierType> activeTypes = new List<SoldierType>();
-                    if (spearSelected) activeTypes.Add(SoldierType.Spear);
-                    if (shieldSelected) activeTypes.Add(SoldierType.Shield);
-                    if (swordSelected) activeTypes.Add(SoldierType.Sword);
-                    if (bowSelected) activeTypes.Add(SoldierType.Bow);
-
-                    if (activeTypes.Count > 0)
+                    SoldierType autoType = PickAutoRecruitType();
+                    if (CanAffordSoldier(autoType))
                     {
-                        if (CanAffordSoldier())
-                        {
-                            SpendSoldierResources();
-                            currentRecruitingType = activeTypes[Random.Range(0, activeTypes.Count)];
-                            currentRecruitingResource = selectedResource;
-                            recruitmentTimer = RECRUIT_INTERVAL;
-                        }
-                        else
-                        {
-                            NotificationManager.Instance?.Notify("barracks_no_resources", "Auto-Ausbildung pausiert: Keine Ressourcen!", 10f);
-                        }
+                        SpendSoldierResources(autoType);
+                        currentRecruitingType = autoType;
+                        recruitTimer = 0f;
                     }
                 }
             }
         }
 
-        // If recruiting, advance timer
-        if (recruitmentTimer > 0f)
-        {
-            // Only advance recruitment if we have a free villager to recruit!
-            Villager candidate = VillagerManager.Instance != null ? VillagerManager.Instance.GetAvailableVillager() : null;
-            
-            if (candidate != null)
-            {
-                recruitmentTimer -= Time.deltaTime;
-                ProductionProgress = Mathf.Clamp01(1f - (recruitmentTimer / RECRUIT_INTERVAL));
+        if (!currentRecruitingType.HasValue) return;
 
-                if (recruitmentTimer <= 0f)
-                {
-                    CompleteRecruitment(candidate);
-                    ProductionProgress = 0f;
-                }
-            }
-            else
-            {
-                // Pause recruitment if no villager is available
-                NotificationManager.Instance?.Notify("no_free_villagers", "Du hast keine freien Arbeitslosen mehr.", 10f);
-                ProductionProgress = 0f;
-            }
-        }
-        else
+        // Require an available free villager on this island to train
+        Villager candidate = VillagerManager.Instance != null
+            ? VillagerManager.Instance.GetAvailableVillager(transform.position)
+            : null;
+        if (candidate == null) return;
+
+        recruitTimer += Time.deltaTime;
+        if (recruitTimer >= RecruitDuration)
         {
-            ProductionProgress = 0f;
+            recruitTimer = 0f;
+            SoldierType spawnedType = currentRecruitingType.Value;
+            currentRecruitingType = null;
+            CompleteRecruitment(spawnedType, candidate);
         }
     }
 
-    private void CompleteRecruitment(Villager candidate)
+    private SoldierType PickAutoRecruitType()
     {
-        if (Player_UI.Instance == null) return;
+        List<SoldierType> enabled = new List<SoldierType>();
+        if (spearSelected) enabled.Add(SoldierType.Spear);
+        if (shieldSelected) enabled.Add(SoldierType.Shield);
+        if (swordSelected) enabled.Add(SoldierType.Sword);
+        if (bowSelected) enabled.Add(SoldierType.Bow);
+        if (enabled.Count == 0) return SoldierType.Spear;
+        return enabled[Random.Range(0, enabled.Count)];
+    }
 
-        int current = Player_UI.Instance.GetResource("soldaten");
-        int max = Player_UI.Instance.GetMaxResource("soldaten");
-
-        if (current < max)
+    private void CompleteRecruitment(SoldierType type, Villager candidate)
+    {
+        if (Player_UI.Instance != null)
         {
-            Player_UI.Instance.AddResource("soldaten", 1);
-            Player_UI.Instance.AddResource("dorfbewohner", -1);
-
-            if (VillagerManager.Instance != null)
+            int curSol = Player_UI.Instance.GetResource("soldaten");
+            int maxSol = Player_UI.Instance.GetMaxResource("soldaten");
+            if (curSol >= maxSol)
             {
-                VillagerManager.Instance.NotifyVillagerConverted(candidate);
+                // Refund instead of losing paid resources!
+                ResourceManager.Instance?.AddResource(GetSelectedBarracksResourceId(), GetCostForSoldierType(type));
+                return;
             }
+        }
 
-            int formationIndex = Mathf.Max(0, Player_UI.Instance.GetResource("soldaten"));
-            int columns = 3;
-            int row = formationIndex / columns;
-            int column = formationIndex % columns;
-            Vector2 spawnOffset = new Vector2((column - 1) * 0.8f, -0.75f - row * 0.65f);
-            Vector3 spawnPos = transform.position + new Vector3(spawnOffset.x, spawnOffset.y, 0f);
+        Vector2 spawnPos = FindSafeLandSpawnAroundBuilding();
+        int newNetId = NetEvents.AllocateNetId();
+        WeaponMaterial mat = GetSelectedWeaponMaterial();
 
-            // Zentraler Soldier-Spawner: erzeugt + broadcastet (Event 12)
-            WeaponMaterial spawnMaterial = WeaponMaterial.Stone;
-            switch (currentRecruitingResource)
+        // Remove converted villager cleanly and sync destruction
+        if (candidate != null)
+        {
+            if (PhotonNetwork.InRoom)
             {
-                case BarracksResource.Wood:  spawnMaterial = WeaponMaterial.Wood; break;
-                case BarracksResource.Stone: spawnMaterial = WeaponMaterial.Stone; break;
-                case BarracksResource.Gold:  spawnMaterial = WeaponMaterial.Gold; break;
-                case BarracksResource.Iron:  spawnMaterial = WeaponMaterial.Iron; break;
+                NetEvents.RaiseReliable(NetEvents.VillagerDestroy, new object[] { candidate.netId });
             }
-            int ownerActor = Photon.Pun.PhotonNetwork.LocalPlayer != null ? Photon.Pun.PhotonNetwork.LocalPlayer.ActorNumber : 1;
-            NetCombat.SpawnSoldier(currentRecruitingType, spawnMaterial, spawnPos, ownerActor, true);
-
-            // Play recruitment particles!
-            SpawnProductionParticles();
-
+            VillagerManager.Instance?.NotifyVillagerConverted(candidate);
             Destroy(candidate.gameObject);
         }
-        else
+
+        if (GameManager.Instance != null)
         {
-            // Sichtbare Rueckmeldung statt nur Debug.Log (war unsichtbar im Spiel!).
-            // Limit kann hier nur greifen, wenn es zwischen Bestellung und Fertigstellung sank
-            // (z.B. Wohnhaus zerstoert) - der Vorab-Check in OrderSoldier fängt den Normalfall ab.
-            Debug.Log("Soldaten-Limit erreicht! Rekrutierung pausiert.");
-            NotificationManager.Instance?.Notify("barracks_limit",
-                $"Soldaten-Limit erreicht ({current}/{max})! Baue Wohnhäuser, um mehr Soldaten auszubilden.", 6f);
+            GameManager.Instance.SpawnSoldierFromNetwork(newNetId, type, mat, ownerActorNumber, new Vector3(spawnPos.x, spawnPos.y, 0f));
+        }
+
+        Player_UI.Instance?.AddResource("soldaten", 1);
+
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.SoldierSpawn, new object[]
+            {
+                newNetId, (int)type, (int)mat, ownerActorNumber, spawnPos.x, spawnPos.y
+            });
         }
     }
 
-    private void OnDestroy()
+    public Vector2 FindSafeLandSpawnAroundBuilding()
     {
-        AllBuildings.Remove(this);
+        Vector2 center = transform.position;
+        int minR = Mathf.Max(FootprintWidth, FootprintHeight) / 2 + 1;
 
-        List<Villager> sleepers = new List<Villager>(sleepingVillagers);
-        foreach (var sleeper in sleepers)
+        for (int r = minR; r <= minR + 4; r++)
         {
-            if (sleeper != null)
+            for (int dx = -r; dx <= r; dx++)
             {
-                sleeper.ClearSleepHouseReference();
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                    Vector2 candidate = new Vector2(Mathf.Round(center.x + dx), Mathf.Round(center.y + dy));
+                    if (IslandManager.IsLand(candidate) && !BuildingManager.IsOccupied(candidate))
+                    {
+                        return candidate;
+                    }
+                }
             }
         }
-        sleepingVillagers.Clear();
+        return center + Vector2.down * 1.5f;
+    }
 
-        // Release construction workers if still building
-        foreach (var w in assignedWorkers)
+    // ── Combat Damage, Footprint Geometry, Capture & Demolish ────────────────
+
+    public Vector2 GetClosestPointOnFootprint(Vector2 fromPoint)
+    {
+        Vector2 c = transform.position;
+        float halfW = FootprintWidth * 0.5f;
+        float halfH = FootprintHeight * 0.5f;
+        return new Vector2(
+            Mathf.Clamp(fromPoint.x, c.x - halfW, c.x + halfW),
+            Mathf.Clamp(fromPoint.y, c.y - halfH, c.y + halfH));
+    }
+
+    public float DistanceToFootprint(Vector2 fromPoint)
+    {
+        return Vector2.Distance(fromPoint, GetClosestPointOnFootprint(fromPoint));
+    }
+
+    /// <summary>
+    /// Called by local combat (soldiers/ships/towers). Broadcasts damage once (ZERO ping-pong loop!).
+    /// </summary>
+    public void TakeDamage(int amount, int attackerActor = -1)
+    {
+        if (amount <= 0 || isDying) return;
+        int resolvedAttacker = attackerActor > 0 ? attackerActor : NetEvents.LocalActorNumber;
+
+        ApplyDamageInternal(amount, resolvedAttacker, broadcast: true);
+    }
+
+    /// <summary>
+    /// Called by GameManager when NetEvents.BuildingDamage arrives from another client. Never re-broadcasts!
+    /// </summary>
+    public void ApplyNetworkDamage(int amount, int attackerActor)
+    {
+        if (amount <= 0 || isDying) return;
+        ApplyDamageInternal(amount, attackerActor, broadcast: false);
+    }
+
+    private void ApplyDamageInternal(int amount, int attackerActor, bool broadcast)
+    {
+        currentHP = Mathf.Max(0, currentHP - amount);
+        UpdateHealthBar();
+
+        // Sync Warehouse mirror health
+        Warehouse wh = GetComponent<Warehouse>();
+        if (wh != null) wh.currentHealth = currentHP;
+
+        FloatingCombatText.Spawn(transform.position + Vector3.up * 0.8f, $"-{amount}", UITheme.TextNegative);
+
+        if (isLocal)
         {
-            if (w != null) w.Release();
+            NotificationManager.Instance?.Notify(
+                $"under_attack_{netId}",
+                $"{GetDisplayName()} wird angegriffen! ({currentHP}/{maxHP} HP)",
+                6f,
+                NotificationType.Combat);
         }
-        assignedWorkers.Clear();
 
-        // Release operating workers
-        foreach (var w in operatingWorkers)
+        if (broadcast && PhotonNetwork.InRoom)
         {
-            if (w != null)
+            NetEvents.RaiseReliable(NetEvents.BuildingDamage, new object[] { netId, amount, attackerActor });
+        }
+
+        if (currentHP <= 0)
+        {
+            Die(attackerActor, broadcast);
+        }
+    }
+
+    private void Die(int attackerActor, bool broadcast)
+    {
+        if (isDying) return;
+        isDying = true;
+
+        // Refund queued barracks orders if local
+        if (isLocal && recruitQueue.Count > 0)
+        {
+            for (int i = recruitQueue.Count - 1; i >= 0; i--) CancelQueuedSoldier(i);
+        }
+
+        // If this is a Warehouse (Main or Colony), capture the whole island for the attacker!
+        if (data != null && data.isWarehouseType)
+        {
+            int capturer = attackerActor > 0 ? attackerActor : ownerActorNumber;
+            TransferIslandBuildings(capturer);
+
+            if (broadcast && PhotonNetwork.InRoom)
             {
-                w.isOperatingWorker = false;
-                w.Release();
+                NetEvents.RaiseReliable(NetEvents.BuildingCapture, new object[] { netId, capturer });
+            }
+
+            if (capturer == NetEvents.LocalActorNumber)
+            {
+                NotificationManager.Instance?.Notify("island_cap", "Insel erobert! Alle Gebäude auf dieser Insel gehören nun dir!", 6f, NotificationType.Success);
+            }
+            else if (isLocal)
+            {
+                NotificationManager.Instance?.Notify("island_lost", "Dein Lagerhaus wurde zerstört! Du hast diese Insel verloren!", 6f, NotificationType.Combat);
             }
         }
-        operatingWorkers.Clear();
+
+        AudioManager.Instance?.PlayDemolishSound(transform.position);
+
+        if (broadcast && PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.BuildingDestroy, new object[] { netId });
+        }
+
+        Destroy(gameObject);
+    }
+
+    public void ApplyNetworkDestroy()
+    {
+        if (isDying) return;
+        isDying = true;
+        Destroy(gameObject);
+    }
+
+    public void ApplyNetworkIslandCapture(int newOwnerActor)
+    {
+        TransferIslandBuildings(newOwnerActor);
+    }
+
+    private void TransferIslandBuildings(int newOwnerActor)
+    {
+        if (newOwnerActor <= 0) return;
+        int targetIsland = IslandManager.GetIslandIdAt(transform.position);
+        bool newOwnerIsLocal = newOwnerActor == NetEvents.LocalActorNumber;
+
+        for (int i = 0; i < AllBuildings.Count; i++)
+        {
+            BuildingInstance b = AllBuildings[i];
+            if (b == null || b == this) continue;
+            if (IslandManager.GetIslandIdAt(b.transform.position) != targetIsland) continue;
+
+            bool wasLocal = b.isLocal;
+            if (wasLocal && !newOwnerIsLocal) b.RemoveHousingBonus();
+
+            b.ownerActorNumber = newOwnerActor;
+            b.isLocal = newOwnerIsLocal;
+            b.ApplyOwnerVisualTint();
+            b.UpdateHealthBar();
+
+            if (!wasLocal && newOwnerIsLocal && b.IsConstructed()) b.ApplyHousingBonus();
+
+            FogRevealer fr = b.GetComponent<FogRevealer>();
+            if (fr != null) fr.isLocalPlayer = newOwnerIsLocal;
+
+            Warehouse wh = b.GetComponent<Warehouse>();
+            if (wh != null) wh.SetOwner(newOwnerIsLocal, newOwnerActor);
+        }
+    }
+
+    public void Demolish()
+    {
+        if (!isLocal || isPreBuiltLodging || isDying) return;
+        isDying = true;
+
+        // Refund queued barracks orders
+        for (int i = recruitQueue.Count - 1; i >= 0; i--) CancelQueuedSoldier(i);
+
+        // Refund 100% if unbuilt blueprint, otherwise 50% scaled by remaining HP
+        if (data != null && ResourceManager.Instance != null)
+        {
+            float refundRatio = !isConstructed ? 1.0f : (0.5f * ((float)currentHP / Mathf.Max(1, maxHP)));
+            int w = Mathf.FloorToInt(data.woodCost * refundRatio);
+            int s = Mathf.FloorToInt(data.stoneCost * refundRatio);
+            int fe = Mathf.FloorToInt(data.ironCost * refundRatio);
+            int g = Mathf.FloorToInt(data.goldCost * refundRatio);
+            if (w > 0) ResourceManager.Instance.AddResource("holz", w);
+            if (s > 0) ResourceManager.Instance.AddResource("stein", s);
+            if (fe > 0) ResourceManager.Instance.AddResource("eisen", fe);
+            if (g > 0) ResourceManager.Instance.AddResource("gold", g);
+        }
+
+        AudioManager.Instance?.PlayDemolishSound(transform.position);
+
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.BuildingDestroy, new object[] { netId });
+        }
+
+        Destroy(gameObject);
+    }
+
+    // ── Health Bar & Visual Styling ──────────────────────────────────────────
+
+    private void CacheRenderers()
+    {
+        cachedRenderers = GetComponentsInChildren<Renderer>(true);
+        baseRendererColors = new Color[cachedRenderers.Length];
+        for (int i = 0; i < cachedRenderers.Length; i++)
+        {
+            if (cachedRenderers[i] is SpriteRenderer sr) baseRendererColors[i] = sr.color;
+            else baseRendererColors[i] = Color.white;
+        }
+    }
+
+    private Color GetOwnerTargetTint()
+    {
+        if (isLocal) return Color.white;
+        Color teamCol = PlayerColorUtility.GetColorForActor(ownerActorNumber, false);
+        return Color.Lerp(Color.white, teamCol, 0.42f);
+    }
+
+    public void ApplyOwnerVisualTint()
+    {
+        SetVisualTint(GetOwnerTargetTint());
+    }
+
+    private void SetVisualTint(Color tint)
+    {
+        if (cachedRenderers == null) CacheRenderers();
+        for (int i = 0; i < cachedRenderers.Length; i++)
+        {
+            Renderer r = cachedRenderers[i];
+            if (r == null) continue;
+            string n = r.gameObject.name;
+            if (n == "MaskIndicator" || n == "FogMask" || n == "HP_BG" || n == "HP_Fill" || n == "TowerAttackRange") continue;
+
+            if (r is SpriteRenderer sr) sr.color = tint;
+            else if (r.material != null) r.material.color = tint;
+        }
+    }
+
+    private void CreateHealthBar()
+    {
+        if (healthBarObj != null) return;
+
+        healthBarObj = new GameObject("BuildingHealthBar");
+        healthBarObj.transform.SetParent(transform, false);
+        // Compensate for parent scale so bar always has clean world dimensions
+        Vector3 parentScale = transform.localScale;
+        float invX = Mathf.Abs(parentScale.x) > 0.01f ? 1f / parentScale.x : 1f;
+        float invY = Mathf.Abs(parentScale.y) > 0.01f ? 1f / parentScale.y : 1f;
+        healthBarObj.transform.localScale = new Vector3(invX, invY, 1f);
+        healthBarObj.transform.localPosition = new Vector3(0f, (FootprintHeight * 0.5f + 0.35f) * invY, -0.35f);
+
+        float barW = Mathf.Clamp(FootprintWidth * 0.9f, 1.0f, 2.8f);
+        float barH = 0.16f;
+
+        GameObject bg = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        bg.name = "HP_BG";
+        bg.transform.SetParent(healthBarObj.transform, false);
+        bg.transform.localScale = new Vector3(barW + 0.06f, barH + 0.05f, 1f);
+        Destroy(bg.GetComponent<MeshCollider>());
+        Renderer bgR = bg.GetComponent<Renderer>();
+        bgR.material = new Material(Shader.Find("Sprites/Default"));
+        bgR.material.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
+        bgR.sortingOrder = 40;
+
+        GameObject fill = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        fill.name = "HP_Fill";
+        fill.transform.SetParent(healthBarObj.transform, false);
+        fill.transform.localPosition = new Vector3(0f, 0f, -0.01f);
+        fill.transform.localScale = new Vector3(barW, barH, 1f);
+        Destroy(fill.GetComponent<MeshCollider>());
+        healthBarFillRenderer = fill.GetComponent<Renderer>();
+        healthBarFillRenderer.material = new Material(Shader.Find("Sprites/Default"));
+        healthBarFillRenderer.sortingOrder = 41;
+        healthBarFill = fill.transform;
+
+        UpdateHealthBar();
+    }
+
+    public void UpdateHealthBar()
+    {
+        if (healthBarObj == null || healthBarFill == null) return;
+
+        bool damaged = currentHP < maxHP;
+        // Show bar when damaged OR on enemy buildings so players can identify team color easily
+        healthBarObj.SetActive(damaged || !isLocal);
+
+        float pct = Mathf.Clamp01((float)currentHP / Mathf.Max(1, maxHP));
+        float barW = Mathf.Clamp(FootprintWidth * 0.9f, 1.0f, 2.8f);
+        healthBarFill.localScale = new Vector3(barW * pct, 0.16f, 1f);
+        healthBarFill.localPosition = new Vector3(-barW * (1f - pct) * 0.5f, 0f, -0.01f);
+
+        if (healthBarFillRenderer != null)
+        {
+            healthBarFillRenderer.material.color = isLocal
+                ? Color.Lerp(UITheme.TextNegative, UITheme.TextPositive, pct)
+                : PlayerColorUtility.GetColorForActor(ownerActorNumber, false);
+        }
+    }
+
+    private void SetMissingResourceWarning(bool show, string msg)
+    {
+        if (!show)
+        {
+            if (missingResourceWarningObj != null) missingResourceWarningObj.SetActive(false);
+            return;
+        }
+
+        if (missingResourceWarningObj == null)
+        {
+            missingResourceWarningObj = new GameObject("MissingResourceBadge");
+            missingResourceWarningObj.transform.SetParent(transform, false);
+            Vector3 ps = transform.localScale;
+            float invX = Mathf.Abs(ps.x) > 0.01f ? 1f / ps.x : 1f;
+            float invY = Mathf.Abs(ps.y) > 0.01f ? 1f / ps.y : 1f;
+            missingResourceWarningObj.transform.localScale = new Vector3(invX * 0.12f, invY * 0.12f, 1f);
+            missingResourceWarningObj.transform.localPosition = new Vector3(0f, (FootprintHeight * 0.5f + 0.65f) * invY, -0.4f);
+
+            TextMesh tm = missingResourceWarningObj.AddComponent<TextMesh>();
+            tm.fontSize = 36;
+            tm.alignment = TextAlignment.Center;
+            tm.anchor = TextAnchor.MiddleCenter;
+            tm.color = UITheme.TextWarning;
+            MeshRenderer mr = missingResourceWarningObj.GetComponent<MeshRenderer>();
+            if (mr != null) mr.sortingOrder = 45;
+        }
+
+        missingResourceWarningObj.SetActive(true);
+        TextMesh text = missingResourceWarningObj.GetComponent<TextMesh>();
+        if (text != null) text.text = $"[!] {msg}";
     }
 }

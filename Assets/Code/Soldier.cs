@@ -1,1087 +1,1161 @@
 using System.Collections.Generic;
-using ExitGames.Client.Photon;
 using UnityEngine;
+using Photon.Pun;
 
-public enum Team
-{
-    Player,
-    Enemy
-}
+public enum Team { Player, Enemy }
+public enum SoldierType { Spear, Shield, Sword, Bow }
+public enum WeaponMaterial { Wood, Stone, Gold, Iron }
+public enum SoldierStance { Defensive, Aggressive, HoldPosition }
 
-public enum SoldierType
-{
-    Spear,
-    Shield,
-    Sword,
-    Bow
-}
-
-public enum WeaponMaterial
-{
-    Wood,
-    Stone,
-    Gold,
-    Iron
-}
-
-public class SoldierSpawnEventCodes
-{
-    // Legacy-Hub: GameManager verteilt die Spawn-Events; Codes dort definiert.
-}
-
-[RequireComponent(typeof(SpriteRenderer))]
-[RequireComponent(typeof(BoxCollider2D))]
+/// <summary>
+/// Completely rewritten tactical RTS Soldier with:
+/// - True stats & sprites per SoldierType (fixes Awake-before-assignment bug!)
+/// - Rock-Paper-Scissors unit counters (Spear > Shield, Sword > Spear & Buildings, Shield resists Bow, Bow > Sword)
+/// - Shield barrier regeneration out of combat
+/// - Stances (Defensive, Aggressive, Hold Position)
+/// - Pure Move retreat obeyed immediately without combat lock
+/// - Direct Focus-Fire on enemy soldiers, ships, or buildings (footprint-edge distance!)
+/// - Soft friendly separation so units spread into clean battle lines instead of stacking
+/// - Graphical HP & Shield bars, team color ring, selection glow, attack lunge, hit flash & combat text
+/// - Collision-free player-scoped netId, smooth remote interpolation, and full Photon combat sync!
+/// </summary>
 public class Soldier : MonoBehaviour
 {
-    private const float ArriveDistance = 0.08f;
-    private const float AggroPadding = 4f;
-    private const float TargetRescanInterval = 0.3f;
-    private const float ChasePathRetryInterval = 0.5f;
-
     public static readonly List<Soldier> ActiveSoldiers = new List<Soldier>();
-
-    // Beibehalten fuer Kompatibilitaet mit alten Codepfaden (werden nicht mehr fuer nette IDs verwendet)
+    private static readonly Dictionary<int, Soldier> soldierByNetId = new Dictionary<int, Soldier>();
     public static int nextNetIdValue = 1;
 
+    public static Soldier FindByNetId(int id)
+    {
+        if (id <= 0) return null;
+        return soldierByNetId.TryGetValue(id, out Soldier s) && s != null ? s : null;
+    }
+
+    [Header("Identity & Network (Preserved Fields)")]
     public int netId;
-
-    [Header("Welcher Soldat ist das?")]
-    public SoldierType soldierType;
-
-    [Header("Material der Ausrustung")]
+    public SoldierType soldierType = SoldierType.Spear;
     public WeaponMaterial weaponMaterial = WeaponMaterial.Stone;
-
-    [Header("Team Einstellungen")]
     public Team team = Team.Player;
-    public int ownerActorNumber;
+    public int ownerActorNumber = 0;
 
-    [Header("Bilder / Icons")]
+    [Header("Sprites (Preserved Prefab Fields)")]
     public Sprite spearSprite;
     public Sprite shieldSprite;
     public Sprite swordSprite;
     public Sprite bowSprite;
 
-    [Header("Aktuelle Stats")]
-    public float maxHealth = 100f;
-    public float shield;
-    public float damage;
-    public float attackRange;
-    public float attackCooldown;
-    public float moveSpeed = 1.5f;
+    [Header("Stats")]
+    public float maxHealth = 110f;
+    public float currentHealth = 110f;
+    public float shield = 0f;
+    public float currentShield = 0f;
+    public float damage = 12f;
+    public float attackRange = 1.85f;
+    public float attackCooldown = 1.9f;
+    public float moveSpeed = 3.2f;
+    public SoldierStance stance = SoldierStance.Defensive;
 
-    private float currentHealth;
-    private float lastAttackTime;
-    private bool isSelected;
-    private Color ownerColor = Color.white;
+    public bool IsOwnedByLocalPlayer => ownerActorNumber == NetEvents.LocalActorNumber;
+    public bool IsSelected { get; private set; }
+    public bool IsDead { get; private set; }
+    public Vector2 Position2D => transform.position;
+    public bool HasPatrolOrder => hasPatrolOrder;
+    public Vector2 PatrolPointA => patrolPointA;
+    public Vector2 PatrolPointB => patrolPointB;
 
-    private SpriteRenderer spriteRenderer;
-    private TextMesh nameText;
-    private TextMesh healthText;
-    private LineRenderer circleRenderer;
-    private LineRenderer patrolRenderer;
-    private GameObject healthBar;
-    private Renderer healthBarRenderer;
-
-    private readonly List<Vector2> currentPath = new List<Vector2>();
-    private int currentPathIndex;
-    private bool hasMoveOrder;
-    private bool attackMoveEnabled;
+    // Combat & Orders
     private Soldier attackTarget;
     private BuildingInstance attackBuildingTarget;
-
+    private Ship attackShipTarget;
+    private bool isFocusTargetOrder;
+    private bool isExplicitMoveOrder;
+    private bool attackMoveEnabled;
     private bool hasPatrolOrder;
     private Vector2 patrolPointA;
     private Vector2 patrolPointB;
-    private bool patrolTowardsB;
-    private bool hasReportedEnemyContact;
+    private bool patrolGoingToB = true;
 
-    // ── Netzwerk ──────────────────────────────────────────────────────────
-    /// <summary>Fremde Soldaten werden vom Client des Besitzers nicht simuliert (nur interpoliert).</summary>
-    private bool isSimulated = true;
-    /// <summary>true = Spawn ist zwar lokal, wird aber nicht simuliert (kommt vom Spawner-Helper).</summary>
-    public bool PrepareVisualsOnly;
+    private readonly List<Vector2> currentPath = new List<Vector2>();
+    private int currentWaypointIndex;
+    private bool hasMoveDestination;
+    private Vector2 moveDestination;
 
-    private Vector3 syncTargetPosition;
-    private float syncTargetHealth;
-    private float syncSendTimer;
-    private float lastSentHealth;
-    private Vector3 lastSentPosition;
-    private const float StateInterval = 0.15f;
-    private const float StateMoveThreshold = 0.25f;
+    private float lastAttackTime = -10f;
+    private float lastDamageTakenTime = -10f;
+    private float nextRepathTime;
+    private float nextTargetScanTime;
+    private float hitFlashTimer;
+    private Vector3 lungeOffset;
 
-    // ── Suchtimer (Performance) ───────────────────────────────────────────
-    private float targetRescanTimer;
-    private float chasePathRetryTimer;
-    private Soldier cachedEnemyTarget;
-    private BuildingInstance cachedEnemyBuilding;
+    // Network Sync
+    private Vector2 lastSyncedPos;
+    private float lastSyncTime;
+    private bool needsFinalStopSync;
+    private Vector2 networkTargetPos;
+    private bool hasNetworkTargetPos;
 
-#if UNITY_EDITOR
-    private void OnValidate()
+    // Visuals
+    private SpriteRenderer spriteRenderer;
+    private Color baseSpriteColor = Color.white;
+    private GameObject selectionRingObj;
+    private GameObject teamRingObj;
+    private LineRenderer rangeCircle;
+    private Material rangeCircleMat;
+    private GameObject hpBarRoot;
+    private Transform hpBarFill;
+    private Renderer hpBarFillRend;
+    private Transform shieldBarFill;
+    private GameObject shieldBarObj;
+
+    private bool initialized;
+
+    private void Awake()
     {
-        if (spearSprite == null) spearSprite = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Textures/speersoldat.png");
-        if (shieldSprite == null) shieldSprite = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Textures/schildsoldat.png");
-        if (swordSprite == null) swordSprite = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Textures/schwertkämpfer.png");
-        if (bowSprite == null) bowSprite = UnityEditor.AssetDatabase.LoadAssetAtPath<Sprite>("Assets/Textures/bogensoldat.png");
+        spriteRenderer = GetComponent<SpriteRenderer>() ?? GetComponentInChildren<SpriteRenderer>();
+        if (spriteRenderer != null) spriteRenderer.sortingOrder = 21;
     }
-#endif
-
-    // ── Public Properties ─────────────────────────────────────────────────
-    public bool IsOwnedByLocalPlayer
-    {
-        get
-        {
-            if (!Photon.Pun.PhotonNetwork.InRoom)
-                return ownerActorNumber == 0 || ownerActorNumber == 1;
-            return ownerActorNumber == Photon.Pun.PhotonNetwork.LocalPlayer.ActorNumber;
-        }
-    }
-
-    /// <summary>Dieser Client entscheidet ueber Schaden/Tod des Soldaten.</summary>
-    public bool IsAuthority => netId == 0 ? IsOwnedByLocalPlayer : NetCombat.OwnerFromId(netId) == LocalAuthorityActor();
-
-    private static int LocalAuthorityActor()
-    {
-        return Photon.Pun.PhotonNetwork.InRoom && Photon.Pun.PhotonNetwork.LocalPlayer != null
-            ? Photon.Pun.PhotonNetwork.LocalPlayer.ActorNumber : 1;
-    }
-
-    public bool IsSelected => isSelected;
-    public Vector2 Position2D => transform.position;
-    public float CurrentHealth => currentHealth;
 
     private void OnEnable()
     {
-        if (!ActiveSoldiers.Contains(this))
-        {
-            ActiveSoldiers.Add(this);
-        }
-        NetCombat.RegisterSoldier(this);
+        if (!ActiveSoldiers.Contains(this)) ActiveSoldiers.Add(this);
+        if (netId > 0) soldierByNetId[netId] = this;
     }
 
     private void OnDisable()
     {
         ActiveSoldiers.Remove(this);
-        NetCombat.UnregisterSoldier(this);
+        if (netId > 0 && soldierByNetId.TryGetValue(netId, out Soldier cur) && cur == this)
+            soldierByNetId.Remove(netId);
     }
 
-    private void Awake()
+    private void OnDestroy()
     {
-        spriteRenderer = GetComponent<SpriteRenderer>();
-        spriteRenderer.sortingOrder = 21;
+        if (rangeCircleMat != null) Destroy(rangeCircleMat);
+    }
 
-        if (spearSprite == null) spearSprite = Resources.Load<Sprite>("Textures/speersoldat");
-        if (shieldSprite == null) shieldSprite = Resources.Load<Sprite>("Textures/schildsoldat");
-        if (swordSprite == null) swordSprite = Resources.Load<Sprite>("Textures/schwertkämpfer");
-        if (bowSprite == null) bowSprite = Resources.Load<Sprite>("Textures/bogensoldat");
+    /// <summary>
+    /// Proper explicit initialization — guarantees stats, sprite, owner & netId match SoldierType!
+    /// </summary>
+    public void Initialize(SoldierType type, WeaponMaterial mat, Team assignedTeam, int ownerActor, int assignedNetId)
+    {
+        soldierType = type;
+        weaponMaterial = mat;
+        team = assignedTeam;
+        ownerActorNumber = ownerActor > 0 ? ownerActor : NetEvents.LocalActorNumber;
+        netId = assignedNetId > 0 ? assignedNetId : NetEvents.AllocateNetId();
+        soldierByNetId[netId] = this;
 
-        if (ownerActorNumber == 0 && team == Team.Player)
-        {
-            ownerActorNumber = NetCombat.LocalActorId;
-        }
-
-        syncTargetPosition = transform.position;
-        syncTargetHealth = -1f;
-
-        ApplyStatsForType();
+        ApplyStatsAndVisuals();
+        initialized = true;
     }
 
     private void Start()
     {
-        if (netId == 0)
+        if (!initialized)
         {
-            netId = NetCombat.NextId(ownerActorNumber);
-            // WICHTIG: Nachtraeglich registrieren! OnEnable lief bereits, als
-            // netId noch 0 war (dort wurde das Register-Update uebersprungen).
-            // Ohne diesen Aufruf fehlt der Soldat in NetCombat.SoldiersById
-            // und kann nie auf ein Schiff geladen werden.
-            NetCombat.RegisterSoldier(this);
+            if (ownerActorNumber <= 0)
+            {
+                ownerActorNumber = team == Team.Player ? NetEvents.LocalActorNumber : 99;
+            }
+            if (netId <= 0)
+            {
+                netId = NetEvents.AllocateNetId();
+            }
+            soldierByNetId[netId] = this;
+            ApplyStatsAndVisuals();
+            initialized = true;
         }
 
-        isSimulated = !PrepareVisualsOnly && IsOwnedByLocalPlayer;
-        PrepareVisualsOnly = false;
+        lastSyncedPos = transform.position;
+        networkTargetPos = transform.position;
+    }
 
-        ApplyWeaponMaterialMultiplier();
+    private void ApplyStatsAndVisuals()
+    {
+        switch (soldierType)
+        {
+            case SoldierType.Spear:
+                maxHealth = 115f;
+                shield = 0f;
+                damage = 13f;
+                attackRange = 1.9f;
+                attackCooldown = 1.85f;
+                moveSpeed = 3.3f;
+                break;
+
+            case SoldierType.Shield:
+                maxHealth = 175f;
+                shield = 55f;
+                damage = 9f;
+                attackRange = 1.35f;
+                attackCooldown = 2.0f;
+                moveSpeed = 2.75f;
+                break;
+
+            case SoldierType.Sword:
+                maxHealth = 110f;
+                shield = 0f;
+                damage = 15f;
+                attackRange = 1.45f;
+                attackCooldown = 1.4f;
+                moveSpeed = 3.6f;
+                break;
+
+            case SoldierType.Bow:
+                maxHealth = 80f;
+                shield = 0f;
+                damage = 16f;
+                attackRange = 13.5f;
+                attackCooldown = 2.15f;
+                moveSpeed = 3.15f;
+                break;
+        }
+
+        float matMult = GetWeaponMaterialMultiplier(weaponMaterial);
+        maxHealth = Mathf.Round(maxHealth * matMult);
+        damage = Mathf.Round(damage * matMult);
+        shield = Mathf.Round(shield * matMult);
 
         currentHealth = maxHealth;
-        syncTargetHealth = currentHealth;
+        currentShield = shield;
 
-        ownerColor = PlayerColorUtility.GetColorForActor(ownerActorNumber, team == Team.Player);
+        // Normalize visual sprite & scale cleanly
+        if (spriteRenderer == null) spriteRenderer = gameObject.AddComponent<SpriteRenderer>();
+        spriteRenderer.sortingOrder = 21;
 
-        SetupVisuals();
-        ApplyOwnerTint();
-        UpdateHealthText();
-        SetSelected(false);
-    }
+        Sprite desired = GetSpriteForType(soldierType);
+        if (desired != null) spriteRenderer.sprite = desired;
 
-    // ── Netzwerk-Serialisierung (Event 12 Spawn / Event 15 State) ─────────
-    public static object[] SerializeSpawnEvent(Soldier s)
-    {
-        return new object[]
+        if (spriteRenderer.sprite != null)
         {
-            s == null ? 0 : s.netId,
-            (int)(s == null ? SoldierType.Spear : s.soldierType),
-            s == null ? 0f : s.transform.position.x,
-            s == null ? 0f : s.transform.position.y,
-            s == null ? 0 : s.ownerActorNumber,
-            (int)(s == null ? WeaponMaterial.Stone : s.weaponMaterial)
-        };
+            float maxDim = Mathf.Max(spriteRenderer.sprite.bounds.size.x, spriteRenderer.sprite.bounds.size.y);
+            float scale = maxDim > 0.01f ? (1.15f / maxDim) : 1f;
+            transform.localScale = new Vector3(scale, scale, 1f);
+        }
+
+        Color teamColor = PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer);
+        baseSpriteColor = Color.Lerp(Color.white, teamColor, 0.25f);
+        spriteRenderer.color = baseSpriteColor;
+
+        EnsureVisualAttachments(teamColor);
+        UpdateHealthBarVisual();
     }
 
-    public void SendStateReliable(object[] payload)
+    private Sprite GetSpriteForType(SoldierType type)
     {
-        NetCombat.Raise(15, payload, true);
-    }
-
-    // wird vom GameManager (Event 15) aufgerufen
-    public void ApplyNetState(object[] data)
-    {
-        if (data == null || data.Length < 4) return;
-        float nx = (float)data[1];
-        float ny = (float)data[2];
-        float hp = (float)data[3];
-        float newShield = data.Length > 4 ? (float)data[4] : shield;
-
-        syncTargetPosition = new Vector3(nx, ny, transform.position.z);
-
-        bool hpChanged = Mathf.Abs(hp - currentHealth) > 0.01f ||
-                         Mathf.Abs(newShield - shield) > 0.01f;
-        if (hpChanged)
+        switch (type)
         {
-            float previous = currentHealth;
-            currentHealth = hp;
-            shield = newShield;
-            currentHealth = Mathf.Max(0f, currentHealth);
-            UpdateHealthText();
+            case SoldierType.Spear:  return spearSprite  != null ? spearSprite  : UITheme.LoadCachedSprite("Textures/speersoldat");
+            case SoldierType.Shield: return shieldSprite != null ? shieldSprite : UITheme.LoadCachedSprite("Textures/schildsoldat");
+            case SoldierType.Sword:  return swordSprite  != null ? swordSprite  : UITheme.LoadCachedSprite("Textures/schwertkämpfer");
+            case SoldierType.Bow:    return bowSprite    != null ? bowSprite    : UITheme.LoadCachedSprite("Textures/bogensoldat");
+            default:                 return UITheme.LoadCachedSprite("Textures/speersoldat");
+        }
+    }
 
-            // Netzcode hat entscheiddend: kein lokaler Tod-Broadcast (Authority macht das).
-            if (previous > 0f && currentHealth <= 0f && !IsAuthority)
+    public static float GetWeaponMaterialMultiplier(WeaponMaterial mat)
+    {
+        switch (mat)
+        {
+            case WeaponMaterial.Wood:  return 0.78f;
+            case WeaponMaterial.Stone: return 1.00f;
+            case WeaponMaterial.Gold:  return 1.25f;
+            case WeaponMaterial.Iron:  return 1.50f;
+            default:                   return 1.00f;
+        }
+    }
+
+    public static string GetGermanTypeName(SoldierType t)
+    {
+        switch (t)
+        {
+            case SoldierType.Spear:  return "Speerkämpfer";
+            case SoldierType.Shield: return "Schildträger";
+            case SoldierType.Sword:  return "Schwertkämpfer";
+            case SoldierType.Bow:    return "Bogenschütze";
+            default:                 return "Soldat";
+        }
+    }
+
+    // ── Main Update Loop ─────────────────────────────────────────────────────
+
+    private void Update()
+    {
+        if (IsDead) return;
+
+        UpdateHitFlashAndLunge();
+
+        // Remote soldiers: smooth network interpolation only (NEVER run local AI or re-broadcast!)
+        if (!IsOwnedByLocalPlayer)
+        {
+            if (hasNetworkTargetPos)
             {
-                NetDestroy();
+                Vector2 cur = transform.position;
+                Vector2 next = Vector2.Lerp(cur, networkTargetPos, Mathf.Min(1f, Time.deltaTime * 12f));
+                if (spriteRenderer != null && Mathf.Abs(networkTargetPos.x - cur.x) > 0.03f)
+                    spriteRenderer.flipX = networkTargetPos.x < cur.x;
+                transform.position = new Vector3(next.x, next.y, -0.24f);
+            }
+            return;
+        }
+
+        // Shield regeneration out of combat (after 6s without damage)
+        if (shield > 0f && currentShield < shield && Time.time - lastDamageTakenTime >= 6f)
+        {
+            currentShield = Mathf.Min(shield, currentShield + 4.5f * Time.deltaTime);
+            UpdateHealthBarVisual();
+        }
+
+        CleanupInvalidTargets();
+
+        // Pure Move order obeys retreat immediately without getting locked in combat!
+        if (isExplicitMoveOrder && hasMoveDestination)
+        {
+            FollowCurrentPath();
+            ApplySoftSeparation();
+            BroadcastPositionIfNeeded();
+            return;
+        }
+
+        // Scan for threats periodically (4Hz instead of every frame)
+        if (!isFocusTargetOrder && Time.time >= nextTargetScanTime)
+        {
+            nextTargetScanTime = Time.time + 0.25f;
+            AcquireBestTarget();
+        }
+
+        // Execute combat against highest-priority target: Soldier -> Ship -> Building
+        if (attackTarget != null)
+        {
+            HandleCombatVsSoldier();
+            ApplySoftSeparation();
+            BroadcastPositionIfNeeded();
+            return;
+        }
+
+        if (attackShipTarget != null)
+        {
+            HandleCombatVsShip();
+            ApplySoftSeparation();
+            BroadcastPositionIfNeeded();
+            return;
+        }
+
+        if (attackBuildingTarget != null)
+        {
+            HandleCombatVsBuilding();
+            ApplySoftSeparation();
+            BroadcastPositionIfNeeded();
+            return;
+        }
+
+        // No combat target -> follow move / attack-move / patrol orders
+        FollowCurrentPath();
+        ApplySoftSeparation();
+        BroadcastPositionIfNeeded();
+    }
+
+    // ── Target Acquisition & Tactical Counters ───────────────────────────────
+
+    private void CleanupInvalidTargets()
+    {
+        if (attackTarget != null && (attackTarget.IsDead || !attackTarget.gameObject.activeInHierarchy))
+        {
+            attackTarget = null;
+            if (isFocusTargetOrder) isFocusTargetOrder = false;
+        }
+        if (attackBuildingTarget != null && (attackBuildingTarget.currentHP <= 0 || !attackBuildingTarget.gameObject.activeInHierarchy || !IsHostileTo(attackBuildingTarget)))
+        {
+            attackBuildingTarget = null;
+            if (isFocusTargetOrder) isFocusTargetOrder = false;
+        }
+        if (attackShipTarget != null && (attackShipTarget.currentHP <= 0 || !attackShipTarget.gameObject.activeInHierarchy || !IsHostileTo(attackShipTarget)))
+        {
+            attackShipTarget = null;
+            if (isFocusTargetOrder) isFocusTargetOrder = false;
+        }
+    }
+
+    private float GetAggroSearchRadius()
+    {
+        if (stance == SoldierStance.HoldPosition) return attackRange;
+        if (stance == SoldierStance.Aggressive || attackMoveEnabled || hasPatrolOrder) return attackRange + 9f;
+        return attackRange + 5f; // Defensive
+    }
+
+    private void AcquireBestTarget()
+    {
+        float searchRadius = GetAggroSearchRadius();
+
+        // 1. Hostile Soldiers (highest priority!)
+        Soldier bestSol = null;
+        float bestSolDist = float.MaxValue;
+        for (int i = 0; i < ActiveSoldiers.Count; i++)
+        {
+            Soldier s = ActiveSoldiers[i];
+            if (s == null || s == this || s.IsDead || !s.gameObject.activeInHierarchy) continue;
+            if (!IsHostileTo(s)) continue;
+
+            float d = Vector2.Distance(Position2D, s.Position2D);
+            if (d <= searchRadius && d < bestSolDist)
+            {
+                bestSolDist = d;
+                bestSol = s;
             }
         }
-    }
-
-    /// <summary>Nur fuer Netzvernichtung (Event 23): destruieren ohne Re-Broadcast.</summary>
-    public void NetDestroy()
-    {
-        if (SelectionManager.Instance != null)
+        if (bestSol != null)
         {
-            SelectionManager.Instance.NotifySoldierDestroyed(this);
+            attackTarget = bestSol;
+            attackShipTarget = null;
+            attackBuildingTarget = null;
+            return;
         }
 
-        // Soldaten-Zaehler korrigieren: Tote Soldaten geben ihren Limit-Platz wieder
-        // frei. Ohne dieses Dekrement zaehlte "soldaten" ewig weiter und die Kasernen
-        // blieben stillschweigend am (unsichtbaren) Limit haengen.
-        // NUR auf dem Authority-Client und nur fuer eigene Spieler-Soldaten:
-        // auf Fremd-Clients ist die Kopie nur ein Proxy (der Besitzer dekrementiert).
-        if (Player_UI.Instance != null && IsAuthority && team == Team.Player &&
-            ownerActorNumber != 0)
+        // 2. Hostile Ships within range
+        Ship bestShip = null;
+        float bestShipDist = float.MaxValue;
+        for (int i = 0; i < Ship.ActiveShips.Count; i++)
+        {
+            Ship sh = Ship.ActiveShips[i];
+            if (sh == null || !sh.gameObject.activeInHierarchy || sh.currentHP <= 0) continue;
+            if (!IsHostileTo(sh)) continue;
+
+            float d = Vector2.Distance(Position2D, sh.transform.position);
+            if (d <= searchRadius && d < bestShipDist)
+            {
+                bestShipDist = d;
+                bestShip = sh;
+            }
+        }
+        if (bestShip != null)
+        {
+            attackShipTarget = bestShip;
+            attackBuildingTarget = null;
+            return;
+        }
+
+        // 3. Hostile Buildings (measured to footprint edge!)
+        BuildingInstance bestBld = null;
+        float bestBldDist = float.MaxValue;
+        for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
+        {
+            BuildingInstance b = BuildingInstance.AllBuildings[i];
+            if (b == null || !b.gameObject.activeInHierarchy || b.currentHP <= 0) continue;
+            if (!IsHostileTo(b)) continue;
+            // Skip ships' attached BuildingInstance (handled cleanly via Ship list above)
+            if (b.GetComponent<Ship>() != null) continue;
+
+            float d = b.DistanceToFootprint(Position2D);
+            if (d <= searchRadius && d < bestBldDist)
+            {
+                bestBldDist = d;
+                bestBld = b;
+            }
+        }
+        attackBuildingTarget = bestBld;
+    }
+
+    private void HandleCombatVsSoldier()
+    {
+        float dist = Vector2.Distance(Position2D, attackTarget.Position2D);
+        if (dist <= attackRange)
+        {
+            FacePoint(attackTarget.Position2D);
+            if (Time.time >= lastAttackTime + attackCooldown)
+            {
+                lastAttackTime = Time.time;
+                PerformAttackOnSoldier(attackTarget);
+            }
+        }
+        else if (stance != SoldierStance.HoldPosition && (isFocusTargetOrder || dist <= GetAggroSearchRadius() + 3f))
+        {
+            ChasePoint(attackTarget.Position2D);
+        }
+        else
+        {
+            attackTarget = null;
+        }
+    }
+
+    private void HandleCombatVsShip()
+    {
+        float dist = Vector2.Distance(Position2D, attackShipTarget.transform.position);
+        float effectiveRange = attackRange + 1.0f;
+        if (dist <= effectiveRange)
+        {
+            FacePoint(attackShipTarget.transform.position);
+            if (Time.time >= lastAttackTime + attackCooldown)
+            {
+                lastAttackTime = Time.time;
+                PerformAttackOnShip(attackShipTarget);
+            }
+        }
+        else if (stance != SoldierStance.HoldPosition && (isFocusTargetOrder || dist <= GetAggroSearchRadius() + 3f))
+        {
+            ChasePoint(attackShipTarget.transform.position);
+        }
+        else
+        {
+            attackShipTarget = null;
+        }
+    }
+
+    private void HandleCombatVsBuilding()
+    {
+        Vector2 edgePoint = attackBuildingTarget.GetClosestPointOnFootprint(Position2D);
+        float dist = Vector2.Distance(Position2D, edgePoint);
+        if (dist <= attackRange + 0.35f)
+        {
+            FacePoint(edgePoint);
+            if (Time.time >= lastAttackTime + attackCooldown)
+            {
+                lastAttackTime = Time.time;
+                PerformAttackOnBuilding(attackBuildingTarget, edgePoint);
+            }
+        }
+        else if (stance != SoldierStance.HoldPosition && (isFocusTargetOrder || dist <= GetAggroSearchRadius() + 3f))
+        {
+            ChasePoint(edgePoint);
+        }
+        else
+        {
+            attackBuildingTarget = null;
+        }
+    }
+
+    private float ComputeCounterMultiplier(Soldier target, out bool isCounter)
+    {
+        isCounter = false;
+        if (target == null) return 1f;
+
+        // Spear counters Shield (Armor Pierce)
+        if (soldierType == SoldierType.Spear && target.soldierType == SoldierType.Shield) { isCounter = true; return 1.35f; }
+        // Sword counters Spear
+        if (soldierType == SoldierType.Sword && target.soldierType == SoldierType.Spear) { isCounter = true; return 1.35f; }
+        // Bow counters Sword
+        if (soldierType == SoldierType.Bow && target.soldierType == SoldierType.Sword) { isCounter = true; return 1.25f; }
+        // Shield resists Bow arrows
+        if (soldierType == SoldierType.Bow && target.soldierType == SoldierType.Shield) return 0.60f;
+
+        return 1f;
+    }
+
+    private void PerformAttackOnSoldier(Soldier target)
+    {
+        float mult = ComputeCounterMultiplier(target, out bool isCounter);
+        float finalDmg = Mathf.Round(damage * mult);
+        int attackerActor = ownerActorNumber;
+
+        if (soldierType == SoldierType.Bow)
+        {
+            Vector3 from = transform.position + Vector3.up * 0.25f;
+            Vector3 to = target.transform.position;
+            ArrowProjectile.SpawnWithImpact(from, to, target.transform, () =>
+            {
+                if (target != null && !target.IsDead)
+                {
+                    target.TakeDamage(finalDmg, attackerActor, isCounter);
+                }
+            });
+            AudioManager.Instance?.PlayBowSound(transform.position);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false });
+            }
+        }
+        else
+        {
+            TriggerLunge(target.Position2D);
+            AudioManager.Instance?.PlayMeleeSound(transform.position);
+            target.TakeDamage(finalDmg, attackerActor, isCounter);
+        }
+    }
+
+    private void PerformAttackOnShip(Ship target)
+    {
+        float mult = soldierType == SoldierType.Spear ? 1.25f : 1.0f;
+        int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult));
+        int attackerActor = ownerActorNumber;
+
+        if (soldierType == SoldierType.Bow)
+        {
+            Vector3 from = transform.position + Vector3.up * 0.25f;
+            Vector3 to = target.transform.position;
+            ArrowProjectile.SpawnWithImpact(from, to, target.transform, () =>
+            {
+                if (target != null && target.currentHP > 0) target.TakeDamage(finalDmg, attackerActor);
+            });
+            AudioManager.Instance?.PlayBowSound(transform.position);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false });
+            }
+        }
+        else
+        {
+            TriggerLunge(target.transform.position);
+            AudioManager.Instance?.PlayMeleeSound(transform.position);
+            target.TakeDamage(finalDmg, attackerActor);
+        }
+    }
+
+    private void PerformAttackOnBuilding(BuildingInstance target, Vector2 impactPoint)
+    {
+        // Swords excel at raiding/sieging buildings (+35%)
+        float mult = soldierType == SoldierType.Sword ? 1.35f : 1.0f;
+        int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult));
+        int attackerActor = ownerActorNumber;
+
+        if (soldierType == SoldierType.Bow)
+        {
+            Vector3 from = transform.position + Vector3.up * 0.25f;
+            Vector3 to = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
+            ArrowProjectile.SpawnWithImpact(from, to, null, () =>
+            {
+                if (target != null && target.currentHP > 0) target.TakeDamage(finalDmg, attackerActor);
+            });
+            AudioManager.Instance?.PlayBowSound(transform.position);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false });
+            }
+        }
+        else
+        {
+            TriggerLunge(impactPoint);
+            AudioManager.Instance?.PlayMeleeSound(transform.position);
+            target.TakeDamage(finalDmg, attackerActor);
+        }
+    }
+
+    // ── Damage & Death (Authoritative + Synced) ──────────────────────────────
+
+    public void TakeDamage(float amount) => TakeDamage(amount, -1, false);
+
+    public void TakeDamage(float amount, int attackerActor, bool isCounter = false)
+    {
+        if (IsDead || amount <= 0f) return;
+
+        ApplyDamageLocal(amount, isCounter);
+
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.SoldierDamage, new object[] { netId, amount, attackerActor });
+        }
+
+        if (currentHealth <= 0f)
+        {
+            Die(broadcast: true);
+        }
+    }
+
+    public void ApplyNetworkDamage(float amount, int attackerActor)
+    {
+        if (IsDead || amount <= 0f) return;
+        ApplyDamageLocal(amount, false);
+        if (currentHealth <= 0f)
+        {
+            Die(broadcast: false);
+        }
+    }
+
+    public void SetHealthDirect(float hp)
+    {
+        currentHealth = Mathf.Clamp(hp, 1f, maxHealth);
+        UpdateHealthBarVisual();
+    }
+
+    private void ApplyDamageLocal(float amount, bool isCounter)
+    {
+        lastDamageTakenTime = Time.time;
+        hitFlashTimer = 0.14f;
+
+        float remaining = amount;
+        if (currentShield > 0f)
+        {
+            float absorbed = Mathf.Min(currentShield, remaining);
+            currentShield -= absorbed;
+            remaining -= absorbed;
+        }
+
+        if (remaining > 0f)
+        {
+            currentHealth = Mathf.Max(0f, currentHealth - remaining);
+        }
+
+        UpdateHealthBarVisual();
+
+        string dmgText = isCounter ? $"-{Mathf.RoundToInt(amount)}!" : $"-{Mathf.RoundToInt(amount)}";
+        Color col = isCounter ? UITheme.AccentGold : (remaining <= 0f ? new Color(0.45f, 0.85f, 1f) : UITheme.TextNegative);
+        FloatingCombatText.Spawn(transform.position + Vector3.up * 0.55f, dmgText, col);
+    }
+
+    public void ApplyNetworkDeath()
+    {
+        Die(broadcast: false);
+    }
+
+    private void Die(bool broadcast)
+    {
+        if (IsDead) return;
+        IsDead = true;
+
+        if (IsOwnedByLocalPlayer && Player_UI.Instance != null)
         {
             Player_UI.Instance.AddResource("soldaten", -1);
+        }
+
+        SelectionManager.Instance?.NotifySoldierDestroyed(this);
+
+        if (broadcast && PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.SoldierDeath, new object[] { netId });
         }
 
         Destroy(gameObject);
     }
 
-    // ── Simulationskern ───────────────────────────────────────────────────
-    private void Update()
+    // ── Movement, Pathing, Separation & Network Sync ─────────────────────────
+
+    private void ChasePoint(Vector2 targetPos)
     {
-        if (!isSimulated)
+        if (Time.time >= nextRepathTime)
         {
-            InterpolateRemote();
-            return;
-        }
-
-        SimulateOwned();
-        BroadcastState();
-    }
-
-    private void InterpolateRemote()
-    {
-        float distance = Vector2.Distance(transform.position, syncTargetPosition);
-        if (distance > 3f)
-        {
-            transform.position = syncTargetPosition;
-        }
-        else if (distance > 0.01f)
-        {
-            transform.position = Vector3.MoveTowards(transform.position, syncTargetPosition,
-                Mathf.Max(moveSpeed * 1.5f, distance * 6f) * Time.deltaTime);
-        }
-    }
-
-    private void SimulateOwned()
-    {
-        Vector2Int currentGrid = new Vector2Int(Mathf.RoundToInt(transform.position.x), Mathf.RoundToInt(transform.position.y));
-        if (!BuildingManager.IsWalkable(currentGrid))
-        {
-            Vector2 snapped = SnapToNearestPassable(transform.position);
-            Vector2Int snappedGrid = new Vector2Int(Mathf.RoundToInt(snapped.x), Mathf.RoundToInt(snapped.y));
-            if (snappedGrid != currentGrid && BuildingManager.IsWalkable(snappedGrid))
+            nextRepathTime = Time.time + 0.45f;
+            List<Vector2> path = BuildingManager.FindPath(Position2D, targetPos, 2500);
+            if (path != null && path.Count > 0)
             {
-                transform.position = new Vector3(snapped.x, snapped.y, transform.position.z);
-                if (hasMoveOrder) SetPathTo(currentPath.Count > 0 ? currentPath[currentPath.Count - 1] : transform.position);
-            }
-            return;
-        }
-
-        // Ziele alle 0.3s neu scannen statt JEDEM Frame (Performance!)
-        targetRescanTimer -= Time.deltaTime;
-        if (chasePathRetryTimer > 0f) chasePathRetryTimer -= Time.deltaTime;
-        if (targetRescanTimer <= 0f)
-        {
-            targetRescanTimer = TargetRescanInterval;
-            cachedEnemyTarget = FindPreferredEnemy();
-            cachedEnemyBuilding = FindEnemyBuildingInRange(attackRange);
-        }
-
-        attackTarget = cachedEnemyTarget;
-        attackBuildingTarget = cachedEnemyBuilding;
-
-        CleanupTarget();
-
-        if (attackBuildingTarget != null)
-        {
-            float distance = Vector2.Distance(transform.position, attackBuildingTarget.transform.position);
-            if (distance <= attackRange)
-            {
-                if (Time.time >= lastAttackTime + attackCooldown)
-                {
-                    AttackBuilding(attackBuildingTarget);
-                    lastAttackTime = Time.time;
-                }
-                return;
-            }
-            if (distance <= attackRange + AggroPadding)
-            {
-                if (!MoveTowards(attackBuildingTarget.transform.position))
-                {
-                    // Direktlinie blockiert (Wasser/Steg-Ecken): Pfad ueber Stege suchen
-                    RequestChasePath(attackBuildingTarget.transform.position);
-                }
-                return;
+                currentPath.Clear();
+                currentPath.AddRange(path);
+                currentWaypointIndex = 0;
             }
         }
 
-        if (attackTarget != null)
+        if (currentPath.Count > 0 && currentWaypointIndex < currentPath.Count)
         {
-            if (!hasReportedEnemyContact && team == Team.Player)
-            {
-                hasReportedEnemyContact = true;
-                NotificationManager.Instance?.Notify("soldier_enemy_found", "Ein Soldat hat einen Feind gefunden.", 6f);
-            }
-
-            float distance = Vector2.Distance(transform.position, attackTarget.transform.position);
-            if (distance <= attackRange)
-            {
-                if (Time.time >= lastAttackTime + attackCooldown)
-                {
-                    Attack(attackTarget);
-                    lastAttackTime = Time.time;
-                }
-                return;
-            }
-
-            if (distance <= attackRange + AggroPadding)
-            {
-                if (!MoveTowards(attackTarget.transform.position))
-                {
-                    // Direktlinie blockiert (Wasser/Steg-Ecken): Pfad ueber Stege suchen
-                    RequestChasePath(attackTarget.transform.position);
-                }
-                return;
-            }
-        }
-
-        hasReportedEnemyContact = false;
-        FollowOrders();
-    }
-
-    private void CleanupTarget()
-    {
-        if (attackTarget != null &&
-            (!attackTarget.gameObject.activeInHierarchy || attackTarget.currentHealth <= 0f))
-        {
-            attackTarget = null;
-            cachedEnemyTarget = null;
-        }
-
-        if (attackBuildingTarget != null &&
-            (!attackBuildingTarget.gameObject.activeInHierarchy || attackBuildingTarget.currentHP <= 0))
-        {
-            attackBuildingTarget = null;
-            cachedEnemyBuilding = null;
-        }
-    }
-
-    // ── Befehle ───────────────────────────────────────────────────────────
-    public void SetSelected(bool selected)
-    {
-        isSelected = selected;
-
-        if (circleRenderer != null)
-        {
-            circleRenderer.enabled = selected;
-        }
-
-        if (nameText != null)
-        {
-            nameText.color = selected ? Color.Lerp(ownerColor, Color.white, 0.35f) : Color.white;
-        }
-    }
-
-    public void IssueMoveOrder(Vector2 destination)
-    {
-        if (!IsOwnedByLocalPlayer) return;
-        hasPatrolOrder = false;
-        if (patrolRenderer != null) patrolRenderer.enabled = false;
-        attackMoveEnabled = false;
-        attackTarget = null;
-        attackBuildingTarget = null;
-        SetPathTo(destination);
-    }
-
-    public void IssueAttackMoveOrder(Vector2 destination)
-    {
-        if (!IsOwnedByLocalPlayer) return;
-        hasPatrolOrder = false;
-        if (patrolRenderer != null) patrolRenderer.enabled = false;
-        attackMoveEnabled = true;
-        attackTarget = null;
-        attackBuildingTarget = null;
-        SetPathTo(destination);
-    }
-
-    public void IssueAttackOrder(Soldier target)
-    {
-        if (!IsOwnedByLocalPlayer || target == null) return;
-        hasPatrolOrder = false;
-        hasMoveOrder = false;
-        if (patrolRenderer != null) patrolRenderer.enabled = false;
-        attackMoveEnabled = true;
-        attackTarget = target;
-        attackBuildingTarget = null;
-        SetPathTo(target.transform.position);
-    }
-
-    public void IssueAttackBuildingOrder(BuildingInstance target)
-    {
-        if (!IsOwnedByLocalPlayer || target == null) return;
-        hasPatrolOrder = false;
-        hasMoveOrder = false;
-        if (patrolRenderer != null) patrolRenderer.enabled = false;
-        attackMoveEnabled = true;
-        attackBuildingTarget = target;
-        attackTarget = null;
-        SetPathTo(target.transform.position);
-    }
-
-    public void IssueObserveOrder(Vector2 pointA, Vector2 pointB)
-    {
-        if (!IsOwnedByLocalPlayer) return;
-        attackMoveEnabled = true;
-        hasPatrolOrder = true;
-        patrolPointA = SnapToNearestPassable(pointA);
-        patrolPointB = SnapToNearestPassable(pointB);
-        patrolTowardsB = true;
-        UpdatePatrolRenderer();
-        SetPathTo(patrolPointB);
-    }
-
-    // ── Schaden / Tod ─────────────────────────────────────────────────────
-    /// <summary>Lokale Schadensanwendung (nur Authority oder Empfaenger von Events).</summary>
-    public void ApplyLocalDamage(float amount)
-    {
-        TakeDamage(amount);
-    }
-
-    private bool ConsumeDamage(float amount)
-    {
-        if (currentHealth <= 0f) return true;
-
-        if (shield > 0f)
-        {
-            shield -= amount;
-            if (shield < 0f)
-            {
-                currentHealth += shield;
-                shield = 0f;
-            }
+            StepTowards(currentPath[currentWaypointIndex]);
+            if (Vector2.Distance(Position2D, currentPath[currentWaypointIndex]) <= 0.12f)
+                currentWaypointIndex++;
         }
         else
         {
-            currentHealth -= amount;
-        }
-        return false;
-    }
-
-    /// <summary>Lokaler Schaden. Stirbt der Soldat, broadcastet nur der Authority-Client.</summary>
-    public void TakeDamage(float amount)
-    {
-        if (currentHealth <= 0f) return;
-
-        ConsumeDamage(amount);
-        currentHealth = Mathf.Max(0f, currentHealth);
-        UpdateHealthText();
-
-        if (currentHealth <= 0f)
-        {
-            DieAndBroadcast();
-        }
-    }
-
-    private void DieAndBroadcast()
-    {
-        if (IsAuthority)
-        {
-            NetCombat.BroadcastSoldierDie(netId);
-        }
-        NetCombat.UnregisterSoldier(this);
-        NetDestroy();
-    }
-
-    public void SetTeam(Team newTeam, int newOwnerActorNumber = 0)
-    {
-        team = newTeam;
-
-        if (newOwnerActorNumber > 0)
-        {
-            ownerActorNumber = newOwnerActorNumber;
-        }
-        else if (team == Team.Player && ownerActorNumber == 0)
-        {
-            ownerActorNumber = NetCombat.LocalActorId;
-        }
-        else if (team == Team.Enemy)
-        {
-            ownerActorNumber = 0;
-        }
-
-        ownerColor = PlayerColorUtility.GetColorForActor(ownerActorNumber, team == Team.Player);
-        ApplyOwnerTint();
-
-        if (circleRenderer != null)
-        {
-            circleRenderer.startColor = new Color(ownerColor.r, ownerColor.g, ownerColor.b, 0.45f);
-            circleRenderer.endColor = circleRenderer.startColor;
-        }
-
-        if (patrolRenderer != null)
-        {
-            patrolRenderer.startColor = new Color(ownerColor.r, ownerColor.g, ownerColor.b, 0.7f);
-            patrolRenderer.endColor = patrolRenderer.startColor;
-        }
-    }
-
-    // ── Stats ─────────────────────────────────────────────────────────────
-    private void ApplyStatsForType()
-    {
-        spriteRenderer.sprite = GetSpriteForType();
-
-        switch (soldierType)
-        {
-            case SoldierType.Spear:
-                maxHealth = 100f;
-                damage = 5f;
-                attackRange = 1.5f;
-                attackCooldown = 2.5f;
-                shield = 0f;
-                break;
-            case SoldierType.Shield:
-                maxHealth = 150f;
-                damage = 3f;
-                attackRange = 1f;
-                attackCooldown = 2.5f;
-                shield = 30f;
-                break;
-            case SoldierType.Sword:
-                maxHealth = 100f;
-                damage = 6f;
-                attackRange = 1.2f;
-                attackCooldown = 2f;
-                shield = 0f;
-                break;
-            case SoldierType.Bow:
-                maxHealth = 80f;
-                damage = 8f;
-                attackRange = 15f;
-                attackCooldown = 3f;
-                shield = 0f;
-                break;
-        }
-    }
-
-    private Sprite GetSpriteForType()
-    {
-        switch (soldierType)
-        {
-            case SoldierType.Spear: return spearSprite;
-            case SoldierType.Shield: return shieldSprite;
-            case SoldierType.Sword: return swordSprite;
-            case SoldierType.Bow: return bowSprite;
-            default: return spearSprite;
-        }
-    }
-
-    private void ApplyWeaponMaterialMultiplier()
-    {
-        float multiplier = 1f;
-        switch (weaponMaterial)
-        {
-            case WeaponMaterial.Wood: multiplier = 0.6f; break;
-            case WeaponMaterial.Stone: multiplier = 1f; break;
-            case WeaponMaterial.Gold: multiplier = 1.2f; break;
-            case WeaponMaterial.Iron: multiplier = 1.4f; break;
-        }
-
-        maxHealth *= multiplier;
-        damage *= multiplier;
-        shield *= multiplier;
-    }
-
-    // ── Visuals ───────────────────────────────────────────────────────────
-    private void CreateHealthBar()
-    {
-        healthBar = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        healthBar.name = "HealthBar";
-        healthBar.transform.SetParent(transform);
-        healthBar.transform.localPosition = new Vector3(0f, 0.85f, 0f);
-        healthBar.transform.localScale = new Vector3(0.6f, 0.05f, 1f);
-        Destroy(healthBar.GetComponent<MeshCollider>());
-        healthBarRenderer = healthBar.GetComponent<Renderer>();
-        healthBarRenderer.material = new Material(Shader.Find("Sprites/Default"));
-        healthBarRenderer.sortingOrder = 11;
-        healthBar.SetActive(false);
-    }
-
-    private void UpdateHealthBar()
-    {
-        if (healthBar == null || healthBarRenderer == null) return;
-
-        if (currentHealth >= maxHealth)
-        {
-            healthBar.SetActive(false);
-            return;
-        }
-
-        healthBar.SetActive(true);
-        float ratio = currentHealth / maxHealth;
-        healthBar.transform.localScale = new Vector3(0.6f * ratio, 0.05f, 1f);
-        healthBar.transform.localPosition = new Vector3(-0.3f * (1f - ratio), 0.85f, 0f);
-
-        if (ratio > 0.5f)
-            healthBarRenderer.material.color = Color.green;
-        else if (ratio > 0.25f)
-            healthBarRenderer.material.color = Color.yellow;
-        else
-            healthBarRenderer.material.color = Color.red;
-    }
-
-    private void SetupVisuals()
-    {
-        GameObject nameObj = new GameObject("NameTag");
-        nameObj.transform.SetParent(transform);
-        nameObj.transform.localPosition = new Vector3(0f, 1.2f, 0f);
-        nameText = nameObj.AddComponent<TextMesh>();
-        nameText.text = soldierType.ToString();
-        nameText.characterSize = 0.1f;
-        nameText.fontSize = 40;
-        nameText.anchor = TextAnchor.MiddleCenter;
-        nameText.alignment = TextAlignment.Center;
-        nameText.GetComponent<MeshRenderer>().sortingOrder = 10;
-
-        GameObject hpObj = new GameObject("HealthTag");
-        hpObj.transform.SetParent(transform);
-        hpObj.transform.localPosition = new Vector3(0f, 0.8f, 0f);
-        healthText = hpObj.AddComponent<TextMesh>();
-        healthText.characterSize = 0.1f;
-        healthText.fontSize = 35;
-        healthText.anchor = TextAnchor.MiddleCenter;
-        healthText.alignment = TextAlignment.Center;
-        healthText.GetComponent<MeshRenderer>().sortingOrder = 10;
-
-        CreateHealthBar();
-
-        circleRenderer = GetComponent<LineRenderer>();
-        if (circleRenderer == null)
-        {
-            circleRenderer = gameObject.AddComponent<LineRenderer>();
-        }
-
-        circleRenderer.startWidth = 0.1f;
-        circleRenderer.endWidth = 0.1f;
-        circleRenderer.useWorldSpace = false;
-        circleRenderer.loop = true;
-        circleRenderer.material = new Material(Shader.Find("Sprites/Default"));
-        circleRenderer.startColor = new Color(ownerColor.r, ownerColor.g, ownerColor.b, 0.45f);
-        circleRenderer.endColor = circleRenderer.startColor;
-        circleRenderer.sortingOrder = 5;
-        circleRenderer.positionCount = 50;
-        for (int i = 0; i < 50; i++)
-        {
-            float angle = i * Mathf.PI * 2f / 50f;
-            circleRenderer.SetPosition(i, new Vector3(Mathf.Cos(angle) * attackRange, Mathf.Sin(angle) * attackRange, 0f));
-        }
-
-        Transform patrolLineTransform = transform.Find("PatrolRouteLine");
-        if (patrolLineTransform == null)
-        {
-            GameObject patrolLineObject = new GameObject("PatrolRouteLine");
-            patrolLineObject.transform.SetParent(transform, false);
-            patrolLineObject.transform.localPosition = Vector3.zero;
-            patrolRenderer = patrolLineObject.AddComponent<LineRenderer>();
-        }
-        else
-        {
-            patrolRenderer = patrolLineTransform.GetComponent<LineRenderer>();
-            if (patrolRenderer == null)
+            // Direct short-range step ONLY if target tile is walkable (never walks onto deep ocean!)
+            Vector2 next = Vector2.MoveTowards(Position2D, targetPos, moveSpeed * Time.deltaTime);
+            if (BuildingManager.IsWalkable(next))
             {
-                patrolRenderer = patrolLineTransform.gameObject.AddComponent<LineRenderer>();
+                FacePoint(targetPos);
+                transform.position = new Vector3(next.x, next.y, -0.24f);
             }
         }
-
-        patrolRenderer.startWidth = 0.08f;
-        patrolRenderer.endWidth = 0.08f;
-        patrolRenderer.useWorldSpace = true;
-        patrolRenderer.loop = false;
-        patrolRenderer.positionCount = 2;
-        patrolRenderer.material = new Material(Shader.Find("Sprites/Default"));
-        patrolRenderer.startColor = new Color(ownerColor.r, ownerColor.g, ownerColor.b, 0.7f);
-        patrolRenderer.endColor = patrolRenderer.startColor;
-        patrolRenderer.sortingOrder = 4;
-        patrolRenderer.enabled = false;
     }
 
-    private void ApplyOwnerTint()
+    private void FollowCurrentPath()
     {
-        if (spriteRenderer != null)
-        {
-            spriteRenderer.color = Color.Lerp(Color.white, ownerColor, 0.35f);
-        }
-    }
+        if (!hasMoveDestination && !hasPatrolOrder) return;
 
-    private void UpdateHealthText()
-    {
-        UpdateHealthBar();
-
-        if (healthText == null)
+        if (currentPath.Count > 0 && currentWaypointIndex < currentPath.Count)
         {
+            Vector2 wp = currentPath[currentWaypointIndex];
+            StepTowards(wp);
+            if (Vector2.Distance(Position2D, wp) <= 0.12f)
+            {
+                currentWaypointIndex++;
+            }
             return;
         }
 
-        if (shield > 0f)
+        // Arrived at destination
+        if (hasPatrolOrder)
         {
-            healthText.text = $"HP: {Mathf.CeilToInt(currentHealth)} | Schild: {Mathf.CeilToInt(shield)}";
-            healthText.color = Color.cyan;
+            patrolGoingToB = !patrolGoingToB;
+            Vector2 nextPatrol = patrolGoingToB ? patrolPointB : patrolPointA;
+            SetPath(nextPatrol);
         }
         else
         {
-            healthText.text = $"HP: {Mathf.CeilToInt(currentHealth)}";
-            healthText.color = currentHealth > maxHealth * 0.5f
-                ? Color.green
-                : currentHealth > maxHealth * 0.25f ? Color.yellow : Color.red;
+            hasMoveDestination = false;
+            isExplicitMoveOrder = false;
+            needsFinalStopSync = true;
         }
     }
 
-    // ── Zielsuche (Listen-basiert, kein FindObjectsOfType!) ────────────────
-    private Soldier FindPreferredEnemy()
+    private void StepTowards(Vector2 target)
     {
-        float searchRange = attackRange + AggroPadding;
-        float closestDistance = float.MaxValue;
-        Soldier closest = null;
+        FacePoint(target);
+        Vector2 next = Vector2.MoveTowards(Position2D, target, moveSpeed * Time.deltaTime);
+        transform.position = new Vector3(next.x, next.y, -0.24f);
+    }
+
+    private void ApplySoftSeparation()
+    {
+        Vector2 push = Vector2.zero;
+        int neighbors = 0;
+        const float sepRadius = 0.72f;
 
         for (int i = 0; i < ActiveSoldiers.Count; i++)
         {
             Soldier other = ActiveSoldiers[i];
-            if (other == null || other == this || !IsHostileTo(other))
+            if (other == null || other == this || other.IsDead) continue;
+            Vector2 diff = Position2D - other.Position2D;
+            float sqr = diff.sqrMagnitude;
+            if (sqr < sepRadius * sepRadius && sqr > 0.0001f)
             {
-                continue;
+                float d = Mathf.Sqrt(sqr);
+                push += (diff / d) * (sepRadius - d);
+                neighbors++;
             }
-
-            float distance = Vector2.Distance(transform.position, other.transform.position);
-            if (distance <= searchRange && distance < closestDistance)
+            else if (sqr <= 0.0001f)
             {
-                closestDistance = distance;
-                closest = other;
-            }
-        }
-
-        return closest;
-    }
-
-    private BuildingInstance FindEnemyBuildingInRange(float range)
-    {
-        // Statikliste statt FindObjectsOfType pro Frame
-        BuildingInstance.AllBuildings.RemoveAll(b => b == null);
-
-        BuildingInstance closest = null;
-        float closestDist = float.MaxValue;
-
-        for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
-        {
-            BuildingInstance b = BuildingInstance.AllBuildings[i];
-            if (b == null || !b.gameObject.activeInHierarchy) continue;
-
-            bool isEnemy = team == Team.Player ? !b.isLocal : b.isLocal;
-            if (!isEnemy) continue;
-
-            float distance = Vector2.Distance(transform.position, b.transform.position);
-            if (distance <= range && distance < closestDist)
-            {
-                closestDist = distance;
-                closest = b;
+                push += new Vector2(Random.Range(-0.3f, 0.3f), Random.Range(-0.3f, 0.3f));
+                neighbors++;
             }
         }
 
-        return closest;
-    }
-
-    public bool IsHostileTo(Soldier other)
-    {
-        if (other == null)
+        if (neighbors > 0)
         {
-            return false;
-        }
-
-        if (ownerActorNumber > 0 && other.ownerActorNumber > 0)
-        {
-            return ownerActorNumber != other.ownerActorNumber;
-        }
-
-        return team != other.team;
-    }
-
-    // ── Bewegung ──────────────────────────────────────────────────────────
-    private void FollowOrders()
-    {
-        if (hasMoveOrder)
-        {
-            if (currentPathIndex < currentPath.Count)
+            Vector2 candidate = Position2D + push * Mathf.Min(1f, Time.deltaTime * 2.5f);
+            if (BuildingManager.IsWalkable(candidate))
             {
-                Vector2 waypoint = currentPath[currentPathIndex];
-                MoveTowards(waypoint);
-                if (Vector2.Distance(transform.position, waypoint) <= ArriveDistance)
-                {
-                    currentPathIndex++;
-                }
-            }
-            else
-            {
-                hasMoveOrder = false;
-                if (hasPatrolOrder)
-                {
-                    patrolTowardsB = !patrolTowardsB;
-                    Vector2 nextPoint = patrolTowardsB ? patrolPointB : patrolPointA;
-                    SetPathTo(nextPoint);
-                }
+                transform.position = new Vector3(candidate.x, candidate.y, -0.24f);
             }
         }
     }
 
-    private bool MoveTowards(Vector2 targetPos)
+    private void BroadcastPositionIfNeeded()
     {
-        Vector2 next = Vector2.MoveTowards(transform.position, targetPos, moveSpeed * Time.deltaTime);
-        Vector2Int nextGrid = new Vector2Int(Mathf.RoundToInt(next.x), Mathf.RoundToInt(next.y));
-        if (!BuildingManager.IsWalkable(nextGrid)) return false;
-        transform.position = new Vector3(next.x, next.y, transform.position.z);
-        return true;
-    }
+        if (!PhotonNetwork.InRoom || !IsOwnedByLocalPlayer) return;
 
-    // Ruft SetPathTo nur gedrosselt auf, damit die Verfolgung beim blockierten Direktweg
-    // ueber die Steg-Kette neu geroutet wird und Soldaten zuegig Stege benutzen.
-    private void RequestChasePath(Vector2 targetPos)
-    {
-        if (chasePathRetryTimer > 0f) return;
-        chasePathRetryTimer = ChasePathRetryInterval;
-        hasMoveOrder = false;
-        SetPathTo(targetPos);
-    }
-
-    private void Attack(Soldier enemySoldier)
-    {
-        if (enemySoldier == null)
+        float distMoved = Vector2.Distance(Position2D, lastSyncedPos);
+        if (needsFinalStopSync && distMoved > 0.05f)
         {
+            needsFinalStopSync = false;
+            lastSyncedPos = Position2D;
+            lastSyncTime = Time.time;
+            NetEvents.RaiseReliable(NetEvents.SoldierMove, new object[] { netId, Position2D.x, Position2D.y });
             return;
         }
 
-        if (soldierType == SoldierType.Bow)
+        if (distMoved >= 0.25f && Time.time >= lastSyncTime + 0.14f)
         {
-            ArrowProjectile.Spawn(transform.position + new Vector3(0f, 0.1f, 0f), enemySoldier.transform.position);
-        }
-
-        SpawnHitEffect(enemySoldier.transform.position);
-
-        // Schaden netzwerkfaehig: Authority des Ziels entscheidet ueber HP.
-        NetCombat.ApplySoldierDamage(enemySoldier, damage);
-    }
-
-    private void AttackBuilding(BuildingInstance building)
-    {
-        if (building == null) return;
-
-        if (soldierType == SoldierType.Bow)
-        {
-            ArrowProjectile.Spawn(transform.position + new Vector3(0f, 0.1f, 0f), building.transform.position);
-        }
-
-        SpawnHitEffect(building.transform.position);
-
-        int damageToDeal = Mathf.RoundToInt(damage);
-        building.TakeDamage(damageToDeal);
-
-        if (team == Team.Player && building.isLocal)
-        {
-            NotificationManager.Instance?.Notify("building_under_attack",
-                "Dein Gebäude wird angegriffen!", 3f);
+            lastSyncedPos = Position2D;
+            lastSyncTime = Time.time;
+            NetEvents.RaiseUnreliable(NetEvents.SoldierMove, new object[] { netId, Position2D.x, Position2D.y });
         }
     }
 
-    private void SpawnHitEffect(Vector3 position)
+    public void ApplyNetworkPosition(Vector2 pos)
     {
-        GameObject pObj = new GameObject("HitEffect");
-        pObj.transform.position = position;
-        ParticleSystem ps = pObj.AddComponent<ParticleSystem>();
-        ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
-
-        var main = ps.main;
-        main.duration = 0.2f;
-        main.loop = false;
-        main.startLifetime = 0.3f;
-        main.startSpeed = 2f;
-        main.startSize = 0.3f;
-        main.startColor = Color.white;
-        main.gravityModifier = 0f;
-        main.simulationSpace = ParticleSystemSimulationSpace.World;
-        main.stopAction = ParticleSystemStopAction.Destroy;
-        main.maxParticles = 10;
-
-        var emission = ps.emission;
-        emission.rateOverTime = 0;
-        var burst = new ParticleSystem.Burst(0f, 6);
-        emission.SetBursts(new ParticleSystem.Burst[] { burst });
-
-        var shape = ps.shape;
-        shape.shapeType = ParticleSystemShapeType.Circle;
-        shape.radius = 0.1f;
-
-        var renderer = pObj.GetComponent<ParticleSystemRenderer>();
-        renderer.material = new Material(Shader.Find("Particles/Standard Unlit"));
-        renderer.renderMode = ParticleSystemRenderMode.Billboard;
-
-        ps.Play();
+        networkTargetPos = pos;
+        hasNetworkTargetPos = true;
     }
 
-    // ── Netz-Synchronisation (Event 15) ───────────────────────────────────
-    private void BroadcastState()
+    // ── Public Orders & RTS API ──────────────────────────────────────────────
+
+    public bool IsHostileTo(Soldier other) => other != null && other.ownerActorNumber != ownerActorNumber;
+    public bool IsHostileTo(BuildingInstance b) => b != null && b.ownerActorNumber != ownerActorNumber;
+    public bool IsHostileTo(Ship sh) => sh != null && sh.ownerActorNumber != ownerActorNumber;
+
+    public void SetTeam(Team newTeam, int newOwnerActor = 0)
     {
-        if (!Photon.Pun.PhotonNetwork.InRoom) return;
-
-        Vector3 pos = transform.position;
-        bool moved = (pos - lastSentPosition).sqrMagnitude >= StateMoveThreshold * StateMoveThreshold;
-        bool hpChanged = Mathf.Abs(currentHealth - lastSentHealth) > 0.01f;
-
-        if (!moved && !hpChanged) return;
-
-        syncSendTimer += Time.deltaTime;
-        if (syncSendTimer < StateInterval) return;
-        syncSendTimer = 0f;
-
-        lastSentPosition = pos;
-        lastSentHealth = currentHealth;
-
-        object[] data = new object[] { netId, pos.x, pos.y, currentHealth, shield };
-        NetCombat.Raise(15, data, false);
+        team = newTeam;
+        if (newOwnerActor > 0) ownerActorNumber = newOwnerActor;
+        Color c = PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer);
+        baseSpriteColor = Color.Lerp(Color.white, c, 0.25f);
+        if (spriteRenderer != null) spriteRenderer.color = baseSpriteColor;
     }
 
-    private void UpdatePatrolRenderer()
+    public void SetSelected(bool selected)
     {
-        if (patrolRenderer == null)
+        IsSelected = selected;
+        if (selectionRingObj != null) selectionRingObj.SetActive(selected);
+        if (rangeCircle != null)
         {
-            return;
+            rangeCircle.enabled = selected;
+            if (selected) UpdateRangeCircle();
         }
-
-        patrolRenderer.enabled = false;
-        if (!hasPatrolOrder)
-        {
-            return;
-        }
-
-        patrolRenderer.SetPosition(0, new Vector3(patrolPointA.x, patrolPointA.y, -0.05f));
-        patrolRenderer.SetPosition(1, new Vector3(patrolPointB.x, patrolPointB.y, -0.05f));
     }
 
-    private void SetPathTo(Vector2 destination)
+    public void SetStance(SoldierStance newStance)
     {
-        Vector2 start = new Vector2(Mathf.Round(transform.position.x), Mathf.Round(transform.position.y));
-        if (!BuildingManager.IsWalkable(start))
+        stance = newStance;
+        if (stance == SoldierStance.HoldPosition)
         {
-            Vector2 snappedStart = SnapToNearestPassable(transform.position);
-            Vector2Int snappedGrid = new Vector2Int(Mathf.RoundToInt(snappedStart.x), Mathf.RoundToInt(snappedStart.y));
-            Vector2Int startGrid = new Vector2Int(Mathf.RoundToInt(start.x), Mathf.RoundToInt(start.y));
-            if (snappedGrid != startGrid && BuildingManager.IsWalkable(snappedGrid))
-            {
-                transform.position = new Vector3(snappedStart.x, snappedStart.y, transform.position.z);
-                start = snappedStart;
-            }
+            StopOrders();
         }
-        Vector2 snappedDestination = SnapToNearestPassable(destination);
-        List<Vector2> newPath = BuildingManager.FindPath(start, snappedDestination);
+    }
 
+    public void StopOrders()
+    {
+        hasMoveDestination = false;
+        isExplicitMoveOrder = false;
+        attackMoveEnabled = false;
+        hasPatrolOrder = false;
+        isFocusTargetOrder = false;
+        attackTarget = null;
+        attackBuildingTarget = null;
+        attackShipTarget = null;
         currentPath.Clear();
-        currentPathIndex = 0;
-
-        if (newPath.Count == 0)
-        {
-            hasMoveOrder = false;
-            NotificationManager.Instance?.Notify("no_path",
-                "Kein Weg! Soldat kann nur auf Inseln und Stegen laufen.", 4f);
-            return;
-        }
-
-        currentPath.AddRange(newPath);
-        hasMoveOrder = true;
+        needsFinalStopSync = true;
     }
 
-    private static Vector2 SnapToNearestPassable(Vector2 target)
+    public void IssueMoveOrder(Vector2 destination)
     {
-        Vector2 snapped = new Vector2(Mathf.Round(target.x), Mathf.Round(target.y));
-        if (BuildingManager.IsWalkable(snapped))
+        attackTarget = null;
+        attackBuildingTarget = null;
+        attackShipTarget = null;
+        isFocusTargetOrder = false;
+        hasPatrolOrder = false;
+        attackMoveEnabled = false;
+        isExplicitMoveOrder = true; // Pure move obeys retreat cleanly!
+        SetPath(destination);
+    }
+
+    public void IssueAttackMoveOrder(Vector2 destination)
+    {
+        attackTarget = null;
+        attackBuildingTarget = null;
+        attackShipTarget = null;
+        isFocusTargetOrder = false;
+        hasPatrolOrder = false;
+        attackMoveEnabled = true;
+        isExplicitMoveOrder = false;
+        SetPath(destination);
+    }
+
+    public void IssueObserveOrder(Vector2 pointA, Vector2 pointB)
+    {
+        attackTarget = null;
+        attackBuildingTarget = null;
+        attackShipTarget = null;
+        isFocusTargetOrder = false;
+        isExplicitMoveOrder = false;
+        attackMoveEnabled = true;
+        hasPatrolOrder = true;
+        patrolPointA = pointA;
+        patrolPointB = pointB;
+        patrolGoingToB = true;
+        SetPath(pointA);
+    }
+
+    public void IssueFocusAttackSoldier(Soldier enemy)
+    {
+        if (enemy == null || !IsHostileTo(enemy)) return;
+        hasPatrolOrder = false;
+        isExplicitMoveOrder = false;
+        isFocusTargetOrder = true;
+        attackTarget = enemy;
+        attackBuildingTarget = null;
+        attackShipTarget = null;
+    }
+
+    public void IssueFocusAttackBuilding(BuildingInstance enemyBuilding)
+    {
+        if (enemyBuilding == null || !IsHostileTo(enemyBuilding)) return;
+        hasPatrolOrder = false;
+        isExplicitMoveOrder = false;
+        isFocusTargetOrder = true;
+        attackTarget = null;
+        attackShipTarget = null;
+        attackBuildingTarget = enemyBuilding;
+    }
+
+    public void IssueFocusAttackShip(Ship enemyShip)
+    {
+        if (enemyShip == null || !IsHostileTo(enemyShip)) return;
+        hasPatrolOrder = false;
+        isExplicitMoveOrder = false;
+        isFocusTargetOrder = true;
+        attackTarget = null;
+        attackBuildingTarget = null;
+        attackShipTarget = enemyShip;
+    }
+
+    private void SetPath(Vector2 destination)
+    {
+        moveDestination = destination;
+        hasMoveDestination = true;
+        List<Vector2> path = BuildingManager.FindPath(Position2D, destination, 5000);
+        currentPath.Clear();
+        if (path != null && path.Count > 0)
         {
-            return snapped;
+            currentPath.AddRange(path);
+            currentWaypointIndex = 0;
+        }
+        else
+        {
+            hasMoveDestination = false;
+            isExplicitMoveOrder = false;
+        }
+    }
+
+    // ── Visuals (HP/Shield Bar, Rings, Lunge, Hit Flash) ─────────────────────
+
+    private void FacePoint(Vector2 target)
+    {
+        if (spriteRenderer != null && Mathf.Abs(target.x - transform.position.x) > 0.02f)
+        {
+            spriteRenderer.flipX = target.x < transform.position.x;
+        }
+    }
+
+    private void TriggerLunge(Vector2 targetPos)
+    {
+        Vector2 dir = (targetPos - Position2D).normalized;
+        lungeOffset = new Vector3(dir.x * 0.22f, dir.y * 0.22f, 0f);
+    }
+
+    private void UpdateHitFlashAndLunge()
+    {
+        if (hitFlashTimer > 0f)
+        {
+            hitFlashTimer -= Time.deltaTime;
+            if (spriteRenderer != null)
+                spriteRenderer.color = hitFlashTimer > 0f ? Color.white * 1.4f : baseSpriteColor;
         }
 
-        Queue<Vector2> queue = new Queue<Vector2>();
-        HashSet<Vector2> visited = new HashSet<Vector2>();
-        queue.Enqueue(snapped);
-        visited.Add(snapped);
-
-        Vector2[] directions = { Vector2.up, Vector2.down, Vector2.left, Vector2.right };
-        while (queue.Count > 0 && visited.Count < 2500)
+        if (lungeOffset.sqrMagnitude > 0.0001f)
         {
-            Vector2 current = queue.Dequeue();
-            for (int i = 0; i < directions.Length; i++)
+            lungeOffset = Vector3.Lerp(lungeOffset, Vector3.zero, Time.deltaTime * 14f);
+        }
+
+        if (IsSelected && rangeCircle != null && rangeCircle.enabled)
+        {
+            UpdateRangeCircle();
+        }
+    }
+
+    private void EnsureVisualAttachments(Color teamColor)
+    {
+        Vector3 ps = transform.localScale;
+        float invX = Mathf.Abs(ps.x) > 0.01f ? 1f / ps.x : 1f;
+        float invY = Mathf.Abs(ps.y) > 0.01f ? 1f / ps.y : 1f;
+
+        // Team Color Base Dot / Ring
+        if (teamRingObj == null)
+        {
+            teamRingObj = new GameObject("TeamRing");
+            teamRingObj.transform.SetParent(transform, false);
+            teamRingObj.transform.localScale = new Vector3(0.85f * invX, 0.38f * invY, 1f);
+            teamRingObj.transform.localPosition = new Vector3(0f, -0.42f * invY, 0.02f);
+            SpriteRenderer tr = teamRingObj.AddComponent<SpriteRenderer>();
+            tr.sprite = UITheme.CircleSprite;
+            tr.color = new Color(teamColor.r, teamColor.g, teamColor.b, 0.65f);
+            tr.sortingOrder = 19;
+        }
+
+        // Selection Highlight Ring
+        if (selectionRingObj == null)
+        {
+            selectionRingObj = new GameObject("SelectionRing");
+            selectionRingObj.transform.SetParent(transform, false);
+            selectionRingObj.transform.localScale = new Vector3(1.15f * invX, 0.55f * invY, 1f);
+            selectionRingObj.transform.localPosition = new Vector3(0f, -0.42f * invY, 0.03f);
+            SpriteRenderer sr = selectionRingObj.AddComponent<SpriteRenderer>();
+            sr.sprite = UITheme.CircleSprite;
+            sr.color = new Color(0.98f, 0.85f, 0.25f, 0.85f);
+            sr.sortingOrder = 18;
+            selectionRingObj.SetActive(false);
+        }
+
+        // Graphical HP & Shield Bar
+        if (hpBarRoot == null)
+        {
+            hpBarRoot = new GameObject("SoldierHPBar");
+            hpBarRoot.transform.SetParent(transform, false);
+            hpBarRoot.transform.localScale = new Vector3(invX, invY, 1f);
+            hpBarRoot.transform.localPosition = new Vector3(0f, 0.68f * invY, -0.1f);
+
+            const float w = 0.92f;
+            const float h = 0.11f;
+
+            GameObject bg = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            bg.transform.SetParent(hpBarRoot.transform, false);
+            bg.transform.localScale = new Vector3(w + 0.05f, h + 0.04f, 1f);
+            Destroy(bg.GetComponent<MeshCollider>());
+            Renderer bgR = bg.GetComponent<Renderer>();
+            bgR.material = new Material(Shader.Find("Sprites/Default"));
+            bgR.material.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
+            bgR.sortingOrder = 35;
+
+            GameObject fill = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            fill.transform.SetParent(hpBarRoot.transform, false);
+            fill.transform.localPosition = new Vector3(0f, 0f, -0.01f);
+            fill.transform.localScale = new Vector3(w, h, 1f);
+            Destroy(fill.GetComponent<MeshCollider>());
+            hpBarFillRend = fill.GetComponent<Renderer>();
+            hpBarFillRend.material = new Material(Shader.Find("Sprites/Default"));
+            hpBarFillRend.sortingOrder = 36;
+            hpBarFill = fill.transform;
+
+            if (shield > 0f)
             {
-                Vector2 next = current + directions[i];
-                if (!visited.Add(next))
-                {
-                    continue;
-                }
-
-                if (BuildingManager.IsWalkable(next))
-                {
-                    return next;
-                }
-
-                queue.Enqueue(next);
+                shieldBarObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                shieldBarObj.transform.SetParent(hpBarRoot.transform, false);
+                shieldBarObj.transform.localPosition = new Vector3(0f, 0.10f, -0.02f);
+                shieldBarObj.transform.localScale = new Vector3(w, 0.06f, 1f);
+                Destroy(shieldBarObj.GetComponent<MeshCollider>());
+                Renderer shR = shieldBarObj.GetComponent<Renderer>();
+                shR.material = new Material(Shader.Find("Sprites/Default"));
+                shR.material.color = new Color(0.32f, 0.82f, 1f, 0.95f);
+                shR.sortingOrder = 37;
+                shieldBarFill = shieldBarObj.transform;
             }
         }
 
-        return snapped;
+        // Subtle Range Ring when selected
+        if (rangeCircle == null)
+        {
+            GameObject rcObj = new GameObject("RangeCircle");
+            rcObj.transform.SetParent(transform, false);
+            rangeCircle = rcObj.AddComponent<LineRenderer>();
+            rangeCircleMat = new Material(Shader.Find("Sprites/Default"));
+            rangeCircle.material = rangeCircleMat;
+            rangeCircle.useWorldSpace = true;
+            rangeCircle.loop = true;
+            rangeCircle.positionCount = 48;
+            rangeCircle.startWidth = 0.05f;
+            rangeCircle.endWidth = 0.05f;
+            rangeCircle.sortingOrder = 17;
+            Color rc = new Color(teamColor.r, teamColor.g, teamColor.b, 0.45f);
+            rangeCircle.startColor = rc;
+            rangeCircle.endColor = rc;
+            rangeCircle.enabled = false;
+        }
     }
 
-    private void OnDrawGizmosSelected()
+    private void UpdateHealthBarVisual()
     {
-        Gizmos.color = Color.red;
-        Gizmos.DrawWireSphere(transform.position, attackRange);
+        if (hpBarRoot == null || hpBarFill == null) return;
+        const float w = 0.92f;
+        float pct = Mathf.Clamp01(currentHealth / Mathf.Max(1f, maxHealth));
+        hpBarFill.localScale = new Vector3(w * pct, 0.11f, 1f);
+        hpBarFill.localPosition = new Vector3(-w * (1f - pct) * 0.5f, 0f, -0.01f);
+
+        if (hpBarFillRend != null)
+        {
+            hpBarFillRend.material.color = IsOwnedByLocalPlayer
+                ? Color.Lerp(UITheme.TextNegative, UITheme.TextPositive, pct)
+                : PlayerColorUtility.GetColorForActor(ownerActorNumber, false);
+        }
+
+        if (shieldBarObj != null && shieldBarFill != null && shield > 0f)
+        {
+            float sPct = Mathf.Clamp01(currentShield / shield);
+            shieldBarObj.SetActive(sPct > 0.01f);
+            shieldBarFill.localScale = new Vector3(w * sPct, 0.06f, 1f);
+            shieldBarFill.localPosition = new Vector3(-w * (1f - sPct) * 0.5f, 0.10f, -0.02f);
+        }
+    }
+
+    private void UpdateRangeCircle()
+    {
+        if (rangeCircle == null) return;
+        Vector3 c = transform.position;
+        int n = rangeCircle.positionCount;
+        for (int i = 0; i < n; i++)
+        {
+            float a = i * Mathf.PI * 2f / n;
+            rangeCircle.SetPosition(i, new Vector3(c.x + Mathf.Cos(a) * attackRange, c.y + Mathf.Sin(a) * attackRange, -0.15f));
+        }
     }
 }

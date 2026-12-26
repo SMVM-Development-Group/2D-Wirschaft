@@ -1,34 +1,38 @@
 using UnityEngine;
 using Photon.Pun;
-using System.Collections.Generic;
 
 public class GridManager : MonoBehaviour
 {
     public static GridManager Instance;
 
-    [Header("Grid Settings")]
+    [Header("Grid Settings (Preserved Scene Bindings)")]
     [SerializeField] private int gridSize = 1000;
     [SerializeField] private Material gridMaterial;
-    
+
     [Header("Spawning")]
     [SerializeField] private float spawnRadius = 180f;
 
     private GameObject gridObj;
     private Transform mainCamTransform;
 
+    public float HalfGridSize => gridSize * 0.5f;
+
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
 
         ApplyLobbySettings();
 
-        // Ensure spawn radius is inside the grid
         float maxSafeRadius = (gridSize / 2f) * 0.8f;
-        if (spawnRadius > maxSafeRadius)
-        {
-            spawnRadius = maxSafeRadius;
-        }
+        if (spawnRadius > maxSafeRadius) spawnRadius = maxSafeRadius;
 
         CreateGridPlane();
         CreateBorder();
@@ -37,33 +41,29 @@ public class GridManager : MonoBehaviour
 
     private void ApplyLobbySettings()
     {
-        if (!PhotonNetwork.InRoom)
+        string preset = "Standard";
+        if (PhotonNetwork.InRoom &&
+            PhotonNetwork.CurrentRoom != null &&
+            PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.WorldSize, out object worldSizeObj) &&
+            worldSizeObj != null)
         {
-            return;
+            preset = worldSizeObj.ToString();
         }
 
-        if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.WorldSize, out object worldSizeObj))
+        switch (preset)
         {
-            string preset = worldSizeObj.ToString();
-            switch (preset)
-            {
-                case "Kompakt":
-                    gridSize = 500;
-                    spawnRadius = 100f;
-                    break;
-                case "Standard":
-                    gridSize = 700;
-                    spawnRadius = 140f;
-                    break;
-                case "Gross":
-                    gridSize = 1000;
-                    spawnRadius = 200f;
-                    break;
-                default:
-                    gridSize = 700;
-                    spawnRadius = 140f;
-                    break;
-            }
+            case "Kompakt":
+                gridSize = 500;
+                spawnRadius = 100f;
+                break;
+            case "Gross":
+                gridSize = 1000;
+                spawnRadius = 200f;
+                break;
+            default:
+                gridSize = 700;
+                spawnRadius = 140f;
+                break;
         }
     }
 
@@ -72,10 +72,9 @@ public class GridManager : MonoBehaviour
         gridObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
         gridObj.name = "BackgroundGrid";
         gridObj.transform.SetParent(transform);
-        gridObj.transform.position = Vector3.zero;
-        // Large scale for safety, though it moves with camera now
-        gridObj.transform.localScale = new Vector3(gridSize, gridSize, 1);
-        
+        gridObj.transform.position = new Vector3(0f, 0f, 10f);
+        gridObj.transform.localScale = new Vector3(gridSize, gridSize, 1f);
+
         Destroy(gridObj.GetComponent<MeshCollider>());
 
         Renderer gridRenderer = gridObj.GetComponent<Renderer>();
@@ -87,29 +86,29 @@ public class GridManager : MonoBehaviour
         {
             Shader fallbackShader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
             gridRenderer.material = new Material(fallbackShader);
-            gridRenderer.material.color = new Color(0.08f, 0.10f, 0.13f, 0.08f);
+            gridRenderer.material.color = new Color(0.06f, 0.13f, 0.22f, 1f);
         }
     }
 
     private void CreateBorder()
     {
         float half = gridSize / 2f;
-        float thickness = 20f;
-        // Dark navy / deep-sea colour so the border reads clearly against the ocean
-        Color borderColor = new Color(0.04f, 0.07f, 0.22f, 1f);
+        float thickness = 24f;
+        Color borderColor = new Color(0.03f, 0.06f, 0.15f, 1f);
 
         GameObject borderParent = new GameObject("MapBorder");
         borderParent.transform.SetParent(transform);
         borderParent.transform.position = Vector3.zero;
 
-        // (position, scale) for Top / Bottom / Left / Right sides
-        Vector3[] positions = {
+        Vector3[] positions =
+        {
             new Vector3(0f,  half + thickness * 0.5f, -0.06f),
             new Vector3(0f, -half - thickness * 0.5f, -0.06f),
             new Vector3(-half - thickness * 0.5f, 0f, -0.06f),
             new Vector3( half + thickness * 0.5f, 0f, -0.06f)
         };
-        Vector3[] scales = {
+        Vector3[] scales =
+        {
             new Vector3(gridSize + thickness * 2f, thickness, 1f),
             new Vector3(gridSize + thickness * 2f, thickness, 1f),
             new Vector3(thickness, gridSize, 1f),
@@ -125,7 +124,7 @@ public class GridManager : MonoBehaviour
             side.name = "BorderSide_" + i;
             side.transform.SetParent(borderParent.transform);
             side.transform.position = positions[i];
-            side.transform.localScale  = scales[i];
+            side.transform.localScale = scales[i];
             Destroy(side.GetComponent<MeshCollider>());
             side.GetComponent<Renderer>().material = borderMat;
         }
@@ -133,27 +132,21 @@ public class GridManager : MonoBehaviour
 
     private void Update()
     {
+        if (mainCamTransform == null && Camera.main != null)
+            mainCamTransform = Camera.main.transform;
+
         if (mainCamTransform != null && gridObj != null)
         {
-            // Move grid with camera to simulate infinity
             gridObj.transform.position = new Vector3(mainCamTransform.position.x, mainCamTransform.position.y, 10f);
         }
     }
 
-    public int GetGridSize()
-    {
-        return gridSize;
-    }
+    public int GetGridSize() => gridSize;
 
     public Vector3 GetSpawnPosition(int playerIndex, int totalPlayers)
     {
         if (totalPlayers <= 1) return Vector3.zero;
-
-        // Calculate position on a circle for even distribution
         float angle = playerIndex * Mathf.PI * 2f / totalPlayers;
-        float x = Mathf.Cos(angle) * spawnRadius;
-        float y = Mathf.Sin(angle) * spawnRadius;
-
-        return new Vector3(x, y, 0);
+        return new Vector3(Mathf.Cos(angle) * spawnRadius, Mathf.Sin(angle) * spawnRadius, 0f);
     }
 }

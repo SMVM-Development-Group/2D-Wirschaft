@@ -2,700 +2,453 @@ using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
 using TMPro;
-using System.Linq;
+using Photon.Pun;
 
+/// <summary>
+/// Overhauled Marketplace Modal UI.
+/// Fixes & Improvements:
+/// - Docks on Player_UI.Instance.LayerModals (no Canvas Start() race condition!)
+/// - Crisp Close [X] button, live Gold & selected resource stock header, empty-state hint
+/// - Proper RectMask2D TMP_InputFields, non-flashing window panel, smooth UIPanelAnimator
+/// - Offline-safe (never throws NRE on PhotonNetwork.LocalPlayer)
+/// </summary>
 public class TradingUI : MonoBehaviour
 {
     public static TradingUI Instance;
 
-    private GameObject tradingPanel;
-    private Transform offerListContainer;
-    private Transform tabsContainer;
-    private Transform createTabsContainer;
-    
-    private string currentSelectedResource = "holz";
-    private string createSelectedResource = "holz";
+    private GameObject panelRoot;
+    private UIPanelAnimator panelAnimator;
+    private RectTransform offerListContent;
+    private TextMeshProUGUI emptyOffersText;
+    private TextMeshProUGUI balanceHeaderText;
 
-    private TMP_InputField createAmountInput;
-    private TMP_InputField createPriceInput;
+    private TMP_InputField amountInput;
+    private TMP_InputField priceInput;
 
-    // All tradeable resources in the game
-    private readonly string[] tradeableResources = { "holz", "stein", "eisen", "weizen", "wüstenfrucht", "fleisch" };
+    private string selectedFilterResource = "holz";
+    private string selectedCreateResource = "holz";
 
-    // Beautiful UI Colors (zentrale Palette: GameUITheme)
-    private Color barColor = GameUITheme.BarBackground;                 // Dunkles Eichenbraun
-    private Color slotColor = GameUITheme.SlotWood;                     // Warmes Holzbraun
-    private Color borderColor = GameUITheme.AccentGold;                 // Goldene Umrandung
-    private Color valueColor = GameUITheme.LabelPrimary;                // Helles Werte-Gold
-    private Color selectedColor = GameUITheme.SelectionGold;            // Aktive Auswahl
-    private Color buyButtonColor = GameUITheme.ButtonConfirm;           // Dunkelgrün für Kauf
-    private Color cancelBtnColor = GameUITheme.ButtonDanger;            // Dunkelrot für Abbruch
+    private readonly Dictionary<string, Button> filterTabButtons = new Dictionary<string, Button>();
+    private readonly Dictionary<string, Button> createTabButtons = new Dictionary<string, Button>();
 
-    private Dictionary<string, Image> filterTabImages = new Dictionary<string, Image>();
-    private Dictionary<string, Image> createTabImages = new Dictionary<string, Image>();
+    private static readonly (string id, string label)[] TradeableResources =
+    {
+        ("holz", "Holz"),
+        ("stein", "Stein"),
+        ("eisen", "Eisen"),
+        ("weizen", "Weizen"),
+        ("fleisch", "Fleisch"),
+        ("wüstenfrucht", "Frucht")
+    };
+
+    public bool IsOpen => panelRoot != null && panelRoot.activeSelf;
 
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
-    }
-
-    private void Start()
-    {
-        if (TradingManager.Instance != null)
+        if (Instance == null)
         {
-            TradingManager.Instance.OnOffersUpdated += RefreshOffers;
+            Instance = this;
         }
-
-        BuildUI();
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
     }
 
     private void OnDestroy()
     {
         if (TradingManager.Instance != null)
-        {
             TradingManager.Instance.OnOffersUpdated -= RefreshOffers;
+        if (Instance == this) Instance = null;
+    }
+
+    private void Start()
+    {
+        EnsureUI();
+        if (TradingManager.Instance != null)
+        {
+            TradingManager.Instance.OnOffersUpdated += RefreshOffers;
         }
     }
 
     public void TogglePanel()
     {
-        if (tradingPanel != null)
+        EnsureUI();
+        if (panelRoot == null) return;
+
+        if (panelRoot.activeSelf)
         {
-            bool isActive = !tradingPanel.activeSelf;
-            tradingPanel.SetActive(isActive);
-            if (isActive)
-            {
-                RefreshOffers();
-                UpdateTabHighlights();
-            }
+            ClosePanel();
+        }
+        else
+        {
+            Player_UI.Instance?.CloseAllModalsExcept("trading");
+            panelAnimator.ShowAnimated();
+            RefreshOffers();
+            RefreshBalanceText();
         }
     }
 
-    private void BuildUI()
+    public void ClosePanel()
     {
-        Canvas canvas = FindAnyObjectByType<Canvas>();
-        if (canvas == null) return;
-
-        // --- Main Panel Wrapper ---
-        tradingPanel = new GameObject("TradingScreen", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
-        tradingPanel.transform.SetParent(canvas.transform, false);
-        var panelRT = tradingPanel.GetComponent<RectTransform>();
-        panelRT.anchorMin = Vector2.zero;
-        panelRT.anchorMax = Vector2.one;
-        panelRT.sizeDelta = Vector2.zero;
-        
-        var bgImage = tradingPanel.GetComponent<Image>();
-        bgImage.color = GameUITheme.OverlayVeil; // Semi-transparent dark overlay
-
-        // Close when clicking outside
-        var btn = tradingPanel.GetComponent<Button>();
-        btn.onClick.AddListener(TogglePanel);
-
-        // --- Window ---
-        var windowGO = new GameObject("Window", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
-        windowGO.transform.SetParent(tradingPanel.transform, false);
-        var winRT = windowGO.GetComponent<RectTransform>();
-        winRT.anchorMin = new Vector2(0.5f, 0.5f);
-        winRT.anchorMax = new Vector2(0.5f, 0.5f);
-        winRT.pivot = new Vector2(0.5f, 0.5f);
-        winRT.sizeDelta = new Vector2(1050f, 750f);
-
-        // Block click-through
-        windowGO.GetComponent<Button>().onClick.AddListener(() => {}); 
-
-        var winImg = windowGO.GetComponent<Image>();
-        winImg.color = barColor;
-
-        var outline = windowGO.AddComponent<Outline>();
-        outline.effectColor = borderColor;
-        outline.effectDistance = new Vector2(3, -3);
-
-        var vl = windowGO.AddComponent<VerticalLayoutGroup>();
-        vl.padding = new RectOffset(35, 35, 30, 35);
-        vl.spacing = 18f;
-        vl.childAlignment = TextAnchor.UpperCenter;
-
-        // --- Title ---
-        var titleGO = new GameObject("Title", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        titleGO.transform.SetParent(windowGO.transform, false);
-        var titleTxt = titleGO.GetComponent<TextMeshProUGUI>();
-        titleTxt.text = "MARKTPLATZ / AUKTIONSHAUS";
-        titleTxt.fontSize = 28f;
-        titleTxt.fontStyle = FontStyles.Bold;
-        titleTxt.color = borderColor;
-        titleTxt.alignment = TextAlignmentOptions.Center;
-
-        // --- Resource Tabs for Filtering ---
-        var tabsGO = new GameObject("Tabs", typeof(RectTransform));
-        tabsGO.transform.SetParent(windowGO.transform, false);
-        var tabsHL = tabsGO.AddComponent<HorizontalLayoutGroup>();
-        tabsHL.spacing = 8f;
-        tabsHL.childAlignment = TextAnchor.MiddleCenter;
-        tabsHL.childForceExpandHeight = false;
-        tabsHL.childForceExpandWidth = false;
-        tabsContainer = tabsGO.transform;
-
-        foreach (string res in tradeableResources)
+        if (panelRoot != null && panelRoot.activeSelf)
         {
-            string resName = res;
-            Sprite icon = Player_UI.Instance != null ? Player_UI.Instance.GetIcon(resName) : null;
-            string displayName = GetDisplayName(resName);
+            if (panelAnimator != null) panelAnimator.HideAnimated();
+            else panelRoot.SetActive(false);
+        }
+    }
 
-            // Fit resources side by side (width = 140f)
-            var tabBtnGO = CreateIconButton(tabsContainer, displayName, icon, () => {
-                currentSelectedResource = resName;
-                UpdateTabHighlights();
-                RefreshOffers();
-            }, 140f, 42f);
+    private void EnsureUI()
+    {
+        if (panelRoot != null) return;
 
-            filterTabImages[resName] = tabBtnGO.GetComponent<Image>();
+        Transform parent = Player_UI.Instance != null ? Player_UI.Instance.LayerModals : null;
+        if (parent == null)
+        {
+            Canvas canvas = FindAnyObjectByType<Canvas>();
+            if (canvas == null) return;
+            parent = canvas.transform;
         }
 
-        // --- Table Headers ---
-        var headerGO = new GameObject("TableHeader", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        headerGO.transform.SetParent(windowGO.transform, false);
-        var hImg = headerGO.GetComponent<Image>();
-        hImg.color = GameUITheme.PanelBackground;
-        var hLE = headerGO.AddComponent<LayoutElement>();
-        hLE.preferredHeight = 35f;
-        hLE.flexibleWidth = 1f;
+        // Fullscreen Backdrop
+        RectTransform rootRT = UITheme.CreateRect("TradingPanel_Root", parent);
+        panelRoot = rootRT.gameObject;
+        rootRT.anchorMin = Vector2.zero;
+        rootRT.anchorMax = Vector2.one;
+        rootRT.offsetMin = Vector2.zero;
+        rootRT.offsetMax = Vector2.zero;
 
-        var hOutline = headerGO.AddComponent<Outline>();
-        hOutline.effectColor = borderColor;
-        hOutline.effectDistance = new Vector2(1, -1);
+        Image dim = panelRoot.AddComponent<Image>();
+        dim.color = UITheme.BackdropDim;
+        Button backdropBtn = panelRoot.AddComponent<Button>();
+        backdropBtn.transition = Selectable.Transition.None;
+        backdropBtn.onClick.AddListener(ClosePanel);
 
-        var hHL = headerGO.AddComponent<HorizontalLayoutGroup>();
-        hHL.padding = new RectOffset(20, 20, 5, 5);
-        hHL.spacing = 15f;
-        hHL.childAlignment = TextAnchor.MiddleLeft;
-        hHL.childForceExpandWidth = false;
-        hHL.childControlWidth = true;
+        panelAnimator = panelRoot.AddComponent<UIPanelAnimator>();
 
-        CreateRowText(headerGO.transform, "VERKÄUFER", 200f, FontStyles.Bold, borderColor);
-        CreateRowText(headerGO.transform, "MENGE", 120f, FontStyles.Bold, borderColor);
-        CreateRowText(headerGO.transform, "PREIS (GESAMT)", 150f, FontStyles.Bold, borderColor);
-        CreateRowText(headerGO.transform, "STÜCKPREIS", 150f, FontStyles.Bold, borderColor);
+        // Centered Modal Window (non-flashing Image blocks backdrop clicks cleanly!)
+        RectTransform win = UITheme.CreateRect("TradingWindow", rootRT);
+        win.anchorMin = new Vector2(0.5f, 0.5f);
+        win.anchorMax = new Vector2(0.5f, 0.5f);
+        win.pivot = new Vector2(0.5f, 0.5f);
+        win.sizeDelta = new Vector2(980f, 690f);
+        Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
+        winImg.raycastTarget = true;
 
-        // --- Offer List Area ---
-        var listWrapper = new GameObject("ListWrapper", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        listWrapper.transform.SetParent(windowGO.transform, false);
-        var lwImg = listWrapper.GetComponent<Image>();
-        lwImg.color = GameUITheme.OverlayVeil;
-        var lwOutline = listWrapper.AddComponent<Outline>();
-        lwOutline.effectColor = borderColor;
-        lwOutline.effectDistance = new Vector2(1, -1);
-        
-        var lwLE = listWrapper.AddComponent<LayoutElement>();
-        lwLE.flexibleHeight = 1f;
-        lwLE.flexibleWidth = 1f;
+        // Title Row
+        TextMeshProUGUI title = UITheme.CreateText(win, "Title", "HANDELSMARKT", 26f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        title.rectTransform.anchorMin = new Vector2(0f, 1f);
+        title.rectTransform.anchorMax = new Vector2(0.5f, 1f);
+        title.rectTransform.pivot = new Vector2(0f, 1f);
+        title.rectTransform.anchoredPosition = new Vector2(26f, -18f);
+        title.rectTransform.sizeDelta = new Vector2(360f, 36f);
 
-        var scrollRect = listWrapper.AddComponent<ScrollRect>();
-        scrollRect.horizontal = false;
-        scrollRect.vertical = true;
-        scrollRect.movementType = ScrollRect.MovementType.Clamped;
-        scrollRect.viewport = listWrapper.GetComponent<RectTransform>();
-        listWrapper.AddComponent<RectMask2D>();
+        balanceHeaderText = UITheme.CreateText(win, "Balance", "Gold: 0", 16f, UITheme.TextPrimary, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+        balanceHeaderText.rectTransform.anchorMin = new Vector2(0.38f, 1f);
+        balanceHeaderText.rectTransform.anchorMax = new Vector2(1f, 1f);
+        balanceHeaderText.rectTransform.pivot = new Vector2(1f, 1f);
+        balanceHeaderText.rectTransform.anchoredPosition = new Vector2(-66f, -20f);
+        balanceHeaderText.rectTransform.sizeDelta = new Vector2(460f, 32f);
 
-        var contentGO = new GameObject("Content", typeof(RectTransform));
-        contentGO.transform.SetParent(listWrapper.transform, false);
-        var cRT = contentGO.GetComponent<RectTransform>();
-        cRT.anchorMin = new Vector2(0f, 1f);
+        Button closeBtn = UITheme.CreateButton(win, "CloseBtn", "X", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 16f, ClosePanel);
+        RectTransform cRT = closeBtn.GetComponent<RectTransform>();
+        cRT.anchorMin = new Vector2(1f, 1f);
         cRT.anchorMax = new Vector2(1f, 1f);
-        cRT.pivot = new Vector2(0.5f, 1f);
-        cRT.anchoredPosition = Vector2.zero;
-        cRT.sizeDelta = new Vector2(0, 0);
+        cRT.pivot = new Vector2(1f, 1f);
+        cRT.anchoredPosition = new Vector2(-18f, -16f);
+        cRT.sizeDelta = new Vector2(36f, 36f);
 
-        scrollRect.content = cRT;
-        offerListContainer = contentGO.transform;
+        // Filter Tabs Row
+        RectTransform filterRow = UITheme.CreateRect("FilterTabs", win);
+        filterRow.anchorMin = new Vector2(0f, 1f);
+        filterRow.anchorMax = new Vector2(1f, 1f);
+        filterRow.pivot = new Vector2(0.5f, 1f);
+        filterRow.anchoredPosition = new Vector2(0f, -68f);
+        filterRow.sizeDelta = new Vector2(-52f, 40f);
+        HorizontalLayoutGroup fhlg = filterRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        fhlg.spacing = 8f;
+        fhlg.childControlWidth = true;
+        fhlg.childControlHeight = true;
+        fhlg.childForceExpandWidth = true;
 
-        var cVL = contentGO.AddComponent<VerticalLayoutGroup>();
-        cVL.padding = new RectOffset(10, 10, 10, 10);
-        cVL.spacing = 8f;
-        cVL.childAlignment = TextAnchor.UpperCenter;
-        cVL.childForceExpandHeight = false;
-        cVL.childForceExpandWidth = true;
-
-        var cCSF = contentGO.AddComponent<ContentSizeFitter>();
-        cCSF.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-
-        // --- Create Offer Area ---
-        var createAreaGO = new GameObject("CreateArea", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        createAreaGO.transform.SetParent(windowGO.transform, false);
-        var caImg = createAreaGO.GetComponent<Image>();
-        caImg.color = GameUITheme.PanelBackgroundSoft;
-        var caOutline = createAreaGO.AddComponent<Outline>();
-        caOutline.effectColor = borderColor;
-        caOutline.effectDistance = new Vector2(1, -1);
-
-        var caVL = createAreaGO.AddComponent<VerticalLayoutGroup>();
-        caVL.padding = new RectOffset(20, 20, 15, 15);
-        caVL.spacing = 10f;
-        caVL.childAlignment = TextAnchor.MiddleCenter;
-        caVL.childForceExpandHeight = false;
-        caVL.childForceExpandWidth = true;
-
-        var caLE = createAreaGO.AddComponent<LayoutElement>();
-        caLE.preferredHeight = 120f;
-        caLE.flexibleHeight = 0;
-
-        // Selection Label & Sub-layout
-        var caTopRow = new GameObject("TopRow", typeof(RectTransform));
-        caTopRow.transform.SetParent(createAreaGO.transform, false);
-        var caTopHL = caTopRow.AddComponent<HorizontalLayoutGroup>();
-        caTopHL.spacing = 15f;
-        caTopHL.childAlignment = TextAnchor.MiddleLeft;
-
-        var createLabel = new GameObject("CreateLabel", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        createLabel.transform.SetParent(caTopRow.transform, false);
-        var clTxt = createLabel.GetComponent<TextMeshProUGUI>();
-        clTxt.text = "Ressource verkaufen:";
-        clTxt.fontSize = 16f;
-        clTxt.fontStyle = FontStyles.Bold;
-        clTxt.color = valueColor;
-        createLabel.AddComponent<LayoutElement>().preferredWidth = 180f;
-
-        // Resource selector for creation
-        var createTabsGO = new GameObject("CreateTabs", typeof(RectTransform));
-        createTabsGO.transform.SetParent(caTopRow.transform, false);
-        var ctHL = createTabsGO.AddComponent<HorizontalLayoutGroup>();
-        ctHL.spacing = 6f;
-        createTabsContainer = createTabsGO.transform;
-
-        foreach (string res in tradeableResources)
+        filterTabButtons.Clear();
+        foreach (var res in TradeableResources)
         {
-            string resName = res;
-            Sprite icon = Player_UI.Instance != null ? Player_UI.Instance.GetIcon(resName) : null;
-
-            var createTabBtnGO = CreateIconButton(createTabsContainer, "", icon, () => {
-                createSelectedResource = resName;
-                UpdateTabHighlights();
-            }, 50f, 38f);
-
-            createTabImages[resName] = createTabBtnGO.GetComponent<Image>();
+            string resId = res.id;
+            Button tab = UITheme.CreateButton(filterRow, "Filter_" + resId, res.label,
+                resId == selectedFilterResource ? UITheme.ButtonGold : UITheme.ButtonNeutral,
+                UITheme.BorderGoldSoft, 14f, () => SelectFilter(resId));
+            filterTabButtons[resId] = tab;
         }
 
-        // Action Inputs and Buttons Row
-        var caBottomRow = new GameObject("BottomRow", typeof(RectTransform));
-        caBottomRow.transform.SetParent(createAreaGO.transform, false);
-        var caBottomHL = caBottomRow.AddComponent<HorizontalLayoutGroup>();
-        caBottomHL.spacing = 20f;
-        caBottomHL.childAlignment = TextAnchor.MiddleCenter;
+        // Table Header
+        RectTransform tblHdr = UITheme.CreateRect("TableHeader", win);
+        tblHdr.anchorMin = new Vector2(0f, 1f);
+        tblHdr.anchorMax = new Vector2(1f, 1f);
+        tblHdr.pivot = new Vector2(0.5f, 1f);
+        tblHdr.anchoredPosition = new Vector2(0f, -118f);
+        tblHdr.sizeDelta = new Vector2(-52f, 28f);
+        HorizontalLayoutGroup thlg = tblHdr.gameObject.AddComponent<HorizontalLayoutGroup>();
+        thlg.padding = new RectOffset(14, 14, 0, 0);
+        thlg.spacing = 10f;
+        thlg.childControlWidth = true;
+        thlg.childControlHeight = true;
 
-        // Amount Input
-        createAmountInput = CreateInputField(caBottomRow.transform, "Menge", 150f);
-        createAmountInput.contentType = TMP_InputField.ContentType.IntegerNumber;
+        AddHeaderCol(tblHdr, "VERKÄUFER", 2.0f);
+        AddHeaderCol(tblHdr, "MENGE", 1.1f);
+        AddHeaderCol(tblHdr, "PREIS (GOLD)", 1.3f);
+        AddHeaderCol(tblHdr, "STÜCKPREIS", 1.1f);
+        AddHeaderCol(tblHdr, "AKTION", 1.4f);
 
-        // Price Input
-        createPriceInput = CreateInputField(caBottomRow.transform, "Gesamtpreis (Gold)", 180f);
-        createPriceInput.contentType = TMP_InputField.ContentType.IntegerNumber;
+        // Offers Scroll Area
+        RectTransform scrollRT = UITheme.CreateRect("OffersScroll", win);
+        scrollRT.anchorMin = new Vector2(0f, 0f);
+        scrollRT.anchorMax = new Vector2(1f, 1f);
+        scrollRT.offsetMin = new Vector2(26f, 196f);
+        scrollRT.offsetMax = new Vector2(-26f, -150f);
+        UITheme.ApplyPanelStyle(scrollRT.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+        scrollRT.gameObject.AddComponent<RectMask2D>();
 
-        // Create Button
-        CreateButton(caBottomRow.transform, "ANGEBOT ERSTELLEN", OnCreateOfferClicked, 220f, 40f, selectedColor, borderColor);
+        ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
+        sr.horizontal = false;
+        sr.vertical = true;
+        sr.scrollSensitivity = 28f;
 
-        UpdateTabHighlights();
-        tradingPanel.SetActive(false);
-    }
+        offerListContent = UITheme.CreateRect("OfferListContent", scrollRT);
+        offerListContent.anchorMin = new Vector2(0f, 1f);
+        offerListContent.anchorMax = new Vector2(1f, 1f);
+        offerListContent.pivot = new Vector2(0.5f, 1f);
+        offerListContent.anchoredPosition = Vector2.zero;
+        offerListContent.sizeDelta = Vector2.zero;
 
-    private void UpdateTabHighlights()
-    {
-        foreach (var pair in filterTabImages)
+        VerticalLayoutGroup lvlg = offerListContent.gameObject.AddComponent<VerticalLayoutGroup>();
+        lvlg.padding = new RectOffset(10, 10, 10, 10);
+        lvlg.spacing = 8f;
+        lvlg.childControlWidth = true;
+        lvlg.childControlHeight = true;
+        lvlg.childForceExpandWidth = true;
+        lvlg.childForceExpandHeight = false;
+
+        offerListContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        sr.viewport = scrollRT;
+        sr.content = offerListContent;
+
+        emptyOffersText = UITheme.CreateText(scrollRT, "EmptyOffers",
+            "Keine Angebote für diesen Rohstoff vorhanden.\nErstelle unten dein eigenes Verkaufsangebot!",
+            15f, UITheme.TextMuted, TextAlignmentOptions.Center);
+        emptyOffersText.rectTransform.anchorMin = Vector2.zero;
+        emptyOffersText.rectTransform.anchorMax = Vector2.one;
+        emptyOffersText.rectTransform.offsetMin = new Vector2(20f, 20f);
+        emptyOffersText.rectTransform.offsetMax = new Vector2(-20f, -20f);
+
+        // Create Offer Section (Bottom Card)
+        RectTransform createBox = UITheme.CreateRect("CreateOfferCard", win);
+        createBox.anchorMin = new Vector2(0f, 0f);
+        createBox.anchorMax = new Vector2(1f, 0f);
+        createBox.pivot = new Vector2(0.5f, 0f);
+        createBox.anchoredPosition = new Vector2(0f, 20f);
+        createBox.sizeDelta = new Vector2(-52f, 162f);
+        UITheme.ApplyPanelStyle(createBox.gameObject, UITheme.CardBg, UITheme.BorderGoldSoft, true);
+
+        VerticalLayoutGroup cvlg = createBox.gameObject.AddComponent<VerticalLayoutGroup>();
+        cvlg.padding = new RectOffset(18, 18, 12, 12);
+        cvlg.spacing = 10f;
+        cvlg.childControlWidth = true;
+        cvlg.childControlHeight = true;
+        cvlg.childForceExpandWidth = true;
+        cvlg.childForceExpandHeight = false;
+
+        TextMeshProUGUI cTitle = UITheme.CreateText(createBox, "CreateTitle", "NEUES VERKAUFSANGEBOT ERSTELLEN", 14f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        cTitle.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+        // Resource selector pills
+        RectTransform createTabsRow = UITheme.CreateRect("CreateResTabs", createBox);
+        createTabsRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+        HorizontalLayoutGroup cthlg = createTabsRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        cthlg.spacing = 8f;
+        cthlg.childControlWidth = true;
+        cthlg.childControlHeight = true;
+        cthlg.childForceExpandWidth = true;
+
+        createTabButtons.Clear();
+        foreach (var res in TradeableResources)
         {
-            if (pair.Key == currentSelectedResource)
-            {
-                pair.Value.color = selectedColor;
-                var outline = pair.Value.GetComponent<Outline>();
-                if (outline != null) outline.effectColor = valueColor;
-            }
-            else
-            {
-                pair.Value.color = slotColor;
-                var outline = pair.Value.GetComponent<Outline>();
-                if (outline != null) outline.effectColor = borderColor;
-            }
+            string resId = res.id;
+            Button b = UITheme.CreateButton(createTabsRow, "CreateRes_" + resId, res.label,
+                resId == selectedCreateResource ? UITheme.ButtonGold : UITheme.ButtonNeutral,
+                UITheme.BorderSubtle, 13f, () => SelectCreateResource(resId));
+            createTabButtons[resId] = b;
         }
 
-        foreach (var pair in createTabImages)
+        // Inputs + Create Button Row
+        RectTransform inputsRow = UITheme.CreateRect("InputsRow", createBox);
+        inputsRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+        HorizontalLayoutGroup ihlg = inputsRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        ihlg.spacing = 12f;
+        ihlg.childControlWidth = true;
+        ihlg.childControlHeight = true;
+        ihlg.childForceExpandWidth = false;
+
+        amountInput = UITheme.CreateInputField(inputsRow, "AmountInput", "Menge (z.B. 10)", 15f, 6, TMP_InputField.ContentType.IntegerNumber);
+        amountInput.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        priceInput = UITheme.CreateInputField(inputsRow, "PriceInput", "Gesamtpreis in Gold", 15f, 6, TMP_InputField.ContentType.IntegerNumber);
+        priceInput.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        Button createBtn = UITheme.CreateButton(inputsRow, "CreateOfferBtn", "ANGEBOT EINSTELLEN", UITheme.ButtonPrimary, UITheme.BorderGold, 15f, OnCreateOfferClicked);
+        createBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 220f;
+
+        panelRoot.SetActive(false);
+    }
+
+    private void AddHeaderCol(Transform parent, string title, float flex)
+    {
+        TextMeshProUGUI txt = UITheme.CreateText(parent, "Hdr_" + title, title, 12f, UITheme.TextMuted, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        txt.gameObject.AddComponent<LayoutElement>().flexibleWidth = flex;
+    }
+
+    private void SelectFilter(string resId)
+    {
+        selectedFilterResource = resId;
+        foreach (var kvp in filterTabButtons)
         {
-            if (pair.Key == createSelectedResource)
-            {
-                pair.Value.color = selectedColor;
-                var outline = pair.Value.GetComponent<Outline>();
-                if (outline != null) outline.effectColor = valueColor;
-            }
-            else
-            {
-                pair.Value.color = slotColor;
-                var outline = pair.Value.GetComponent<Outline>();
-                if (outline != null) outline.effectColor = borderColor;
-            }
+            UITheme.SetButtonBaseColor(kvp.Value, kvp.Key == selectedFilterResource ? UITheme.ButtonGold : UITheme.ButtonNeutral);
         }
+        RefreshOffers();
     }
 
-    private GameObject CreateIconButton(Transform parent, string text, Sprite icon, UnityEngine.Events.UnityAction onClick, float width, float height)
+    private void SelectCreateResource(string resId)
     {
-        var btnGO = new GameObject($"Btn_{text}", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
-        btnGO.transform.SetParent(parent, false);
-
-        var le = btnGO.AddComponent<LayoutElement>();
-        le.preferredWidth = width;
-        le.preferredHeight = height;
-
-        var img = btnGO.GetComponent<Image>();
-        img.color = slotColor;
-
-        var outline = btnGO.AddComponent<Outline>();
-        outline.effectColor = borderColor;
-        outline.effectDistance = new Vector2(1.5f, -1.5f);
-
-        var btn = btnGO.GetComponent<Button>();
-        btn.targetGraphic = img;
-        var colors = btn.colors;
-        colors.normalColor = Color.white;
-        colors.highlightedColor = new Color(1.2f, 1.2f, 1.2f);
-        colors.pressedColor = new Color(0.8f, 0.8f, 0.8f);
-        colors.selectedColor = Color.white;
-        btn.colors = colors;
-
-        btn.onClick.AddListener(() =>
+        selectedCreateResource = resId;
+        foreach (var kvp in createTabButtons)
         {
-            if (AudioManager.Instance != null) AudioManager.Instance.PlaySelectSound();
-            onClick?.Invoke();
-        });
-
-        // Horizontal Layout for Icon + Text
-        var hl = btnGO.AddComponent<HorizontalLayoutGroup>();
-        hl.padding = new RectOffset(6, 6, 4, 4);
-        hl.spacing = 6f;
-        hl.childAlignment = TextAnchor.MiddleCenter;
-        hl.childForceExpandWidth = false;
-        hl.childForceExpandHeight = false;
-
-        if (icon != null)
-        {
-            var iconGO = new GameObject("Icon", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-            iconGO.transform.SetParent(btnGO.transform, false);
-            var iImg = iconGO.GetComponent<Image>();
-            iImg.sprite = icon;
-            iImg.preserveAspect = true;
-            iImg.raycastTarget = false;
-            
-            var iLE = iconGO.AddComponent<LayoutElement>();
-            iLE.preferredWidth = height - 10f;
-            iLE.preferredHeight = height - 10f;
+            UITheme.SetButtonBaseColor(kvp.Value, kvp.Key == selectedCreateResource ? UITheme.ButtonGold : UITheme.ButtonNeutral);
         }
-
-        if (!string.IsNullOrEmpty(text))
-        {
-            var txtGO = new GameObject("Text", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-            txtGO.transform.SetParent(btnGO.transform, false);
-            var tmp = txtGO.GetComponent<TextMeshProUGUI>();
-            tmp.text = text;
-            tmp.fontSize = 13f;
-            tmp.fontStyle = FontStyles.Bold;
-            tmp.color = valueColor;
-            tmp.alignment = TextAlignmentOptions.Center;
-        }
-
-        return btnGO;
-    }
-
-    private void CreateButton(Transform parent, string text, UnityEngine.Events.UnityAction onClick, float width, float height, Color bgCol, Color borderCol)
-    {
-        var btnGO = new GameObject($"Btn_{text}", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image), typeof(Button));
-        btnGO.transform.SetParent(parent, false);
-
-        var le = btnGO.AddComponent<LayoutElement>();
-        le.preferredWidth = width;
-        le.preferredHeight = height;
-
-        var img = btnGO.GetComponent<Image>();
-        img.color = bgCol;
-
-        var outline = btnGO.AddComponent<Outline>();
-        outline.effectColor = borderCol;
-        outline.effectDistance = new Vector2(2, -2);
-
-        var btn = btnGO.GetComponent<Button>();
-        btn.targetGraphic = img;
-        var colors = btn.colors;
-        colors.normalColor = Color.white;
-        colors.highlightedColor = new Color(1.15f, 1.15f, 1.15f);
-        colors.pressedColor = new Color(0.85f, 0.85f, 0.85f);
-        colors.selectedColor = Color.white;
-        btn.colors = colors;
-
-        btn.onClick.AddListener(() =>
-        {
-            if (AudioManager.Instance != null) AudioManager.Instance.PlaySelectSound();
-            onClick?.Invoke();
-        });
-
-        var txtGO = new GameObject("Text", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        txtGO.transform.SetParent(btnGO.transform, false);
-        var txtRT = txtGO.GetComponent<RectTransform>();
-        txtRT.anchorMin = Vector2.zero;
-        txtRT.anchorMax = Vector2.one;
-        txtRT.sizeDelta = Vector2.zero;
-
-        var tmp = txtGO.GetComponent<TextMeshProUGUI>();
-        tmp.text = text;
-        tmp.fontSize = 14f;
-        tmp.fontStyle = FontStyles.Bold;
-        tmp.color = valueColor;
-        tmp.alignment = TextAlignmentOptions.Center;
-    }
-
-    private TMP_InputField CreateInputField(Transform parent, string placeholderText, float width)
-    {
-        var inputGO = new GameObject("Input_" + placeholderText, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        inputGO.transform.SetParent(parent, false);
-        
-        var le = inputGO.AddComponent<LayoutElement>();
-        le.preferredWidth = width;
-        le.preferredHeight = 40f;
-
-        var img = inputGO.GetComponent<Image>();
-        img.color = GameUITheme.PanelBackground;
-        var outline = inputGO.AddComponent<Outline>();
-        outline.effectColor = borderColor;
-        outline.effectDistance = new Vector2(1, -1);
-
-        var inputField = inputGO.AddComponent<TMP_InputField>();
-        
-        // Text Component
-        var textGO = new GameObject("Text", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        textGO.transform.SetParent(inputGO.transform, false);
-        var txtRT = textGO.GetComponent<RectTransform>();
-        txtRT.anchorMin = Vector2.zero;
-        txtRT.anchorMax = Vector2.one;
-        txtRT.offsetMin = new Vector2(10f, 0f);
-        txtRT.offsetMax = new Vector2(-10f, 0f);
-        
-        var txt = textGO.GetComponent<TextMeshProUGUI>();
-        txt.fontSize = 15f;
-        txt.color = valueColor;
-        txt.alignment = TextAlignmentOptions.Left;
-        
-        // Placeholder
-        var phGO = new GameObject("Placeholder", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        phGO.transform.SetParent(inputGO.transform, false);
-        var phRT = phGO.GetComponent<RectTransform>();
-        phRT.anchorMin = Vector2.zero;
-        phRT.anchorMax = Vector2.one;
-        phRT.offsetMin = new Vector2(10f, 0f);
-        phRT.offsetMax = new Vector2(-10f, 0f);
-        
-        var ph = phGO.GetComponent<TextMeshProUGUI>();
-        ph.text = placeholderText;
-        ph.fontSize = 14f;
-        ph.color = GameUITheme.LabelPlaceholder;
-        ph.alignment = TextAlignmentOptions.Left;
-
-        inputField.textComponent = txt;
-        inputField.placeholder = ph;
-        inputField.textViewport = txtRT;
-
-        return inputField;
-    }
-
-    public void RefreshOffers()
-    {
-        if (TradingManager.Instance == null || offerListContainer == null) return;
-
-        foreach (Transform child in offerListContainer)
-        {
-            Destroy(child.gameObject);
-        }
-
-        List<TradingOffer> allOffers = TradingManager.Instance.GetActiveOffers();
-        
-        var filteredOffers = allOffers
-            .Where(o => o.resourceType == currentSelectedResource)
-            .OrderBy(o => (float)o.totalPrice / o.amount)
-            .ThenBy(o => o.timestamp)
-            .ToList();
-
-        foreach (var offer in filteredOffers)
-        {
-            CreateOfferRow(offer);
-        }
-    }
-
-    private void CreateOfferRow(TradingOffer offer)
-    {
-        var rowGO = new GameObject("OfferRow", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        rowGO.transform.SetParent(offerListContainer, false);
-        
-        var img = rowGO.GetComponent<Image>();
-        img.color = slotColor;
-        
-        var outline = rowGO.AddComponent<Outline>();
-        outline.effectColor = borderColor;
-        outline.effectDistance = new Vector2(1, -1);
-
-        var hl = rowGO.AddComponent<HorizontalLayoutGroup>();
-        hl.padding = new RectOffset(20, 20, 8, 8);
-        hl.spacing = 15f;
-        hl.childAlignment = TextAnchor.MiddleLeft;
-        hl.childForceExpandWidth = false;
-        hl.childControlWidth = true;
-
-        var le = rowGO.AddComponent<LayoutElement>();
-        le.preferredHeight = 55f;
-
-        float pricePerUnit = (float)offer.totalPrice / offer.amount;
-
-        // Seller (Fixed width = 200f)
-        CreateRowText(rowGO.transform, offer.sellerName, 200f, FontStyles.Normal, valueColor);
-
-        // Resource details: Amount with Icon (Fixed width = 120f)
-        Sprite resIcon = Player_UI.Instance != null ? Player_UI.Instance.GetIcon(offer.resourceType) : null;
-        CreateAmountWithIcon(rowGO.transform, offer.amount, resIcon, 120f);
-
-        // Price details: Price with Gold Icon (Fixed width = 150f)
-        Sprite goldIcon = Player_UI.Instance != null ? Player_UI.Instance.GetIcon("gold") : null;
-        CreateValueWithIcon(rowGO.transform, offer.totalPrice, goldIcon, 150f);
-
-        // Price per unit with Gold Icon (Fixed width = 150f)
-        CreateValueWithIcon(rowGO.transform, (float)System.Math.Round(pricePerUnit, 2), goldIcon, 150f);
-
-        // Flexible space
-        var spacer = new GameObject("Spacer", typeof(RectTransform));
-        spacer.transform.SetParent(rowGO.transform, false);
-        spacer.AddComponent<LayoutElement>().flexibleWidth = 1f;
-
-        bool isOwn = offer.sellerActorNumber == Photon.Pun.PhotonNetwork.LocalPlayer.ActorNumber;
-        string btnText = isOwn ? "Abbrechen" : "Kaufen";
-        Color btnCol = isOwn ? cancelBtnColor : buyButtonColor;
-
-        // Buy button width = 120f
-        CreateButton(rowGO.transform, btnText, () => {
-            if (isOwn) TradingManager.Instance.CancelOffer(offer.offerId);
-            else TradingManager.Instance.BuyOffer(offer.offerId);
-        }, 120f, 36f, btnCol, borderColor);
-    }
-
-    private void CreateRowText(Transform parent, string text, float width, FontStyles fontStyle, Color color)
-    {
-        var txtGO = new GameObject("Text", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        txtGO.transform.SetParent(parent, false);
-        
-        var le = txtGO.AddComponent<LayoutElement>();
-        le.minWidth = width;
-        le.preferredWidth = width;
-
-        var tmp = txtGO.GetComponent<TextMeshProUGUI>();
-        tmp.text = text;
-        tmp.fontSize = 15f;
-        tmp.fontStyle = fontStyle;
-        tmp.color = color;
-        tmp.alignment = TextAlignmentOptions.Left;
-    }
-
-    private void CreateAmountWithIcon(Transform parent, int amount, Sprite icon, float width)
-    {
-        var wrapper = new GameObject("AmountWrapper", typeof(RectTransform));
-        wrapper.transform.SetParent(parent, false);
-        var le = wrapper.AddComponent<LayoutElement>();
-        le.minWidth = width;
-        le.preferredWidth = width;
-
-        var hl = wrapper.AddComponent<HorizontalLayoutGroup>();
-        hl.spacing = 6f;
-        hl.childAlignment = TextAnchor.MiddleLeft;
-        hl.childForceExpandWidth = false;
-        hl.childForceExpandHeight = false;
-
-        if (icon != null)
-        {
-            var iconGO = new GameObject("Icon", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-            iconGO.transform.SetParent(wrapper.transform, false);
-            var iImg = iconGO.GetComponent<Image>();
-            iImg.sprite = icon;
-            iImg.preserveAspect = true;
-            var iLE = iconGO.AddComponent<LayoutElement>();
-            iLE.preferredWidth = 24f;
-            iLE.preferredHeight = 24f;
-        }
-
-        var txtGO = new GameObject("AmountText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        txtGO.transform.SetParent(wrapper.transform, false);
-        var tmp = txtGO.GetComponent<TextMeshProUGUI>();
-        tmp.text = amount.ToString();
-        tmp.fontSize = 15f;
-        tmp.color = valueColor;
-    }
-
-    private void CreateValueWithIcon(Transform parent, float value, Sprite icon, float width)
-    {
-        var wrapper = new GameObject("ValueWrapper", typeof(RectTransform));
-        wrapper.transform.SetParent(parent, false);
-        var le = wrapper.AddComponent<LayoutElement>();
-        le.minWidth = width;
-        le.preferredWidth = width;
-
-        var hl = wrapper.AddComponent<HorizontalLayoutGroup>();
-        hl.spacing = 6f;
-        hl.childAlignment = TextAnchor.MiddleLeft;
-        hl.childForceExpandWidth = false;
-        hl.childForceExpandHeight = false;
-
-        var txtGO = new GameObject("ValueText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        txtGO.transform.SetParent(wrapper.transform, false);
-        var tmp = txtGO.GetComponent<TextMeshProUGUI>();
-        tmp.text = value.ToString("F2").Replace(".00", "");
-        tmp.fontSize = 15f;
-        tmp.color = valueColor;
-
-        if (icon != null)
-        {
-            var iconGO = new GameObject("Icon", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-            iconGO.transform.SetParent(wrapper.transform, false);
-            var iImg = iconGO.GetComponent<Image>();
-            iImg.sprite = icon;
-            iImg.preserveAspect = true;
-            var iLE = iconGO.AddComponent<LayoutElement>();
-            iLE.preferredWidth = 20f;
-            iLE.preferredHeight = 20f;
-        }
-    }
-
-    private string GetDisplayName(string resourceId)
-    {
-        switch (resourceId)
-        {
-            case "holz": return "Holz";
-            case "stein": return "Stein";
-            case "eisen": return "Eisen";
-            case "weizen": return "Weizen";
-            case "fruechte": return "Früchte";
-            case "wüstenfrucht": return "Wüstenfrucht";
-            case "fleisch": return "Fleisch";
-            default: return resourceId;
-        }
+        RefreshBalanceText();
     }
 
     private void OnCreateOfferClicked()
     {
         if (TradingManager.Instance == null) return;
-
-        if (int.TryParse(createAmountInput.text, out int amount) && 
-            int.TryParse(createPriceInput.text, out int price))
+        if (!int.TryParse(amountInput.text, out int amt) || amt <= 0)
         {
-            if (amount > 0 && price > 0)
+            NotificationManager.Instance?.Notify("trade_bad_amt", "Bitte gib eine gültige Menge (> 0) ein.", 3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return;
+        }
+        if (!int.TryParse(priceInput.text, out int price) || price < 0)
+        {
+            NotificationManager.Instance?.Notify("trade_bad_price", "Bitte gib einen gültigen Goldpreis (>= 0) ein.", 3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return;
+        }
+
+        if (TradingManager.Instance.CreateOffer(selectedCreateResource, amt, price))
+        {
+            amountInput.text = "";
+            priceInput.text = "";
+            SelectFilter(selectedCreateResource);
+            RefreshBalanceText();
+        }
+        else
+        {
+            AudioManager.Instance?.PlayErrorSound();
+        }
+    }
+
+    private void RefreshBalanceText()
+    {
+        if (balanceHeaderText == null || Player_UI.Instance == null) return;
+        int gold = Player_UI.Instance.GetResource("gold");
+        int selectedAmt = Player_UI.Instance.GetResource(selectedCreateResource);
+        balanceHeaderText.text = $"<color=#F2C25C>Gold: {gold}</color>   |   Vorrat ({GetLabel(selectedCreateResource)}): <b>{selectedAmt}</b>";
+    }
+
+    public void RefreshOffers()
+    {
+        if (offerListContent == null || TradingManager.Instance == null) return;
+
+        RefreshBalanceText();
+
+        for (int i = offerListContent.childCount - 1; i >= 0; i--)
+        {
+            Destroy(offerListContent.GetChild(i).gameObject);
+        }
+
+        List<TradingOffer> all = TradingManager.Instance.GetActiveOffers();
+        List<TradingOffer> filtered = all.FindAll(o => o.resourceType == selectedFilterResource);
+        filtered.Sort((a, b) =>
+        {
+            float unitA = a.amount > 0 ? (float)a.totalPrice / a.amount : float.MaxValue;
+            float unitB = b.amount > 0 ? (float)b.totalPrice / b.amount : float.MaxValue;
+            int cmp = unitA.CompareTo(unitB);
+            return cmp != 0 ? cmp : a.timestamp.CompareTo(b.timestamp);
+        });
+
+        if (emptyOffersText != null)
+            emptyOffersText.gameObject.SetActive(filtered.Count == 0);
+
+        int localActor = NetEvents.LocalActorNumber;
+        int localGold = Player_UI.Instance != null ? Player_UI.Instance.GetResource("gold") : 0;
+
+        foreach (TradingOffer offer in filtered)
+        {
+            bool isMine = offer.sellerActorNumber == localActor;
+            RectTransform row = UITheme.CreateRect("Offer_" + offer.offerId, offerListContent);
+            row.gameObject.AddComponent<LayoutElement>().preferredHeight = 52f;
+            UITheme.ApplyPanelStyle(row.gameObject, UITheme.CardBg, isMine ? UITheme.BorderGold : UITheme.BorderSubtle, true);
+
+            HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.padding = new RectOffset(14, 14, 6, 6);
+            hlg.spacing = 10f;
+            hlg.childAlignment = TextAnchor.MiddleLeft;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+
+            string hex = PlayerColorUtility.GetHexForActor(offer.sellerActorNumber, isMine);
+            TextMeshProUGUI sellerTxt = UITheme.CreateText(row, "Seller", $"<color=#{hex}>{offer.sellerName}</color>" + (isMine ? " (Du)" : ""), 15f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            sellerTxt.gameObject.AddComponent<LayoutElement>().flexibleWidth = 2.0f;
+
+            TextMeshProUGUI amtTxt = UITheme.CreateText(row, "Amt", $"{offer.amount} {GetLabel(offer.resourceType)}", 15f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
+            amtTxt.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.1f;
+
+            TextMeshProUGUI priceTxt = UITheme.CreateText(row, "Price", $"{offer.totalPrice} Gold", 15f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            priceTxt.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.3f;
+
+            float unitPrice = offer.amount > 0 ? (float)offer.totalPrice / offer.amount : 0f;
+            TextMeshProUGUI unitTxt = UITheme.CreateText(row, "Unit", $"{unitPrice:0.0}/Stk", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+            unitTxt.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.1f;
+
+            string capturedId = offer.offerId;
+            if (isMine)
             {
-                bool success = TradingManager.Instance.CreateOffer(createSelectedResource, amount, price);
-                if (success)
+                Button cancelBtn = UITheme.CreateButton(row, "Cancel", "STORNIEREN", UITheme.ButtonDanger, UITheme.BorderSubtle, 13f, () =>
                 {
-                    createAmountInput.text = "";
-                    createPriceInput.text = "";
-                }
-                else
-                {
-                    Debug.Log("Failed to create offer (not enough resources?)");
-                }
+                    TradingManager.Instance.CancelOffer(capturedId);
+                });
+                cancelBtn.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.4f;
+            }
+            else
+            {
+                bool canAfford = localGold >= offer.totalPrice;
+                Button buyBtn = UITheme.CreateButton(row, "Buy", canAfford ? "KAUFEN" : "ZU TEUER",
+                    canAfford ? UITheme.ButtonPrimary : UITheme.ButtonDisabled,
+                    UITheme.BorderGoldSoft, 13f, () =>
+                    {
+                        TradingManager.Instance.BuyOffer(capturedId);
+                        RefreshBalanceText();
+                    });
+                buyBtn.interactable = canAfford;
+                buyBtn.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.4f;
             }
         }
+    }
+
+    private static string GetLabel(string id)
+    {
+        foreach (var r in TradeableResources)
+            if (r.id == id) return r.label;
+        return id;
     }
 }

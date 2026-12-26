@@ -1,35 +1,41 @@
 using UnityEngine;
 using Photon.Pun;
-using Photon.Realtime;
 
+/// <summary>
+/// Stable, deterministic team colors indexed by ActorNumber (never shifts when players disconnect!).
+/// </summary>
 public static class PlayerColorUtility
 {
     private static readonly Color[] Palette =
     {
-        new Color(0.25f, 0.75f, 1.00f),
-        new Color(1.00f, 0.42f, 0.42f),
-        new Color(0.35f, 0.92f, 0.55f),
-        new Color(1.00f, 0.78f, 0.28f),
-        new Color(0.78f, 0.44f, 1.00f),
-        new Color(1.00f, 0.55f, 0.78f),
-        new Color(0.45f, 0.90f, 0.90f),
-        new Color(0.95f, 0.95f, 0.38f)
+        new Color(0.24f, 0.72f, 1.00f), // Sky Blue
+        new Color(0.96f, 0.36f, 0.36f), // Crimson Red
+        new Color(0.32f, 0.88f, 0.52f), // Emerald Green
+        new Color(1.00f, 0.76f, 0.24f), // Amber Gold
+        new Color(0.76f, 0.44f, 0.98f), // Royal Violet
+        new Color(1.00f, 0.52f, 0.76f), // Rose Pink
+        new Color(0.34f, 0.90f, 0.88f), // Turquoise
+        new Color(0.94f, 0.92f, 0.34f)  // Sun Yellow
     };
 
     public static Color GetColorForActor(int actorNumber, bool isLocalTeam)
     {
-        if (actorNumber > 0 && PhotonNetwork.InRoom)
+        if (actorNumber > 0)
         {
-            Player[] players = PhotonNetwork.PlayerList;
-            for (int i = 0; i < players.Length; i++)
-            {
-                if (players[i].ActorNumber == actorNumber)
-                {
-                    return Palette[i % Palette.Length];
-                }
-            }
+            return Palette[(actorNumber - 1) % Palette.Length];
+        }
+
+        if (isLocalTeam && PhotonNetwork.InRoom && PhotonNetwork.LocalPlayer != null)
+        {
+            int localActor = PhotonNetwork.LocalPlayer.ActorNumber;
+            if (localActor > 0) return Palette[(localActor - 1) % Palette.Length];
         }
 
         return isLocalTeam ? Palette[0] : Palette[1];
+    }
+
+    public static string GetHexForActor(int actorNumber, bool isLocalTeam)
+    {
+        return ColorUtility.ToHtmlStringRGB(GetColorForActor(actorNumber, isLocalTeam));
     }
 }

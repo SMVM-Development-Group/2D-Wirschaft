@@ -2,1392 +2,819 @@ using UnityEngine;
 using System.Collections.Generic;
 using Photon.Pun;
 
+/// <summary>
+/// Overhauled Trade & Military Ship system.
+/// Fixes & Improvements:
+/// - Global ActiveShips registry + collision-free netId sync (no spawnOrigin collisions!)
+/// - Blocks selecting/loading/sailing until BuildingInstance construction completes
+/// - Frees pier occupancy as soon as the ship leaves dock
+/// - Unified HP with BuildingInstance (single HP pool, synced damage & sinking!)
+/// - Remote ships NEVER steal local villagers as crew
+/// - Smart docking/proximity checks when loading and verified land-tile disembarking (never dumps troops in deep ocean!)
+/// - Properly cleans up embarked units on sink & reactivates builders on RemoveSlotItem
+/// - Military ships (LargeShip / ShipType.Military) fire naval cannons automatically at hostile ships, buildings & shoreline troops!
+/// </summary>
 public class Ship : MonoBehaviour
 {
     public static readonly List<Ship> ActiveShips = new List<Ship>();
+    private static readonly Dictionary<int, Ship> shipByNetId = new Dictionary<int, Ship>();
 
-    [Header("Ship Configuration")]
+    public static Ship FindByNetId(int id)
+    {
+        if (id <= 0) return null;
+        return shipByNetId.TryGetValue(id, out Ship s) && s != null ? s : null;
+    }
+
+    public int netId;
+    public int ownerActorNumber = 1;
     public ShipData shipData;
     public int shipLevel = 1;
     public bool isLocal = true;
-
-    [Header("Multiplayer Sync")]
-    public Vector2Int spawnOrigin;
-    private int shipNetId;      // 0 = nicht initialisiert
-
-    // Belegte Grid-Zellen: damit die Reservierung dem Schiff folgt und beim
-    // Ablegen/Untergehen wieder frei wird (sonst bleibt der Liegeplatz fuer
-    // immer blockiert und man kann dort kein weiteres Schiff bauen).
-    private List<Vector2Int> occupiedCells = new List<Vector2Int>();
-    private Vector2 occupancyCenter;
-    private int footprintWidth = 1;
-    private int footprintHeight = 1;
-    private bool hasOccupancy;
-
-    [Header("Cargo System")]
     public List<ShipSlot> slots = new List<ShipSlot>();
 
-    [Header("Movement")]
-    public float moveSpeed = 2f;
-    public float rotationSpeed = 180f;
-    private Vector3 targetPosition;
-    private bool isMoving = false;
-    private float currentAngle = 0f;
-    private List<Vector2> waterPath = new List<Vector2>();
-    private int waterPathIndex = 0;
+    public float moveSpeed = 2.6f;
+    public float rotationSpeed = 160f;
+    public int maxHP = 250;
+    public int currentHP = 250;
 
-    [Header("Health")]
-    public int maxHP = 180;
-    public int currentHP = 180;
-
-    [Header("Crew")]
     public Villager assignedCrew;
+    public Vector2Int spawnOrigin;
+    public Color selectedColor = new Color(0.95f, 0.85f, 0.35f, 1f);
+    public bool HasLeftDock { get; private set; }
 
-    private float syncTimer = 0f;
-    private const float SyncInterval = 0.15f;
-
-    // Fog: nur beim Wechsel der Grid-Zelle aktualisieren
-    private Vector2Int lastFogCell;
-    private bool hasFogCell;
-
-    [Header("Visual")]
-    private SpriteRenderer spriteRenderer;
-    private Color originalColor;
-    public Color selectedColor = new Color(0.3f, 0.85f, 1f, 1f);
-
-    private bool isSelected = false;
-
-    // Events
     public System.Action<Ship> OnShipClicked;
     public System.Action OnCargoChanged;
 
-    private int lastBroadcastCargoUsed = -1;
+    private BuildingInstance buildingInstance;
+    private SpriteRenderer spriteRenderer;
+    private readonly List<Vector2> currentPath = new List<Vector2>();
+    private int currentWaypointIndex;
+    private bool isMoving;
+    private Vector3 targetPosition;
+    private bool isSelected;
+    private bool isSinking;
 
-    public int ShipNetId => shipNetId;
+    // Network sync & remote smoothing
+    private float lastSyncTime;
+    private Vector2 netTargetPos;
+    private float netTargetRot;
+    private bool hasNetTransform;
 
-    public bool IsAuthority => isLocal;
+    // Naval combat (for Military ships)
+    private float lastCannonFireTime = -10f;
+    private const float CannonRange = 16f;
+    private const int CannonDamage = 28;
+    private const float CannonCooldown = 2.3f;
 
-    // Basisfarbe (tintet fremde Schiffe rot – von BuildingManager gesetzt)
-    [HideInInspector] public Color baseColor;
-    private bool hasBaseColor;
-
-    public void SetBaseColor(Color c)
-    {
-        baseColor = c;
-        hasBaseColor = true;
-        originalColor = c;
-    }
+    // Throttled exploration while sailing
+    private Vector2 lastExploredPos;
 
     private void Awake()
     {
-        spriteRenderer = GetComponent<SpriteRenderer>();
-        if (spriteRenderer != null)
-        {
-            originalColor = spriteRenderer.color;
-        }
-
-        currentAngle = transform.rotation.eulerAngles.z;
-        lastFogCell = new Vector2Int(Mathf.RoundToInt(transform.position.x), Mathf.RoundToInt(transform.position.y));
-        hasFogCell = true;
-
-        // Fog-Gedaechtnis: Schiffe bleiben als ausgegrauter Snapshot stehen, wenn
-        // sie das Sichtfeld verlassen (bewegt sich nicht mehr mit).
-        FogMemory.Add(gameObject);
+        buildingInstance = GetComponent<BuildingInstance>();
+        spriteRenderer = GetComponentInChildren<SpriteRenderer>();
+        if (spriteRenderer != null) spriteRenderer.sortingOrder = 22;
     }
 
     private void OnEnable()
     {
-        ActiveShips.Add(this);
-        if (shipNetId != 0) NetCombat.RegisterShip(this);
+        if (!ActiveShips.Contains(this)) ActiveShips.Add(this);
+        if (netId > 0) shipByNetId[netId] = this;
     }
 
     private void OnDisable()
     {
         ActiveShips.Remove(this);
-        if (shipNetId != 0) NetCombat.UnregisterShip(this);
+        if (netId > 0 && shipByNetId.TryGetValue(netId, out Ship cur) && cur == this)
+            shipByNetId.Remove(netId);
     }
 
-    public void AssignNetId(int id)
+    private void Start()
     {
-        if (id > 0)
+        if (buildingInstance == null) buildingInstance = GetComponent<BuildingInstance>();
+        if (netId <= 0) netId = buildingInstance != null && buildingInstance.netId > 0 ? buildingInstance.netId : NetEvents.AllocateNetId();
+        shipByNetId[netId] = this;
+
+        if (buildingInstance != null)
         {
-            shipNetId = id;
-            NetCombat.RegisterShip(this);
+            ownerActorNumber = buildingInstance.ownerActorNumber;
+            isLocal = buildingInstance.isLocal;
+            maxHP = buildingInstance.maxHP;
+            currentHP = buildingInstance.currentHP;
+        }
+
+        if (slots.Count == 0) SyncFromData();
+        lastExploredPos = transform.position;
+        netTargetPos = transform.position;
+        netTargetRot = transform.rotation.eulerAngles.z;
+
+        // ONLY assign local crew to local ships (fixes remote ships stealing local villagers!)
+        if (isLocal && assignedCrew == null)
+        {
+            AssignFirstAvailableVillager();
         }
     }
+
+    private void OnDestroy()
+    {
+        ReleaseCrew();
+        CleanupEmbarkedUnitsOnDestroy();
+        if (ShipCargoUI.Instance != null) ShipCargoUI.Instance.NotifyShipDestroyed(this);
+    }
+
+    public bool IsConstructed() => buildingInstance == null || buildingInstance.IsConstructed();
 
     public void SyncFromData()
     {
         if (shipData != null)
         {
-            moveSpeed = shipData.moveSpeed;
-            rotationSpeed = shipData.rotationSpeed;
             shipLevel = shipData.level;
-            maxHP = shipData.level switch
-            {
-                1 => 180,
-                2 => 350,
-                3 => 600,
-                _ => 180
-            };
-        }
-        currentHP = Mathf.Max(1, maxHP);
-        InitializeSlots();
-    }
-
-    /// <summary>
-    /// Merkt sich die beim Spawn bereits registrierten Belegungszellen, damit
-    /// sie beim Ablegen bzw. Untergehen wieder freigegeben werden koennen.
-    /// </summary>
-    public void InitializeOccupancy(Vector2 center, int width, int height)
-    {
-        footprintWidth = Mathf.Max(1, width);
-        footprintHeight = Mathf.Max(1, height);
-        occupancyCenter = center;
-        occupiedCells = BuildingManager.GetFootprintCells(center, footprintWidth, footprintHeight);
-        hasOccupancy = true;
-    }
-
-    private Vector2 SnapToFootprintCenter(Vector3 position)
-    {
-        float xOffset = (footprintWidth % 2 == 0) ? 0.5f : 0f;
-        float yOffset = (footprintHeight % 2 == 0) ? 0.5f : 0f;
-        return new Vector2(
-            Mathf.Round(position.x - xOffset) + xOffset,
-            Mathf.Round(position.y - yOffset) + yOffset);
-    }
-
-    /// <summary>Verschiebt die Belegung mit dem Schiff (nur wenn sich die Grid-Zelle aendert).</summary>
-    private void UpdateOccupancy()
-    {
-        if (!hasOccupancy) return;
-
-        Vector2 snapped = SnapToFootprintCenter(transform.position);
-        if ((snapped - occupancyCenter).sqrMagnitude < 0.0001f) return;
-
-        BuildingManager.FreeOccupancyCells(occupiedCells);
-        occupancyCenter = snapped;
-        occupiedCells = BuildingManager.GetFootprintCells(snapped, footprintWidth, footprintHeight);
-        BuildingManager.RegisterOccupancyCells(occupiedCells);
-    }
-
-    private void ReleaseOccupancy()
-    {
-        if (!hasOccupancy) return;
-        BuildingManager.FreeOccupancyCells(occupiedCells);
-        occupiedCells.Clear();
-        hasOccupancy = false;
-    }
-
-    private void InitializeSlots()
-    {
-        slots.Clear();
-        int count = shipData != null ? shipData.GetSlotCount() : GetSlotCountForLevel();
-        for (int i = 0; i < count; i++)
-            slots.Add(new ShipSlot());
-    }
-
-    private int GetSlotCountForLevel()
-    {
-        return shipLevel switch
-        {
-            1 => 8,
-            2 => 16,
-            3 => 30,
-            _ => 8
-        };
-    }
-
-    private void Start()
-    {
-        SyncFromData();
-
-        var collider = GetComponent<Collider2D>();
-        if (collider == null)
-        {
-            var bc = gameObject.AddComponent<BoxCollider2D>();
-            bc.size = new Vector2(1.5f, 1.5f);
+            moveSpeed = Mathf.Max(1.8f, shipData.moveSpeed);
+            rotationSpeed = Mathf.Max(90f, shipData.rotationSpeed);
         }
 
-        OnCargoChanged += UpdateVisualState;
-
-        if (shipNetId == 0 && isLocal)
+        if (buildingInstance != null && buildingInstance.data != null && buildingInstance.data.maxHP > 0)
         {
-            // Nachtraeglich (alte Spawnpfade): lokale Schiffe vergeben selbst eine ID.
-            shipNetId = NetCombat.NextId(NetCombat.LocalActorId);
-        }
-        if (shipNetId != 0)
-        {
-            NetCombat.RegisterShip(this);
+            maxHP = buildingInstance.data.maxHP;
+            currentHP = Mathf.Clamp(currentHP <= 0 ? maxHP : currentHP, 1, maxHP);
         }
 
-        // Besatzung nur vom BESITZER vergeben (kein Zweit-Crew auf anderen Clients!)
-        if (isLocal && !HasCrew() && VillagerManager.Instance != null)
-        {
-            AssignFirstAvailableVillager();
-        }
-    }
-
-    private void UpdateVisualState()
-    {
-        if (spriteRenderer != null)
-        {
-            int used = 0;
-            for (int i = 0; i < slots.Count; i++) if (!slots[i].IsEmpty) used++;
-            int total = slots.Count;
-            float ratio = total > 0 ? (float)used / total : 0f;
-            spriteRenderer.color = Color.Lerp(originalColor, selectedColor, ratio * 0.3f);
-        }
+        int desiredSlots = shipData != null ? shipData.GetSlotCount() : (shipLevel == 1 ? 8 : shipLevel == 2 ? 16 : 30);
+        while (slots.Count < desiredSlots) slots.Add(new ShipSlot());
+        while (slots.Count > desiredSlots) slots.RemoveAt(slots.Count - 1);
     }
 
     private void Update()
     {
-        HandleMovement();
-        UpdateOccupancy();
+        if (isSinking) return;
 
-        if (isLocal)
+        // Keep HP mirrored with BuildingInstance
+        if (buildingInstance != null)
         {
-            HandleClickDetection();
-            BroadcastPosition();
-        }
-        else
-        {
-            InterpolateRemoteState();
-        }
-    }
-
-    // ── Netz-Sync (Event 14) ──────────────────────────────────────────────
-    private Vector3 remoteTargetPosition;
-    private float remoteTargetRot;
-    private int remoteCargoUsed;
-    private bool remoteMoving;
-    private bool hasRemoteState;
-
-    private const byte NetFlagMoving = 1;
-
-    public void ApplyNetState(object[] data)
-    {
-        if (data == null || data.Length < 5) return;
-        // { shipId, x, y, rot, flags, cargoUsed }
-        float nx = (float)data[1];
-        float ny = (float)data[2];
-        remoteTargetRot = (float)data[3];
-        float flags = (float)data[4];
-        remoteMoving = flags >= 0.5f;
-        remoteCargoUsed = data.Length > 5 ? (int)data[5] : -1;
-
-        remoteTargetPosition = new Vector3(nx, ny, transform.position.z);
-        hasRemoteState = true;
-
-        if (remoteCargoUsed >= 0 && remoteCargoUsed != remoteCargoAppliedCount)
-        {
-            remoteCargoAppliedCount = remoteCargoUsed;
-            VisualizeCargoUsed(remoteCargoUsed);
-        }
-    }
-
-    private int remoteCargoAppliedCount = -1;
-
-    private void InterpolateRemoteState()
-    {
-        if (!hasRemoteState) return;
-
-        float distance = Vector2.Distance(transform.position, remoteTargetPosition);
-        if (distance > 4f)
-        {
-            transform.position = remoteTargetPosition;
-            currentAngle = remoteTargetRot;
-        }
-        else if (distance > 0.05f)
-        {
-            transform.position = Vector3.MoveTowards(transform.position, remoteTargetPosition,
-                moveSpeed * 1.6f * Time.deltaTime);
-
-            float angleDiff = Mathf.DeltaAngle(currentAngle, remoteTargetRot);
-            float rotationStep = rotationSpeed * 1.4f * Time.deltaTime;
-            if (Mathf.Abs(angleDiff) < rotationStep)
-                currentAngle = remoteTargetRot;
-            else
-                currentAngle += Mathf.Sign(angleDiff) * rotationStep;
-        }
-        else if (!remoteMoving && Vector2.Distance(transform.position, remoteTargetPosition) > 0.01f)
-        {
-            transform.position = remoteTargetPosition;
-            currentAngle = remoteTargetRot;
+            maxHP = buildingInstance.maxHP;
+            currentHP = buildingInstance.currentHP;
         }
 
-        transform.rotation = Quaternion.Euler(0f, 0f, currentAngle);
-    }
-
-    private void VisualizeCargoUsed(int used)
-    {
-        if (spriteRenderer == null) return;
-        if (isSelected) return;
-        Color baseCol = hasBaseColor ? baseColor : originalColor;
-        int total = slots.Count > 0 ? slots.Count : 8;
-        float ratio = total > 0 ? Mathf.Clamp01((float)used / total) : 0f;
-        spriteRenderer.color = Color.Lerp(baseCol, selectedColor, ratio * 0.3f);
-    }
-
-    private void BroadcastPosition()
-    {
-        if (!PhotonNetwork.InRoom) return;
-        if (!isMoving) return;
-
-        syncTimer += Time.deltaTime;
-        if (syncTimer < SyncInterval) return;
-        syncTimer = 0f;
-
-        SendSyncEvent(NetFlagMoving);
-    }
-
-    private void SendSyncEvent(float movingFlag)
-    {
-        object[] data = new object[]
+        if (!isLocal)
         {
-            shipNetId,
-            transform.position.x,
-            transform.position.y,
-            transform.rotation.eulerAngles.z,
-            movingFlag,
-            GetUsedSlotCount()
-        };
-        NetCombat.Raise(14, data, false);
-    }
-
-    // ── Bewegung ─────────────────────────────────────────────────────────
-    private const float WaypointReachedDistance = 0.35f;
-    private float waypointBestDistance = float.MaxValue;
-    private int collisionRepaths = 0;
-    private const int MaxCollisionRepaths = 3;
-
-    private void HandleMovement()
-    {
-        if (!isLocal) return; // nur der BESITZER simuliert die Fahrt
-
-        if (!isMoving) return;
-
-        // Fallback: Schiff steht auf Land -> sofort anhalten statt erst nach
-        // ein paar Sekunden Fahrt durch die Insel.
-        if (IsOnLand())
-        {
-            StopMovement();
-            NotificationManager.Instance?.Notify("ship_stranded",
-                "Schiff gestrandet! Bitte auf Wasser setzen.", 5f);
+            if (hasNetTransform)
+            {
+                Vector3 cur = transform.position;
+                Vector2 next = Vector2.Lerp(cur, netTargetPos, Mathf.Min(1f, Time.deltaTime * 10f));
+                transform.position = new Vector3(next.x, next.y, cur.z);
+                float nextRot = Mathf.LerpAngle(transform.rotation.eulerAngles.z, netTargetRot, Mathf.Min(1f, Time.deltaTime * 10f));
+                transform.rotation = Quaternion.Euler(0f, 0f, nextRot);
+            }
             return;
         }
 
-        Vector3 target = GetCurrentWaypoint();
-        Vector3 direction = target - transform.position;
-        direction.z = 0f;
-        float distance = direction.magnitude;
+        if (!IsConstructed()) return;
 
-        // Wegpunkt erreicht? Zusaetzlich "passiert" erkennen: bei begrenzter
-        // Drehrate kann ein Schiff sonst ewig um einen Punkt kreisen, den es
-        // wegen seines Wendekreises nie exakt erreicht.
-        if (distance <= WaypointReachedDistance ||
-            (distance > waypointBestDistance && distance < 1.5f))
+        if (assignedCrew == null) AssignFirstAvailableVillager();
+
+        if (isMoving)
         {
-            AdvanceWaypoint();
-            return;
-        }
-        waypointBestDistance = Mathf.Min(waypointBestDistance, distance);
-
-        currentAngle = RotateTowards(direction);
-        transform.rotation = Quaternion.Euler(0f, 0f, currentAngle);
-
-        // Entlang der Richtung zum Wegpunkt fahren (nicht entlang transform.up):
-        // sonst zieht die begrenzte Drehrate das Schiff in eine Kreisbahn um den
-        // Wegpunkt. Die Drehung ist rein visuell, die Position folgt dem Kurs.
-        float desiredAngle = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg - 90f;
-        float alignment = Mathf.Clamp01(Mathf.Cos(Mathf.DeltaAngle(currentAngle, desiredAngle) * Mathf.Deg2Rad));
-        float speedFactor = Mathf.Lerp(0.15f, 1f, alignment);
-        float step = Mathf.Min(moveSpeed * speedFactor * Time.deltaTime, distance);
-        Vector3 nextPosition = transform.position + direction / distance * step;
-
-        // Landkollision: keinen Schritt auf eine Landzelle machen. Das greift
-        // auch, wenn der (geglaettete) Pfad durch Drift neben der Ideallinie
-        // liegt oder gar kein Wasserpfad gefunden wurde.
-        if (!IsPositionAllowed(nextPosition))
-        {
-            // Erst versuchen, ab der aktuellen Position neu zu planen und um
-            // die Insel herumzufahren. Klappt das nicht, anhalten statt
-            // durch Land zu fahren.
-            if (TryRepathFromCurrent())
-                return;
-
-            StopMovement();
-            NotificationManager.Instance?.Notify("ship_stranded", "Schiff gestrandet! Kein Wasserweg.", 5f);
-            return;
+            UpdateSailingMovement();
         }
 
-        transform.position = nextPosition;
-
-        RevealFogAlongPath();
-    }
-
-    /// <summary>
-    /// Darf das Schiff an diese Position? Nur Wasser - Land ist fuer Schiffe
-    /// grundsaetzlich nicht befahrbar.
-    /// </summary>
-    private bool IsPositionAllowed(Vector3 position)
-    {
-        Vector2Int cell = new Vector2Int(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.y));
-        return !IslandManager.IsLand(cell);
-    }
-
-    /// <summary>
-    /// Plant den Wasserweg ab der aktuellen Position neu, wenn die aktuelle
-    /// Ideallinie an Land stossen wuerde. So faehrt das Schiff um die Insel
-    /// herum, anstatt einfach dagegen zu fahren.
-    /// </summary>
-    private bool TryRepathFromCurrent()
-    {
-        if (collisionRepaths >= MaxCollisionRepaths) return false;
-        if (IsOnLand()) return false;
-
-        List<Vector2> path = BuildingManager.FindWaterPath(transform.position, targetPosition);
-        path = SmoothWaterPath(transform.position, path);
-        if (path.Count == 0) return false;
-
-        collisionRepaths++;
-        waterPath = path;
-        waterPathIndex = 0;
-        waypointBestDistance = float.MaxValue;
-        return true;
-    }
-
-    private Vector3 GetCurrentWaypoint()
-    {
-        if (waterPathIndex < waterPath.Count)
+        if (IsMilitaryShip())
         {
-            Vector2 point = waterPath[waterPathIndex];
-            return new Vector3(point.x, point.y, transform.position.z);
+            UpdateNavalCombat();
         }
-        return targetPosition;
     }
 
-    private void AdvanceWaypoint()
-    {
-        waypointBestDistance = float.MaxValue;
-        collisionRepaths = 0;
-
-        if (waterPathIndex < waterPath.Count)
-        {
-            waterPathIndex++;
-            if (waterPathIndex < waterPath.Count) return;
-        }
-
-        // Letzte Annäherung an den exakten Klickpunkt (kann vom gerundeten
-        // Wegpunkt abweichen).
-        Vector3 end = new Vector3(targetPosition.x, targetPosition.y, transform.position.z);
-        if (Vector2.Distance(transform.position, end) > WaypointReachedDistance) return;
-
-        StopMovement();
-    }
-
-    private float RotateTowards(Vector3 direction)
-    {
-        float targetRot = Mathf.Atan2(direction.y, direction.x) * Mathf.Rad2Deg - 90f;
-        float angleDiff = Mathf.DeltaAngle(currentAngle, targetRot);
-        float rotationStep = rotationSpeed * Time.deltaTime;
-
-        if (Mathf.Abs(angleDiff) < rotationStep)
-            return targetRot;
-        return currentAngle + Mathf.Sign(angleDiff) * rotationStep;
-    }
-
-    private bool IsOnLand()
-    {
-        Vector2Int grid = new Vector2Int(Mathf.RoundToInt(transform.position.x), Mathf.RoundToInt(transform.position.y));
-        return IslandManager.IsLand(grid);
-    }
+    // ── Sailing & Full-Map Water Pathfinding ─────────────────────────────────
 
     public void MoveTo(Vector3 destination)
     {
-        if (!isLocal) return; // nur der Besitzer steuert sein Schiff
+        if (!isLocal || !IsConstructed())
+        {
+            NotificationManager.Instance?.Notify("ship_not_ready", "Schiff ist noch im Bau!", 2.5f, NotificationType.Warning);
+            return;
+        }
 
         if (!HasCrew())
         {
             AssignFirstAvailableVillager();
-        }
-
-        if (!HasCrew())
-        {
-            Debug.Log("[Ship] Cannot move - no villager assigned as crew!");
-            NotificationManager.Instance?.Notify("ship_no_crew", "Ein Schiff braucht einen Dorfbewohner um zu fahren!", 5f);
-            return;
-        }
-
-        Vector2Int destGrid = new Vector2Int(Mathf.RoundToInt(destination.x), Mathf.RoundToInt(destination.y));
-
-        if (IslandManager.IsLand(destGrid))
-        {
-            destination = FindNearestWater(destination);
-        }
-
-        targetPosition = new Vector3(destination.x, destination.y, transform.position.z);
-
-        // Gestrandet? Dann das Schiff zuerst ans naechste Ufer setzen. Es darf
-        // auf keinen Fall sichtbar ueber Land fahren - genau dadurch landete es
-        // frueher ein paar Bloecke tief auf der Insel und blieb haengen.
-        if (IsOnLand())
-        {
-            List<Vector2> escape = FindLandEscapePath(transform.position);
-            if (escape == null || escape.Count == 0)
+            if (!HasCrew())
             {
-                StopMovement();
-                NotificationManager.Instance?.Notify("ship_stranded",
-                    "Schiff gestrandet! Kein Wasserweg erreichbar.", 5f);
+                NotificationManager.Instance?.Notify("ship_no_crew", "Kein freier Bewohner als Besatzung verfügbar!", 3f, NotificationType.Warning);
                 return;
             }
-
-            Vector2 shore = escape[escape.Count - 1];
-            transform.position = new Vector3(shore.x, shore.y, transform.position.z);
-            UpdateOccupancy();
         }
 
-        Vector3 pathStart = transform.position;
-        waterPath = BuildingManager.FindWaterPath(pathStart, destination);
-        waterPath = SmoothWaterPath(pathStart, waterPath);
-        waterPathIndex = 0;
-        waypointBestDistance = float.MaxValue;
-        collisionRepaths = 0;
-
-        if (waterPath.Count == 0)
+        Vector2Int destGrid = BuildingManager.ToGrid(destination);
+        if (IslandManager.IsLand(destGrid))
         {
-            // Kein Wasserweg: Auf keinen Fall geradeaus fahren (das waere der
-            // Weg quer ueber die Insel).
-            StopMovement();
-            NotificationManager.Instance?.Notify("ship_stranded",
-                "Kein Wasserweg zum Ziel!", 5f);
+            NotificationManager.Instance?.Notify("ship_land", "Schiffe können nur auf Wasser fahren!", 2.5f, NotificationType.Warning);
             return;
         }
 
+        List<Vector2> path = BuildingManager.FindWaterPath(transform.position, destination, 10000);
+        if (path == null || path.Count == 0)
+        {
+            NotificationManager.Instance?.Notify("ship_no_path", "Kein freier Seeweg zu diesem Ziel gefunden.", 3f, NotificationType.Warning);
+            return;
+        }
+
+        // Free initial dock footprint on first sail!
+        if (!HasLeftDock && buildingInstance != null)
+        {
+            HasLeftDock = true;
+            BuildingManager.UnregisterOccupancy(transform.position, buildingInstance.FootprintWidth, buildingInstance.FootprintHeight);
+        }
+
+        currentPath.Clear();
+        currentPath.AddRange(path);
+        currentWaypointIndex = 0;
+        targetPosition = new Vector3(destination.x, destination.y, transform.position.z);
         isMoving = true;
-    }
-
-    /// <summary>
-    /// Kuerzester Zellpfad von einer (gestrandeten) Landposition bis zur ersten
-    /// Wasserzelle. Der letzte Punkt ist immer Wasser. Null, wenn im Suchradius
-    /// kein Wasser erreichbar ist.
-    /// </summary>
-    private static List<Vector2> FindLandEscapePath(Vector2 from, int maxExpansions = 20000)
-    {
-        Vector2Int start = new Vector2Int(Mathf.RoundToInt(from.x), Mathf.RoundToInt(from.y));
-        if (!IslandManager.IsLand(start)) return new List<Vector2>();
-
-        var queue = new Queue<Vector2Int>();
-        var cameFrom = new Dictionary<Vector2Int, Vector2Int>();
-        queue.Enqueue(start);
-        cameFrom[start] = start;
-
-        Vector2Int[] dirs = { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1) };
-        int limit = BuildingManager.MapCellLimit;
-        int expansions = 0;
-
-        while (queue.Count > 0 && expansions++ < maxExpansions)
-        {
-            Vector2Int current = queue.Dequeue();
-            foreach (var d in dirs)
-            {
-                Vector2Int next = current + d;
-                if (cameFrom.ContainsKey(next)) continue;
-                if (next.x < -limit || next.x > limit || next.y < -limit || next.y > limit) continue;
-
-                cameFrom[next] = current;
-
-                if (!IslandManager.IsLand(next))
-                {
-                    var path = new List<Vector2>();
-                    Vector2Int step = next;
-                    while (step != start)
-                    {
-                        path.Add(new Vector2(step.x, step.y));
-                        step = cameFrom[step];
-                    }
-                    path.Reverse();
-                    return path;
-                }
-
-                queue.Enqueue(next);
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// Entfernt Zickzack-Wegpunkte, wenn eine direkte Wasserlinie frei ist.
-    /// Das Schiff faehrt dadurch ruhige, weitere Boegen statt jede Grid-Zelle
-    /// einzeln anzusteuern (weniger hektisches Drehen).
-    /// </summary>
-    private static List<Vector2> SmoothWaterPath(Vector3 start, List<Vector2> path)
-    {
-        if (path == null || path.Count <= 1) return path ?? new List<Vector2>();
-
-        var smoothed = new List<Vector2>(path.Count);
-        Vector2 anchor = start;
-        int index = 0;
-
-        while (index < path.Count)
-        {
-            int next = index;
-            // Nur begrenzt weit vorausschauen: haelt die Glaettung auch bei
-            // sehr langen Wegen guenstig.
-            int farthest = Mathf.Min(path.Count - 1, index + 40);
-            for (int candidate = farthest; candidate > index; candidate--)
-            {
-                if (HasWaterLineOfSight(anchor, path[candidate]))
-                {
-                    next = candidate;
-                    break;
-                }
-            }
-
-            smoothed.Add(path[next]);
-            anchor = path[next];
-            index = next + 1;
-        }
-
-        return smoothed;
-    }
-
-    private static bool HasWaterLineOfSight(Vector2 from, Vector2 to)
-    {
-        float distance = Vector2.Distance(from, to);
-        if (distance < 0.001f) return true;
-
-        int samples = Mathf.CeilToInt(distance / 0.2f);
-        for (int i = 1; i <= samples; i++)
-        {
-            Vector2 point = Vector2.Lerp(from, to, (float)i / samples);
-            if (TouchesLand(point)) return false;
-        }
-        return true;
-    }
-
-    /// <summary>
-    /// Prueft die Zelle an einem Punkt inklusive angrenzender Zellen an
-    /// Bruchkanten. Verhindert, dass eine geglaettete Linie diagonal ueber
-    /// eine Landecke schneidet.
-    /// </summary>
-    private static bool TouchesLand(Vector2 point)
-    {
-        int x0 = Mathf.FloorToInt(point.x), x1 = Mathf.CeilToInt(point.x);
-        int y0 = Mathf.FloorToInt(point.y), y1 = Mathf.CeilToInt(point.y);
-        return IslandManager.IsLand(new Vector2(x0, y0)) ||
-               IslandManager.IsLand(new Vector2(x0, y1)) ||
-               IslandManager.IsLand(new Vector2(x1, y0)) ||
-               IslandManager.IsLand(new Vector2(x1, y1));
-    }
-
-    private Vector3 FindNearestWater(Vector3 landPos)
-    {
-        // Naechstes Ufer ueber den kuerzesten Landweg suchen. Die alte
-        // Ring-Suche brach nach 20 Zellen ab und lieferte bei grossen Inseln
-        // wieder eine Landzelle - daraus wurde ein leerer Wasserpfad und das
-        // Schiff fuhr geradeaus weiter.
-        List<Vector2> escape = FindLandEscapePath(landPos);
-        if (escape != null && escape.Count > 0)
-        {
-            Vector2 shore = escape[escape.Count - 1];
-            return new Vector3(shore.x, shore.y, landPos.z);
-        }
-
-        return landPos;
-    }
-
-    public void AssignFirstAvailableVillager()
-    {
-        if (VillagerManager.Instance == null) return;
-
-        Villager v = VillagerManager.Instance.GetAvailableVillager();
-        if (v != null)
-        {
-            AssignCrew(v);
-        }
-    }
-
-    private void StopMovement()
-    {
-        isMoving = false;
-        RevealAreaAroundShip();
-
-        if (isLocal)
-        {
-            // Stopsignal an alle: Bewegungs-Flag 0 + Endposition
-            if (PhotonNetwork.InRoom)
-            {
-                SendSyncEvent(0f);
-            }
-        }
     }
 
     public void StopMovementCommand()
     {
         isMoving = false;
-        if (isLocal && PhotonNetwork.InRoom)
+        currentPath.Clear();
+        SendNetworkTransform(reliable: true);
+    }
+
+    private void UpdateSailingMovement()
+    {
+        if (currentPath.Count == 0 || currentWaypointIndex >= currentPath.Count)
         {
-            SendSyncEvent(0f);
+            StopMovementCommand();
+            return;
         }
-    }
 
-    private void RevealFogAlongPath()
-    {
-        Vector2Int cell = new Vector2Int(Mathf.RoundToInt(transform.position.x), Mathf.RoundToInt(transform.position.y));
-        if (!hasFogCell || cell != lastFogCell)
+        Vector2 wp = currentPath[currentWaypointIndex];
+        Vector2 pos = transform.position;
+        Vector2 dir = wp - pos;
+        float dist = dir.magnitude;
+
+        if (dist <= 0.2f)
         {
-            lastFogCell = cell;
-            hasFogCell = true;
-            FogProjector.RegisterExploration(transform.position, 12f);
-        }
-    }
-
-    private void RevealAreaAroundShip()
-    {
-        FogProjector.RegisterExploration(transform.position, 12f);
-    }
-
-    // ── Klick / Auswahl ──────────────────────────────────────────────────
-    private void HandleClickDetection()
-    {
-        var mouse = UnityEngine.InputSystem.Mouse.current;
-        if (mouse == null || Camera.main == null) return;
-
-        Vector2 mouseWorldPos = Camera.main.ScreenToWorldPoint(mouse.position.ReadValue());
-        Collider2D hit = Physics2D.OverlapPoint(mouseWorldPos);
-
-        if (hit != null && hit.gameObject == gameObject)
-        {
-            if (UnityEngine.InputSystem.Mouse.current.leftButton.wasPressedThisFrame)
+            currentWaypointIndex++;
+            if (currentWaypointIndex >= currentPath.Count)
             {
-                if (UnityEngine.InputSystem.Keyboard.current != null && UnityEngine.InputSystem.Keyboard.current.shiftKey.isPressed)
-                {
-                    ToggleSelection();
-                }
-                else
-                {
-                    SelectShip();
-                }
+                StopMovementCommand();
             }
+            return;
+        }
+
+        float desiredAngle = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg - 90f;
+        float curAngle = transform.rotation.eulerAngles.z;
+        float newAngle = Mathf.MoveTowardsAngle(curAngle, desiredAngle, rotationSpeed * Time.deltaTime);
+        transform.rotation = Quaternion.Euler(0f, 0f, newAngle);
+
+        Vector2 nextPos = Vector2.MoveTowards(pos, wp, moveSpeed * Time.deltaTime);
+        transform.position = new Vector3(nextPos.x, nextPos.y, transform.position.z);
+
+        // Throttled exploration while sailing (every 3 units moved -> zero per-frame Fog rebuild lag!)
+        if (Vector2.Distance(nextPos, lastExploredPos) >= 3.0f)
+        {
+            lastExploredPos = nextPos;
+            FogProjector.RegisterExploration(nextPos, 16f);
+        }
+
+        if (PhotonNetwork.InRoom && Time.time >= lastSyncTime + 0.14f)
+        {
+            SendNetworkTransform(reliable: false);
         }
     }
 
-    private void SelectShip()
+    private void SendNetworkTransform(bool reliable)
     {
+        if (!PhotonNetwork.InRoom || !isLocal) return;
+        lastSyncTime = Time.time;
+        object[] data = { netId, transform.position.x, transform.position.y, transform.rotation.eulerAngles.z };
+        if (reliable) NetEvents.RaiseReliable(NetEvents.ShipSync, data);
+        else NetEvents.RaiseUnreliable(NetEvents.ShipSync, data);
+    }
+
+    public void ApplyNetworkTransform(Vector2 pos, float rotZ)
+    {
+        netTargetPos = pos;
+        netTargetRot = rotZ;
+        hasNetTransform = true;
+    }
+
+    // ── Naval Combat (Military Ships) ────────────────────────────────────────
+
+    private void UpdateNavalCombat()
+    {
+        if (Time.time < lastCannonFireTime + CannonCooldown) return;
+
+        // 1. Hostile Ships
+        Ship bestShip = null;
+        float bestDist = float.MaxValue;
         for (int i = 0; i < ActiveShips.Count; i++)
         {
-            Ship s = ActiveShips[i];
-            if (s != null)
+            Ship other = ActiveShips[i];
+            if (other == null || other == this || other.ownerActorNumber == ownerActorNumber || other.currentHP <= 0) continue;
+            float d = Vector2.Distance(transform.position, other.transform.position);
+            if (d <= CannonRange && d < bestDist) { bestDist = d; bestShip = other; }
+        }
+
+        if (bestShip != null)
+        {
+            lastCannonFireTime = Time.time;
+            FireCannonAt(bestShip.transform.position, bestShip.transform, () =>
             {
-                s.isSelected = false;
-                s.UpdateVisualSelection();
-            }
+                if (bestShip != null && bestShip.currentHP > 0) bestShip.TakeDamage(CannonDamage, ownerActorNumber);
+            });
+            return;
         }
 
-        isSelected = true;
-        UpdateVisualSelection();
+        // 2. Hostile Shoreline Soldiers
+        Soldier bestSol = null;
+        bestDist = float.MaxValue;
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || s.ownerActorNumber == ownerActorNumber) continue;
+            float d = Vector2.Distance(transform.position, s.Position2D);
+            if (d <= CannonRange && d < bestDist) { bestDist = d; bestSol = s; }
+        }
 
-        ShipCargoUI cargoUI = ShipCargoUI.Instance;
-        if (cargoUI == null)
+        if (bestSol != null)
         {
-            cargoUI = FindAnyObjectByType<ShipCargoUI>();
+            lastCannonFireTime = Time.time;
+            FireCannonAt(bestSol.transform.position, bestSol.transform, () =>
+            {
+                if (bestSol != null && !bestSol.IsDead) bestSol.TakeDamage(CannonDamage, ownerActorNumber);
+            });
+            return;
         }
-        if (cargoUI == null)
+
+        // 3. Hostile Coastal Buildings
+        BuildingInstance bestBld = null;
+        bestDist = float.MaxValue;
+        for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
-            GameObject go = new GameObject("ShipCargoUI");
-            cargoUI = go.AddComponent<ShipCargoUI>();
+            BuildingInstance b = BuildingInstance.AllBuildings[i];
+            if (b == null || b.ownerActorNumber == ownerActorNumber || b.currentHP <= 0 || b.GetComponent<Ship>() != null) continue;
+            float d = b.DistanceToFootprint(transform.position);
+            if (d <= CannonRange && d < bestDist) { bestDist = d; bestBld = b; }
         }
-        cargoUI.ShowShipUI(this);
+
+        if (bestBld != null)
+        {
+            lastCannonFireTime = Time.time;
+            Vector2 edge = bestBld.GetClosestPointOnFootprint(transform.position);
+            FireCannonAt(edge, null, () =>
+            {
+                if (bestBld != null && bestBld.currentHP > 0) bestBld.TakeDamage(CannonDamage, ownerActorNumber);
+            });
+        }
     }
 
-    private void ToggleSelection()
+    private void FireCannonAt(Vector3 targetPos, Transform tracked, System.Action onHit)
     {
-        isSelected = !isSelected;
-        UpdateVisualSelection();
+        Vector3 from = transform.position;
+        ArrowProjectile.SpawnWithImpact(from, targetPos, tracked, onHit, isCannon: true);
+        AudioManager.Instance?.PlayCannonSound(from);
 
-        if (isSelected)
+        if (PhotonNetwork.InRoom)
         {
-            OnShipClicked?.Invoke(this);
+            NetEvents.RaiseUnreliable(NetEvents.ShipAttackVfx, new object[] { from.x, from.y, targetPos.x, targetPos.y, true });
         }
     }
 
-    private void UpdateVisualSelection()
-    {
-        if (spriteRenderer == null) return;
+    // ── Crew & Cargo Management ──────────────────────────────────────────────
 
-        if (isSelected)
-        {
-            spriteRenderer.color = selectedColor;
-        }
-        else
-        {
-            VisualizeCargoUsed(GetUsedSlotCount());
-        }
+    public void AssignFirstAvailableVillager()
+    {
+        if (!isLocal || assignedCrew != null || VillagerManager.Instance == null) return;
+        Villager v = VillagerManager.Instance.GetAvailableVillager(transform.position, false);
+        if (v != null) AssignCrew(v);
     }
 
-    // ── Cargo System (Slot-basiert) ──────────────────────────────────────
+    public bool HasCrew() => assignedCrew != null;
 
-    public bool HasCrew()
+    public void AssignCrew(Villager v)
     {
-        return assignedCrew != null;
-    }
-
-    public bool AssignCrew(Villager villager)
-    {
-        if (assignedCrew != null) return false;
-
-        assignedCrew = villager;
-        villager.AssignToShip(this);
-        return true;
+        if (v == null) return;
+        assignedCrew = v;
+        v.AssignToShip(this);
+        v.gameObject.SetActive(false); // Crew boards the ship safely!
     }
 
     public void ReleaseCrew()
     {
-        if (assignedCrew != null)
+        if (assignedCrew == null) return;
+        Villager v = assignedCrew;
+        assignedCrew = null;
+        v.ReleaseFromShip();
+        if (v != null && v.gameObject != null)
         {
-            assignedCrew.ReleaseFromShip();
-            assignedCrew = null;
+            Vector2 dropPos = FindNearestLandTile(14);
+            v.transform.position = new Vector3(dropPos.x, dropPos.y, -0.22f);
+            v.gameObject.SetActive(true);
         }
     }
 
-    // ── Slot Management ───────────────────────────────────────────────────
-
     public int GetSlotCount() => slots.Count;
-
-    public int GetUsedSlotCount()
-    {
-        int used = 0;
-        for (int i = 0; i < slots.Count; i++) if (!slots[i].IsEmpty) used++;
-        return used;
-    }
-
-    public int GetFreeSlotCount()
-    {
-        int free = 0;
-        for (int i = 0; i < slots.Count; i++) if (slots[i].IsEmpty) free++;
-        return free;
-    }
-
+    public int GetUsedSlotCount() { int c = 0; foreach (var s in slots) if (!s.IsEmpty) c++; return c; }
+    public int GetFreeSlotCount() => Mathf.Max(0, slots.Count - GetUsedSlotCount());
     public bool HasFreeSlot() => GetFreeSlotCount() > 0;
-
-    public int GetCargoCount()
-    {
-        int count = 0;
-        for (int i = 0; i < slots.Count; i++) if (slots[i].content == ShipSlot.SlotContent.Material) count++;
-        return count;
-    }
-
-    public int GetCargoCapacity() => slots.Count;
-
-    public int GetFreeCargoSpace() => GetFreeSlotCount();
-
+    public int GetCargoCount() { int t = 0; foreach (var s in slots) if (!s.IsEmpty) t += s.content == ShipSlot.SlotContent.Material ? s.amount : 1; return t; }
+    public int GetCargoCapacity() => slots.Count * 16;
+    public int GetFreeCargoSpace() => GetFreeSlotCount() * 16;
     public bool CanAddCargo() => HasFreeSlot();
-
-    public List<ShipSlot> GetAllSlots()
-    {
-        var result = new List<ShipSlot>(slots.Count);
-        for (int i = 0; i < slots.Count; i++) result.Add(slots[i]);
-        return result;
-    }
+    public List<ShipSlot> GetAllSlots() => slots;
 
     public Dictionary<string, int> GetAllCargoGrouped()
     {
-        var grouped = new Dictionary<string, int>();
-        foreach (var slot in slots)
+        var dict = new Dictionary<string, int>();
+        foreach (var s in slots)
         {
-            if (slot.content == ShipSlot.SlotContent.Material && !string.IsNullOrEmpty(slot.resourceId))
+            if (s.content == ShipSlot.SlotContent.Material && !string.IsNullOrEmpty(s.resourceId))
             {
-                if (!grouped.ContainsKey(slot.resourceId)) grouped[slot.resourceId] = 0;
-                grouped[slot.resourceId] += slot.amount;
+                dict[s.resourceId] = dict.TryGetValue(s.resourceId, out int cur) ? cur + s.amount : s.amount;
             }
         }
-        return grouped;
+        return dict;
     }
 
-    public List<string> GetAllCargo()
-    {
-        var list = new List<string>();
-        foreach (var slot in slots)
-        {
-            if (slot.content == ShipSlot.SlotContent.Material && !string.IsNullOrEmpty(slot.resourceId))
-            {
-                for (int i = 0; i < slot.amount; i++)
-                    list.Add(slot.resourceId);
-            }
-        }
-        return list;
-    }
-
-    // ── Loading ───────────────────────────────────────────────────────────
+    public Dictionary<string, int> GetAllCargo() => GetAllCargoGrouped();
 
     public bool TryLoadMaterial(string resourceId, int amount)
     {
-        if (!isLocal) return false; // nur der Besitzer belaedt seine Schiffe
+        if (!isLocal || !IsConstructed() || string.IsNullOrEmpty(resourceId) || amount <= 0) return false;
 
         int remaining = amount;
-
-        // Erst vorhandene Slots mit gleichem Material auffuellen (max 16)
-        foreach (var slot in slots)
+        // Fill existing partial stacks first
+        foreach (var s in slots)
         {
-            if (slot.content == ShipSlot.SlotContent.Material && slot.resourceId == resourceId && slot.amount < 16)
+            if (remaining <= 0) break;
+            if (s.content == ShipSlot.SlotContent.Material && s.resourceId == resourceId && s.amount < 16)
             {
-                int canAdd = Mathf.Min(remaining, 16 - slot.amount);
-                slot.amount += canAdd;
-                remaining -= canAdd;
-                if (remaining <= 0)
-                {
-                    OnCargoChanged?.Invoke();
-                    BroadcastCargoState();
-                    return true;
-                }
+                int add = Mathf.Min(remaining, 16 - s.amount);
+                s.amount += add;
+                remaining -= add;
             }
         }
 
-        foreach (var slot in slots)
+        // Then fill empty slots
+        foreach (var s in slots)
         {
-            if (slot.IsEmpty)
+            if (remaining <= 0) break;
+            if (s.IsEmpty)
             {
-                int toLoad = Mathf.Min(remaining, 16);
-                slot.content = ShipSlot.SlotContent.Material;
-                slot.resourceId = resourceId;
-                slot.amount = toLoad;
-                remaining -= toLoad;
-                if (remaining <= 0)
-                {
-                    OnCargoChanged?.Invoke();
-                    BroadcastCargoState();
-                    return true;
-                }
+                int add = Mathf.Min(remaining, 16);
+                s.content = ShipSlot.SlotContent.Material;
+                s.resourceId = resourceId;
+                s.amount = add;
+                remaining -= add;
             }
         }
 
-        OnCargoChanged?.Invoke();
-        BroadcastCargoState();
-        return remaining < amount;
-    }
-
-    private void BroadcastCargoState()
-    {
-        if (!isLocal || !PhotonNetwork.InRoom) return;
-        SendSyncEvent(isMoving ? NetFlagMoving : 0f); // inkl. aktuellem Ladestand
+        bool loadedAny = remaining < amount;
+        if (loadedAny) OnCargoChanged?.Invoke();
+        return loadedAny;
     }
 
     public bool TryLoadBuilder()
     {
-        if (!isLocal) return false;
-
-        foreach (var slot in slots)
+        if (!isLocal || !IsConstructed() || !HasFreeSlot() || VillagerManager.Instance == null) return false;
+        if (!IsNearFriendlyCoastOrPier())
         {
-            if (slot.IsEmpty)
-            {
-                Villager freeWorker = FindFreeWorker();
-
-                if (freeWorker == null)
-                {
-                    Villager freeVillager = FindFreeVillager();
-                    if (freeVillager != null)
-                    {
-                        freeVillager.role = Villager.Role.Worker;
-                        SpriteRenderer sr = freeVillager.GetComponent<SpriteRenderer>();
-                        if (sr != null)
-                        {
-                            sr.color = Color.orange;
-                            Sprite custom = Resources.Load<Sprite>("Worker");
-                            if (custom != null) sr.sprite = custom;
-                        }
-                        freeWorker = freeVillager;
-                    }
-                }
-
-                if (freeWorker == null)
-                {
-                    NotificationManager.Instance?.Notify("no_free_worker",
-                        "Kein freier Bauarbeiter verfügbar!", 4f);
-                    return false;
-                }
-
-                freeWorker.gameObject.SetActive(false);
-                slot.content = ShipSlot.SlotContent.Builder;
-                slot.amount = 1;
-                slot.villager = freeWorker;
-                OnCargoChanged?.Invoke();
-                BroadcastCargoState();
-                return true;
-            }
+            NotificationManager.Instance?.Notify("ship_dock", "Schiff muss nahe einer eigenen Küste/Steg liegen, um Einheiten zu laden!", 3f, NotificationType.Warning);
+            return false;
         }
-        return false;
-    }
 
-    private Villager FindFreeWorker()
-    {
-        if (VillagerManager.Instance == null) return null;
-        Villager best = null;
-        float bestDist = float.MaxValue;
-        var list = VillagerManager.Instance.ActiveVillagers;
-        for (int i = 0; i < list.Count; i++)
+        Villager worker = VillagerManager.Instance.GetAvailableWorker(transform.position, false);
+        if (worker == null || Vector2.Distance(worker.transform.position, transform.position) > 35f)
         {
-            var v = list[i];
-            if (v == null || !v.gameObject.activeSelf) continue;
-            if (v.role != Villager.Role.Worker) continue;
-            if (v.assignedShip != null) continue;
-            if (v.AssignedBuilding != null) continue;
-            float d = Vector3.Distance(transform.position, v.transform.position);
-            if (d < bestDist)
-            {
-                bestDist = d;
-                best = v;
-            }
+            NotificationManager.Instance?.Notify("ship_no_worker", "Kein freier Bauarbeiter in der Nähe!", 3f, NotificationType.Warning);
+            return false;
         }
-        return best;
-    }
 
-    private Villager FindFreeVillager()
-    {
-        if (VillagerManager.Instance == null) return null;
-        Villager best = null;
-        float bestDist = float.MaxValue;
-        var list = VillagerManager.Instance.ActiveVillagers;
-        for (int i = 0; i < list.Count; i++)
-        {
-            var v = list[i];
-            if (v == null || !v.gameObject.activeSelf) continue;
-            if (v.role == Villager.Role.Worker) continue;
-            if (v.assignedShip != null) continue;
-            if (v.AssignedBuilding != null) continue;
-            float d = Vector3.Distance(transform.position, v.transform.position);
-            if (d < bestDist)
-            {
-                bestDist = d;
-                best = v;
-            }
-        }
-        return best;
+        ShipSlot slot = slots.Find(s => s.IsEmpty);
+        if (slot == null) return false;
+
+        worker.AssignToShip(this);
+        worker.gameObject.SetActive(false);
+
+        slot.content = ShipSlot.SlotContent.Builder;
+        slot.villager = worker;
+        slot.amount = 1;
+        OnCargoChanged?.Invoke();
+        return true;
     }
 
     public bool TryLoadSoldier(SoldierType type)
     {
-        if (!isLocal) return false;
-
-        Soldier available = FindNearestSoldier(type);
-        if (available == null)
+        if (!isLocal || !IsConstructed() || !HasFreeSlot()) return false;
+        if (!IsNearFriendlyCoastOrPier())
         {
-            NotificationManager.Instance?.Notify("no_soldier_nearby",
-                $"Kein {type}-Soldat in der Nähe!", 4f);
+            NotificationManager.Instance?.Notify("ship_dock", "Schiff muss nahe einer Küste/Steg liegen, um Soldaten zu laden!", 3f, NotificationType.Warning);
             return false;
         }
 
-        foreach (var slot in slots)
-        {
-            if (slot.IsEmpty)
-            {
-                slot.content = ShipSlot.SlotContent.Soldier;
-                slot.soldierType = type;
-                slot.amount = 1;
-                slot.loadedSoldierRef = available;
-                available.gameObject.SetActive(false);
-                OnCargoChanged?.Invoke();
-                BroadcastCargoState();
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private Soldier FindNearestSoldier(SoldierType type)
-    {
-        // Robust: Direkt ueber ActiveSoldiers iterieren (in OnEnable/OnDisable
-        // gepflegt) statt ueber NetCombat.SoldiersById. Das Register hat bei
-        // Soldaten gefehlt, deren netId erst in Start() zugewiesen wurde
-        // (OnEnable registriert bei netId==0 nicht) - danach liess sich der
-        // Soldat nicht aufs Schiff laden ("Kein Soldat in der Naehe").
-        // Owner-Pruefung via IsOwnedByLocalPlayer (ownerActorNumber) ist
-        // resilienter als OwnerFromId/ID-Division bei veralteten IDs.
         Soldier best = null;
-        float bestDist = float.MaxValue;
-
-        var soldiers = Soldier.ActiveSoldiers;
-        for (int i = 0; i < soldiers.Count; i++)
+        float bestDist = 35f;
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
-            Soldier s = soldiers[i];
-            if (s == null || !s.gameObject.activeInHierarchy) continue;
-            if (s.soldierType != type) continue;
-            if (!s.IsOwnedByLocalPlayer) continue;
-            if (IsSoldierAlreadyLoaded(s)) continue;
-
-            float d = Vector3.Distance(transform.position, s.transform.position);
-            if (d < bestDist)
-            {
-                bestDist = d;
-                best = s;
-            }
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || s.soldierType != type || !s.gameObject.activeInHierarchy) continue;
+            float d = Vector2.Distance(s.Position2D, transform.position);
+            if (d < bestDist) { bestDist = d; best = s; }
         }
-        return best;
-    }
 
-    private bool IsSoldierAlreadyLoaded(Soldier soldier)
-    {
-        foreach (var slot in slots)
+        if (best == null)
         {
-            if (slot.loadedSoldierRef == soldier) return true;
+            NotificationManager.Instance?.Notify("ship_no_sol", $"Kein {Soldier.GetGermanTypeName(type)} in Reichweite des Schiffs!", 3f, NotificationType.Warning);
+            return false;
         }
-        return false;
-    }
 
-    // ── Unloading ─────────────────────────────────────────────────────────
+        ShipSlot slot = slots.Find(s => s.IsEmpty);
+        if (slot == null) return false;
+
+        SelectionManager.Instance?.NotifySoldierDestroyed(best);
+        best.StopOrders();
+        best.gameObject.SetActive(false);
+
+        slot.content = ShipSlot.SlotContent.Soldier;
+        slot.soldierType = type;
+        slot.loadedSoldierRef = best;
+        slot.amount = 1;
+        OnCargoChanged?.Invoke();
+        return true;
+    }
 
     public void UnloadAllToIsland()
     {
         if (!isLocal) return;
 
-        Vector2 landPos = FindNearestLandCell(transform.position);
-
-        foreach (var slot in slots)
+        Vector2 landPos = FindNearestLandTile(12);
+        if (!IslandManager.IsLand(landPos))
         {
+            NotificationManager.Instance?.Notify("ship_no_land", "Kein Land in Reichweite zum Ausladen! Fahre näher an eine Küste.", 3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return;
+        }
+
+        int unloadedItems = 0;
+        for (int i = 0; i < slots.Count; i++)
+        {
+            ShipSlot slot = slots[i];
+            if (slot.IsEmpty) continue;
+
             if (slot.content == ShipSlot.SlotContent.Material)
             {
-                var warehouse = FindNearestLocalWarehouse();
-                if (warehouse != null)
-                    warehouse.ReceiveResource(slot.resourceId, slot.amount);
+                ResourceManager.Instance?.AddResource(slot.resourceId, slot.amount);
+                unloadedItems++;
             }
             else if (slot.content == ShipSlot.SlotContent.Builder)
             {
-                Vector2 spawnPos = landPos;
+                Vector2 spawnP = FindSafeLandAround(landPos, 3);
                 if (slot.villager != null)
                 {
-                    slot.villager.transform.position = spawnPos;
-                    slot.villager.gameObject.SetActive(true);
                     slot.villager.ReleaseFromShip();
-                }
-                else if (VillagerManager.Instance != null)
-                {
-                    VillagerManager.Instance.SpawnVillagerAt(spawnPos, Villager.Role.Worker, true);
-                }
-            }
-            else if (slot.content == ShipSlot.SlotContent.Soldier)
-            {
-                Vector2 spawnPos = landPos;
-                if (slot.loadedSoldierRef != null)
-                {
-                    slot.loadedSoldierRef.transform.position = spawnPos;
-                    slot.loadedSoldierRef.gameObject.SetActive(true);
-                    slot.loadedSoldierRef.transform.rotation = Quaternion.identity;
+                    slot.villager.transform.position = new Vector3(spawnP.x, spawnP.y, -0.22f);
+                    slot.villager.gameObject.SetActive(true);
                 }
                 else
                 {
-                    // Soldat auf dem gegnerischen Client war nicht geladen (normal, da leer) → neu erzeugen
-                    int actor = PhotonNetwork.InRoom ? PhotonNetwork.LocalPlayer.ActorNumber : 1;
-                    NetCombat.SpawnSoldier(slot.soldierType, WeaponMaterial.Stone, new Vector3(spawnPos.x, spawnPos.y, 0f), actor, true);
+                    VillagerManager.Instance?.SpawnVillagerAt(spawnP, Villager.Role.Worker, true);
                 }
+                unloadedItems++;
             }
+            else if (slot.content == ShipSlot.SlotContent.Soldier)
+            {
+                Vector2 spawnP = FindSafeLandAround(landPos, 4);
+                if (slot.loadedSoldierRef != null)
+                {
+                    slot.loadedSoldierRef.transform.position = new Vector3(spawnP.x, spawnP.y, -0.24f);
+                    slot.loadedSoldierRef.gameObject.SetActive(true);
+                    if (PhotonNetwork.InRoom)
+                    {
+                        NetEvents.RaiseReliable(NetEvents.SoldierMove, new object[] { slot.loadedSoldierRef.netId, spawnP.x, spawnP.y });
+                    }
+                }
+                else if (GameManager.Instance != null)
+                {
+                    int newId = NetEvents.AllocateNetId();
+                    GameManager.Instance.SpawnSoldierFromNetwork(newId, slot.soldierType, WeaponMaterial.Stone, ownerActorNumber, new Vector3(spawnP.x, spawnP.y, 0f));
+                    if (PhotonNetwork.InRoom)
+                    {
+                        NetEvents.RaiseReliable(NetEvents.SoldierSpawn, new object[] { newId, (int)slot.soldierType, (int)WeaponMaterial.Stone, ownerActorNumber, spawnP.x, spawnP.y });
+                    }
+                }
+                unloadedItems++;
+            }
+
             slot.Clear();
         }
-        OnCargoChanged?.Invoke();
-        BroadcastCargoState();
+
+        if (unloadedItems > 0)
+        {
+            NotificationManager.Instance?.Notify("ship_unloaded", $"Ladung sicher an Land gebracht ({unloadedItems} Slots).", 3f, NotificationType.Success);
+            AudioManager.Instance?.PlaySelectSound();
+            OnCargoChanged?.Invoke();
+        }
     }
 
-    private Vector2 FindNearestLandCell(Vector2 from)
+    public bool RemoveSlotItem(int slotIndex)
     {
-        Vector2Int center = new Vector2Int(Mathf.RoundToInt(from.x), Mathf.RoundToInt(from.y));
-        if (IslandManager.IsLand(center))
-            return new Vector2(center.x, center.y);
+        if (!isLocal || slotIndex < 0 || slotIndex >= slots.Count) return false;
+        ShipSlot slot = slots[slotIndex];
+        if (slot.IsEmpty) return false;
 
-        int searchRadius = 15;
-        for (int r = 1; r <= searchRadius; r++)
+        if (slot.content == ShipSlot.SlotContent.Material)
+        {
+            ResourceManager.Instance?.AddResource(slot.resourceId, slot.amount);
+        }
+        else if (slot.content == ShipSlot.SlotContent.Builder)
+        {
+            Vector2 landPos = FindNearestLandTile(14);
+            if (!IslandManager.IsLand(landPos)) return false;
+            if (slot.villager != null)
+            {
+                slot.villager.ReleaseFromShip();
+                slot.villager.transform.position = new Vector3(landPos.x, landPos.y, -0.22f);
+                slot.villager.gameObject.SetActive(true);
+            }
+        }
+        else if (slot.content == ShipSlot.SlotContent.Soldier)
+        {
+            Vector2 landPos = FindNearestLandTile(14);
+            if (!IslandManager.IsLand(landPos)) return false;
+            if (slot.loadedSoldierRef != null)
+            {
+                slot.loadedSoldierRef.transform.position = new Vector3(landPos.x, landPos.y, -0.24f);
+                slot.loadedSoldierRef.gameObject.SetActive(true);
+            }
+        }
+
+        slot.Clear();
+        OnCargoChanged?.Invoke();
+        return true;
+    }
+
+    public void UnloadToWarehouse(Warehouse wh) => UnloadAllToIsland();
+
+    public bool LoadFromWarehouse(Warehouse wh, string resourceId, int amount)
+    {
+        if (wh == null || !wh.isLocal) return false;
+        return wh.LoadShip(this, resourceId, amount);
+    }
+
+    public void ClearCargo()
+    {
+        foreach (var s in slots) s.Clear();
+        OnCargoChanged?.Invoke();
+    }
+
+    private void CleanupEmbarkedUnitsOnDestroy()
+    {
+        for (int i = 0; i < slots.Count; i++)
+        {
+            ShipSlot s = slots[i];
+            if (s == null || s.IsEmpty) continue;
+            if (s.content == ShipSlot.SlotContent.Builder && s.villager != null)
+            {
+                Destroy(s.villager.gameObject);
+            }
+            else if (s.content == ShipSlot.SlotContent.Soldier && s.loadedSoldierRef != null)
+            {
+                if (isLocal) Player_UI.Instance?.AddResource("soldaten", -1);
+                Destroy(s.loadedSoldierRef.gameObject);
+            }
+            s.Clear();
+        }
+    }
+
+    private bool IsNearFriendlyCoastOrPier()
+    {
+        Vector2Int center = BuildingManager.ToGrid(transform.position);
+        for (int r = 1; r <= 12; r++)
         {
             for (int dx = -r; dx <= r; dx++)
             {
                 for (int dy = -r; dy <= r; dy++)
                 {
                     if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
-                    Vector2Int test = new Vector2Int(center.x + dx, center.y + dy);
-                    if (IslandManager.IsLand(test))
-                        return new Vector2(test.x, test.y);
+                    Vector2Int g = center + new Vector2Int(dx, dy);
+                    if (BuildingManager.IsStegAt(g) || IslandManager.IsLand(g)) return true;
                 }
             }
         }
-        return from;
+        return false;
     }
 
-    public void RemoveSlotItem(int slotIndex)
+    private Vector2 FindNearestLandTile(int maxRadius)
     {
-        if (!isLocal) return;
-        if (slotIndex >= 0 && slotIndex < slots.Count)
+        Vector2Int center = BuildingManager.ToGrid(transform.position);
+        for (int r = 1; r <= maxRadius; r++)
         {
-            var slot = slots[slotIndex];
-            if (slot.loadedSoldierRef != null)
+            for (int dx = -r; dx <= r; dx++)
             {
-                Vector2 landPos = FindNearestLandCell(transform.position);
-                slot.loadedSoldierRef.transform.position = landPos;
-                slot.loadedSoldierRef.gameObject.SetActive(true);
-            }
-            slot.Clear();
-            OnCargoChanged?.Invoke();
-            BroadcastCargoState();
-        }
-    }
-
-    // ── Warehouse Interop ─────────────────────────────────────────────────
-
-    public void UnloadToWarehouse(Warehouse warehouse)
-    {
-        if (!isLocal) return;
-        if (warehouse == null) return;
-        bool changed = false;
-        foreach (var slot in slots)
-        {
-            if (slot.content == ShipSlot.SlotContent.Material && !string.IsNullOrEmpty(slot.resourceId))
-            {
-                warehouse.ReceiveResource(slot.resourceId, slot.amount);
-                slot.Clear();
-                changed = true;
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                    Vector2Int g = center + new Vector2Int(dx, dy);
+                    if (IslandManager.IsLand(g) && !BuildingManager.IsOccupied(g)) return g;
+                }
             }
         }
-        if (changed)
-        {
-            OnCargoChanged?.Invoke();
-            BroadcastCargoState();
-        }
+        return transform.position;
     }
 
-    public void LoadFromWarehouse(Warehouse warehouse, string resourceId, int amount)
+    private Vector2 FindSafeLandAround(Vector2 origin, int radius)
     {
-        if (!isLocal) return;
-        if (warehouse == null) return;
-        int toLoad = amount;
-        while (toLoad > 0)
+        Vector2Int c = BuildingManager.ToGrid(origin);
+        for (int r = 0; r <= radius; r++)
         {
-            int batch = Mathf.Min(toLoad, 16);
-            if (TryLoadMaterial(resourceId, batch))
+            for (int dx = -r; dx <= r; dx++)
             {
-                warehouse.SpendResource(resourceId, batch);
-                toLoad -= batch;
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    Vector2Int g = c + new Vector2Int(dx, dy);
+                    if (IslandManager.IsLand(g) && !BuildingManager.IsOccupied(g)) return g;
+                }
             }
-            else break;
+        }
+        return origin;
+    }
+
+    // ── Damage & Destruction (Unified with BuildingInstance + Photon Sync) ───
+
+    public void TakeDamage(int damage) => TakeDamage(damage, -1);
+
+    public void TakeDamage(int damage, int attackerActor)
+    {
+        if (isSinking || damage <= 0) return;
+
+        currentHP = Mathf.Max(0, currentHP - damage);
+        if (buildingInstance != null)
+        {
+            buildingInstance.currentHP = currentHP;
+            buildingInstance.UpdateHealthBar();
+        }
+
+        FloatingCombatText.Spawn(transform.position + Vector3.up * 0.7f, $"-{damage}", UITheme.TextNegative);
+
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.ShipDamage, new object[] { netId, damage });
+        }
+
+        if (currentHP <= 0)
+        {
+            Sink(broadcast: true);
         }
     }
 
-    public void ClearCargo()
+    public void ApplyNetworkDamage(int damage)
     {
-        if (!isLocal) return;
-        foreach (var slot in slots) slot.Clear();
-        OnCargoChanged?.Invoke();
-        BroadcastCargoState();
+        if (isSinking || damage <= 0) return;
+        currentHP = Mathf.Max(0, currentHP - damage);
+        if (buildingInstance != null)
+        {
+            buildingInstance.currentHP = currentHP;
+            buildingInstance.UpdateHealthBar();
+        }
+        FloatingCombatText.Spawn(transform.position + Vector3.up * 0.7f, $"-{damage}", UITheme.TextNegative);
+        if (currentHP <= 0) Sink(broadcast: false);
     }
 
-    private Warehouse FindNearestLocalWarehouse()
+    public void ApplyNetworkDestroy()
     {
-        // WarehouseManager-Register (konsol mit GetNearestLocalWarehouse) statt FindObjectsOfType
-        return WarehouseManager.Instance != null
-            ? WarehouseManager.Instance.GetNearestLocalWarehouse(transform.position)
-            : null;
+        Sink(broadcast: false);
+    }
+
+    private void Sink(bool broadcast)
+    {
+        if (isSinking) return;
+        isSinking = true;
+
+        if (isLocal)
+        {
+            NotificationManager.Instance?.Notify("ship_sunk", $"{GetShipName()} wurde versenkt!", 5f, NotificationType.Combat);
+        }
+
+        AudioManager.Instance?.PlayDemolishSound(transform.position);
+
+        if (broadcast && PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.ShipDestroy, new object[] { netId });
+        }
+
+        Destroy(gameObject);
+    }
+
+    public void SetSelected(bool sel)
+    {
+        isSelected = sel;
     }
 
     public bool IsMoving() => isMoving;
     public Vector3 GetTargetPosition() => targetPosition;
     public bool IsSelected() => isSelected;
-
-    public string GetShipName() => shipData != null ? shipData.shipName : gameObject.name;
-    public ShipType GetShipType() => shipData != null ? shipData.shipType : ShipType.Trade;
+    public string GetShipName() => shipData != null ? shipData.shipName : $"Schiff (St. {shipLevel})";
+    public ShipType GetShipType() => shipData != null ? shipData.shipType : (shipLevel >= 3 ? ShipType.Military : ShipType.Trade);
     public bool IsTradeShip() => GetShipType() == ShipType.Trade;
     public bool IsMilitaryShip() => GetShipType() == ShipType.Military;
-
-    // ── Schaden / Zerstoerung (netzwerkfaehig) ────────────────────────────
-
-    /// <summary>Schaden verursachen. Authority (Besitzer des Schiffs) entscheidet ueber HP.</summary>
-    public void TakeDamage(int damage)
-    {
-        NetCombat.ApplyShipDamage(this, damage);
-    }
-
-    /// <summary>Lokale HP-Anwendung (nur Clients mit Authority fuer dieses Schiff).</summary>
-    public void ApplyLocalDamage(int damage)
-    {
-        currentHP -= Mathf.Max(0, damage);
-        if (currentHP <= 0)
-        {
-            currentHP = 0;
-            // NICHT NetDestroy() — wir sind der Zerstörer und MUSSEN via OnDestroy broadcasten!
-            Destroy(gameObject);
-            return;
-        }
-    }
-
-    /// <summary>Netzvernichtung (Event 25): ohne erneuten Broadcast.</summary>
-    public void NetDestroy()
-    {
-        destroyedByNet = true;
-        Destroy(gameObject);
-    }
-
-    private bool destroyedByNet;
-
-    private void OnDestroy()
-    {
-        ReleaseOccupancy();
-
-        if (shipNetId != 0)
-        {
-            NetCombat.UnregisterShip(this);
-
-            // Lokale Zerstoerung (nicht per Netz): an alle funken.
-            if (!destroyedByNet && !isQuitting && currentHP <= 0)
-            {
-                NetCombat.Raise(NetCombat.ShipDestroyEvent, new object[] { shipNetId }, true);
-            }
-        }
-
-        // Geladene Soldaten/Bauarbeiter nicht fuer immer deaktiviert lassen:
-        // beim Sinken am naechsten Land wieder freigeben.
-        if (!isQuitting)
-        {
-            SalvageLoadedUnits();
-        }
-
-        ReleaseCrew();
-    }
-
-    /// <summary>
-    /// Beim Zerstoeren des Schiffs geladene Einheiten am naechsten Land wieder aktivieren.
-    /// Material geht mit dem Schiff unter. Auf fremden Clients sind Slots leer -> No-Op.
-    /// </summary>
-    private void SalvageLoadedUnits()
-    {
-        Vector2 landPos = FindNearestLandCell(transform.position);
-        int actor = PhotonNetwork.InRoom ? PhotonNetwork.LocalPlayer.ActorNumber : 1;
-
-        foreach (var slot in slots)
-        {
-            if (slot.content == ShipSlot.SlotContent.Soldier)
-            {
-                if (slot.loadedSoldierRef != null)
-                {
-                    slot.loadedSoldierRef.transform.position = landPos;
-                    slot.loadedSoldierRef.transform.rotation = Quaternion.identity;
-                    slot.loadedSoldierRef.gameObject.SetActive(true);
-                }
-                else
-                {
-                    // Referenz verloren (z.B. Soldat ausserhalb des Clients erzeugt): Ersatz spawnen.
-                    NetCombat.SpawnSoldier(slot.soldierType, WeaponMaterial.Stone,
-                        new Vector3(landPos.x, landPos.y, 0f), actor, true);
-                }
-            }
-            else if (slot.content == ShipSlot.SlotContent.Builder && slot.villager != null)
-            {
-                slot.villager.transform.position = landPos;
-                slot.villager.gameObject.SetActive(true);
-                slot.villager.ReleaseFromShip();
-            }
-            slot.Clear();
-        }
-    }
-
-    private static bool isQuitting;
-
-    void OnApplicationQuit()
-    {
-        isQuitting = true;
-    }
 }

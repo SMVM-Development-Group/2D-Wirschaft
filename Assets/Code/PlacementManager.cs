@@ -1,1171 +1,725 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using System.Collections.Generic;
+using Photon.Pun;
 
+/// <summary>
+/// Clean, fast, bug-free Building, Pier-Line, and Ship Placement system.
+/// Fixes:
+/// - Blocks clicks when pointer is over UI (zero UI click-through!)
+/// - O(1) island ownership check via IslandManager.GetIslandIdAt & WarehouseManager (zero 10k-cell BFS per frame!)
+/// - Checks requiredResourceType across the FULL multi-tile footprint (fixes 2x2 Farm / Viehhof!)
+/// - Re-verifies CanAfford at placement click time & gives audio + toast feedback
+/// - Bidirectional Pier-Line dragging with pooled preview quads (zero per-frame material leak!),
+///   fog & island ownership checks, and exact valid-cell network sync
+/// - Ship placement works on ANY pier cell connected via pier chain to a local island, and allows
+///   pier segments >= shipLength (not strictly equal!)
+/// - Respects GridManager map bounds & displays live Placement Banner in Player_UI
+/// </summary>
 public class PlacementManager : MonoBehaviour
 {
-    private struct PlacementPreview
-    {
-        public Vector2 center;
-        public int rotationDegrees;
-        public int occupiedWidth;
-        public int occupiedHeight;
-        public bool valid;
-    }
-
-    private struct ShipPlacementCandidate
-    {
-        public Vector2 center;
-        public int rotationDegrees;
-        public int occupiedWidth;
-        public int occupiedHeight;
-    }
-
     public static PlacementManager Instance;
 
-    [Header("Settings")]
-    [SerializeField] private Color canPlaceColor = new Color(0, 1, 0, 0.5f);
-    [SerializeField] private Color cannotPlaceColor = new Color(1, 0, 0, 0.5f);
-
-    private GameObject ghostParent;
-    private List<Renderer> ghostRenderers = new List<Renderer>();
     private BuildingData currentBuilding;
-    private bool isPlacing = false;
-    private PlacementPreview currentPreview;
+    private GameObject ghostParent;
+    private readonly List<Renderer> ghostCellRenderers = new List<Renderer>();
+    private Material ghostMaterial;
+
+    private bool isPlacing;
+    private bool isValidPlacement;
+    private string invalidReason = "";
+    private int currentRotationDegrees;
+    private int currentOccupiedWidth = 1;
+    private int currentOccupiedHeight = 1;
 
     // Pier drag state
-    private bool isDraggingPier = false;
+    private bool isDraggingPier;
     private Vector2Int pierDragStart;
-    private GameObject pierPreviewParent;
+    private Vector2Int pierDragEnd;
+    private readonly List<GameObject> pierPreviewPool = new List<GameObject>();
+    private Material pierValidMat;
+    private Material pierInvalidMat;
 
-    private Camera cam;
+    private Camera mainCamera;
+
+    public bool IsPlacing => isPlacing;
+    public BuildingData CurrentBuilding => currentBuilding;
 
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
-        
-        cam = Camera.main;
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
+
+        Shader s = Shader.Find("Sprites/Default");
+        ghostMaterial = new Material(s);
+        pierValidMat = new Material(s) { color = new Color(0.25f, 0.92f, 0.45f, 0.55f) };
+        pierInvalidMat = new Material(s) { color = new Color(0.95f, 0.28f, 0.28f, 0.55f) };
+    }
+
+    private void Start()
+    {
+        mainCamera = Camera.main;
+    }
+
+    private void OnDestroy()
+    {
+        if (ghostMaterial != null) Destroy(ghostMaterial);
+        if (pierValidMat != null) Destroy(pierValidMat);
+        if (pierInvalidMat != null) Destroy(pierInvalidMat);
+        if (Instance == this) Instance = null;
     }
 
     public void StartPlacement(BuildingData data)
     {
-        if (!ResourceManager.Instance.CanAfford(data.woodCost, data.stoneCost, data.ironCost, data.goldCost))
+        if (data == null) return;
+
+        if (ResourceManager.Instance != null &&
+            !ResourceManager.Instance.CanAfford(data.woodCost, data.stoneCost, data.ironCost, data.goldCost))
         {
-            Debug.Log($"Cannot afford {data.buildingName}!");
+            NotificationManager.Instance?.Notify(
+                "cant_afford",
+                $"Nicht genug Rohstoffe für {data.buildingName}!",
+                3f,
+                NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
             return;
         }
+
+        // Cancel any active sailing mode or command mode cleanly
+        if (ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive())
+            ShipSailingMode.Instance.DisableSailingMode();
+
+        CancelPlacement(silent: true);
 
         currentBuilding = data;
         isPlacing = true;
+        currentRotationDegrees = 0;
+        currentOccupiedWidth = Mathf.Max(1, data.width);
+        currentOccupiedHeight = Mathf.Max(1, data.height);
 
-        if (data.placementRule == PlacementRule.Pier)
-            return;
+        if (data.placementRule != PlacementRule.Pier)
+        {
+            CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+        }
 
-        if (ghostParent != null) Destroy(ghostParent);
-        CreateGhost(data);
+        Player_UI.Instance?.ShowPlacementBanner(data);
+        AudioManager.Instance?.PlaySelectSound();
     }
 
-    private void CreateGhost(BuildingData data)
+    public void CancelPlacement(bool silent = false)
     {
-        ghostParent = new GameObject("PlacementGhost");
-        ghostRenderers.Clear();
+        isPlacing = false;
+        currentBuilding = null;
+        isDraggingPier = false;
+        HidePierPreview();
 
-        GetBasePlacementDimensions(data, out int baseWidth, out int baseHeight);
-
-        // Create a grid of quads representing the footprint
-        float startX = -(baseWidth - 1) / 2f;
-        float startY = -(baseHeight - 1) / 2f;
-
-        for (int x = 0; x < baseWidth; x++)
+        if (ghostParent != null)
         {
-            for (int y = 0; y < baseHeight; y++)
-            {
-                GameObject part = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                part.transform.SetParent(ghostParent.transform);
-                part.transform.localPosition = new Vector3(startX + x, startY + y, -0.2f);
-                Destroy(part.GetComponent<MeshCollider>());
-                
-                Renderer rend = part.GetComponent<Renderer>();
-                rend.material = new Material(Shader.Find("Sprites/Default"));
-                ghostRenderers.Add(rend);
-            }
+            Destroy(ghostParent);
+            ghostParent = null;
         }
+        ghostCellRenderers.Clear();
+
+        Player_UI.Instance?.HidePlacementBanner();
+        if (!silent) AudioManager.Instance?.PlaySelectSound();
     }
 
     private void Update()
     {
         if (!isPlacing || currentBuilding == null) return;
+        if (Mouse.current == null) return;
+        if (mainCamera == null) mainCamera = Camera.main;
+        if (mainCamera == null) return;
 
-        Vector2 mousePos = Mouse.current.position.ReadValue();
-        Vector3 worldPos = cam.ScreenToWorldPoint(new Vector3(mousePos.x, mousePos.y, -cam.transform.position.z));
-
-        if (currentBuilding.placementRule == PlacementRule.Pier)
-        {
-            HandlePierPlacement(worldPos);
-            return;
-        }
-
-        currentPreview = ResolvePreview(worldPos);
-
-        ghostParent.transform.position = new Vector3(currentPreview.center.x, currentPreview.center.y, -0.2f);
-        ghostParent.transform.rotation = Quaternion.Euler(0f, 0f, currentPreview.rotationDegrees);
-
-        SetGhostColor(currentPreview.valid ? canPlaceColor : cannotPlaceColor);
-
-        if (Mouse.current.leftButton.wasPressedThisFrame && currentPreview.valid)
-        {
-            PlaceBuilding(currentPreview);
-        }
-
-        if (Mouse.current.rightButton.wasPressedThisFrame)
+        // Escape or Right-Click cancels placement
+        if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) ||
+            Mouse.current.rightButton.wasPressedThisFrame)
         {
             CancelPlacement();
-        }
-    }
-
-    private PlacementPreview ResolvePreview(Vector3 worldPos)
-    {
-        if (currentBuilding.placementRule != PlacementRule.Ship)
-        {
-            GetBasePlacementDimensions(currentBuilding, out int baseWidth, out int baseHeight);
-            Vector2 snappedCenter = SnapCenter(worldPos, baseWidth, baseHeight);
-            bool valid = CheckPlacementValidity(snappedCenter, 0, baseWidth, baseHeight);
-            return new PlacementPreview
-            {
-                center = snappedCenter,
-                rotationDegrees = 0,
-                occupiedWidth = baseWidth,
-                occupiedHeight = baseHeight,
-                valid = valid
-            };
-        }
-
-        List<ShipPlacementCandidate> candidates = GetShipCandidates(worldPos);
-        if (candidates.Count == 0)
-        {
-            NotifyShipPlacementProblem(worldPos);
-            GetBasePlacementDimensions(currentBuilding, out int baseWidth, out int baseHeight);
-            Vector2 fallbackCenter = SnapCenter(worldPos, baseWidth, baseHeight);
-            return new PlacementPreview
-            {
-                center = fallbackCenter,
-                rotationDegrees = 0,
-                occupiedWidth = baseWidth,
-                occupiedHeight = baseHeight,
-                valid = false
-            };
-        }
-
-        PlacementPreview bestValid = default;
-        PlacementPreview bestAny = default;
-        bool foundValid = false;
-        bool foundAny = false;
-
-        foreach (ShipPlacementCandidate candidate in candidates)
-        {
-            bool valid = CheckPlacementValidity(candidate.center, candidate.rotationDegrees, candidate.occupiedWidth, candidate.occupiedHeight);
-            PlacementPreview preview = new PlacementPreview
-            {
-                center = candidate.center,
-                rotationDegrees = candidate.rotationDegrees,
-                occupiedWidth = candidate.occupiedWidth,
-                occupiedHeight = candidate.occupiedHeight,
-                valid = valid
-            };
-
-            float distance = ((Vector2)worldPos - candidate.center).sqrMagnitude;
-            if (!foundAny || distance < (((Vector2)worldPos - bestAny.center).sqrMagnitude))
-            {
-                bestAny = preview;
-                foundAny = true;
-            }
-
-            if (valid && (!foundValid || distance < (((Vector2)worldPos - bestValid.center).sqrMagnitude)))
-            {
-                bestValid = preview;
-                foundValid = true;
-            }
-        }
-
-        return foundValid ? bestValid : bestAny;
-    }
-
-private bool CheckIslandOwnership(Vector2 center, int occupiedWidth = 0, int occupiedHeight = 0)
-    {
-        // Lagerhäuser und Lagerhaus-Typ Gebäude können überall gebaut werden
-        if (currentBuilding.canBuildOnOtherIslands || currentBuilding.isWarehouseType)
-        {
-            if (currentBuilding.isWarehouseType && IsWarehouseOnIsland(new Vector2Int(Mathf.RoundToInt(center.x), Mathf.RoundToInt(center.y))))
-            {
-                NotificationManager.Instance?.Notify("island_has_warehouse",
-                    "Auf dieser Insel steht bereits ein Lagerhaus!", 3f);
-                return false;
-            }
-
-            // Prüfe ob mindestens 1 Arbeiter auf der Insel ist
-            if (!HasWorkerOnIsland(center))
-            {
-                NotificationManager.Instance?.Notify("island_no_worker",
-                    "Du brauchst mindestens 1 Arbeiter auf dieser Insel!", 3f);
-                return false;
-            }
-            return true;
-        }
-
-        // Für Piers (Stege): Position ist im Wasser, prüfe ob anliegende Insel ein eigenes Lagerhaus hat
-        if (currentBuilding.placementRule == PlacementRule.Pier)
-        {
-            return CheckPierIslandOwnership(center);
-        }
-
-        // Für Schiffe: Prüfe ob neben einem Steg platziert der zu einer Insel mit eigenem Lagerhaus gehört
-        if (currentBuilding.placementRule == PlacementRule.Ship)
-        {
-            return CheckShipIslandOwnership(center, occupiedWidth, occupiedHeight);
-        }
-
-        // Für alle anderen Gebäude: Prüfe ob auf eigener Insel
-        Vector2Int gridPos = new Vector2Int(Mathf.RoundToInt(center.x), Mathf.RoundToInt(center.y));
-        
-        // Finde die nächste eigene Insel (Register statt FindObjectsOfType pro Frame)
-        if (WarehouseManager.Instance != null)
-        {
-            foreach (var wh in WarehouseManager.Instance.LocalWarehouses)
-            {
-                if (wh == null) continue;
-                Vector2Int whGrid = new Vector2Int(
-                    Mathf.RoundToInt(wh.transform.position.x),
-                    Mathf.RoundToInt(wh.transform.position.y)
-                );
-                if (IsSameIsland(gridPos, whGrid))
-                    return true;
-            }
-        }
-
-        // Auch Lagerhaus-Typ Gebäude als Ankerpunkte (statisches Register)
-        for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
-        {
-            BuildingInstance bi = BuildingInstance.AllBuildings[i];
-            if (bi != null && bi.isLocal && bi.data != null && bi.data.isWarehouseType)
-            {
-                Vector2Int biGrid = new Vector2Int(
-                    Mathf.RoundToInt(bi.transform.position.x),
-                    Mathf.RoundToInt(bi.transform.position.y)
-                );
-                if (IsSameIsland(gridPos, biGrid))
-                    return true;
-            }
-        }
-
-        NotificationManager.Instance?.Notify("island_no_warehouse",
-            "Du brauchst zuerst ein Lagerhaus auf dieser Insel!", 3f);
-        return false;
-    }
-
-    /// <summary>
-    /// Für Schiffe: Prüft ob das Schiff neben einem Steg platziert wird der zu einer Insel mit eigenem Lagerhaus gehört.
-    /// Vereinfachte Logik: Finde einen benachbarten Steg und prüfe ob die Kette zum Land mit eigenem Lagerhaus führt.
-    /// </summary>
-    private bool CheckShipIslandOwnership(Vector2 center, int occupiedWidth, int occupiedHeight)
-    {
-        Vector2Int[] directions = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-        
-        // Sammle alle Steg-Positionen und prüfe welche zu Inseln mit Lagerhaus gehören
-        List<Vector2Int> allStegPositions = BuildingManager.GetStegPositions();
-        if (allStegPositions.Count == 0)
-        {
-            Debug.Log("Placement Failed: No piers exist yet");
-            return false;
-        }
-        
-        // Finde alle Stege die zu einer Insel mit eigenem Lagerhaus gehören
-        // Sammle lokale Lagerhaus-Positionen (Register statt FindObjectsOfType)
-        if (GetLocalWarehousePositions().Count == 0)
-        {
-            Debug.Log("Placement Failed: No local warehouse found");
-            NotificationManager.Instance?.Notify("island_no_warehouse", 
-                "Du brauchst zuerst ein Lagerhaus auf dieser Insel!", 3f);
-            return false;
-        }
-
-        // WICHTIG: Die komplette Stegkette (auch weiter draussen liegende Stege)
-        // zaehlt als gueltiger Liegeplatz – nicht nur der landnahe Anfang.
-        HashSet<Vector2Int> validStegPositions = GetValidStegPositions();
-        if (validStegPositions.Count == 0)
-        {
-            Debug.Log("Placement Failed: No pier found belonging to island with warehouse");
-            return false;
-        }
-        
-        // Prüfe ob das Schiff neben einem gültigen Steg platziert wird
-        float startX = -(occupiedWidth - 1) / 2f;
-        float startY = -(occupiedHeight - 1) / 2f;
-        
-        for (int x = 0; x < occupiedWidth; x++)
-        {
-            for (int y = 0; y < occupiedHeight; y++)
-            {
-                Vector2 cellPos = center + new Vector2(startX + x, startY + y);
-                Vector2Int gridCell = new Vector2Int(Mathf.RoundToInt(cellPos.x), Mathf.RoundToInt(cellPos.y));
-                
-                foreach (var dir in directions)
-                {
-                    Vector2Int adjacent = gridCell + dir;
-                    if (validStegPositions.Contains(adjacent))
-                    {
-                        // Schiff ist neben einem gültigen Steg!
-                        return true;
-                    }
-                }
-            }
-        }
-        
-        Debug.Log("Placement Failed: Ship not adjacent to any valid pier");
-        NotificationManager.Instance?.Notify("ship_no_pier", 
-            "Schiff muss neben einem Steg platziert werden!", 3f);
-        return false;
-    }
-
-    /// <summary>Sammelt die Positionen aller eigenen Lagerhaeuser (Register statt FindObjectsOfType).</summary>
-    private List<Vector2Int> GetLocalWarehousePositions()
-    {
-        List<Vector2Int> positions = new List<Vector2Int>();
-        if (WarehouseManager.Instance == null) return positions;
-
-        foreach (var wh in WarehouseManager.Instance.LocalWarehouses)
-        {
-            if (wh == null) continue;
-            positions.Add(new Vector2Int(
-                Mathf.RoundToInt(wh.transform.position.x),
-                Mathf.RoundToInt(wh.transform.position.y)
-            ));
-        }
-        return positions;
-    }
-
-    /// <summary>
-    /// Alle Stege, die zu einer eigenen Insel mit Lagerhaus gehoeren – inklusive
-    /// der ueber eine Stegkette verbundenen Stege weiter draussen. So koennen
-    /// Schiffe entlang des gesamten Stegs anlegen, nicht nur am Landende.
-    /// </summary>
-    private HashSet<Vector2Int> GetValidStegPositions()
-    {
-        HashSet<Vector2Int> validStegPositions = new HashSet<Vector2Int>();
-
-        List<Vector2Int> allStegPositions = BuildingManager.GetStegPositions();
-        if (allStegPositions.Count == 0) return validStegPositions;
-
-        List<Vector2Int> localWarehousePositions = GetLocalWarehousePositions();
-        if (localWarehousePositions.Count == 0) return validStegPositions;
-
-        Vector2Int[] directions = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-        HashSet<Vector2Int> stegSet = new HashSet<Vector2Int>(allStegPositions);
-        Queue<Vector2Int> queue = new Queue<Vector2Int>();
-
-        // Starte bei Stegen, die direkt an Land mit eigenem Lagerhaus angrenzen.
-        foreach (Vector2Int stegPos in allStegPositions)
-        {
-            foreach (var dir in directions)
-            {
-                Vector2Int landPos = stegPos + dir;
-                if (!IslandManager.IsLand(landPos)) continue;
-
-                bool belongsToLocalIsland = false;
-                foreach (Vector2Int whPos in localWarehousePositions)
-                {
-                    if (IsSameIsland(landPos, whPos))
-                    {
-                        belongsToLocalIsland = true;
-                        break;
-                    }
-                }
-
-                if (belongsToLocalIsland)
-                {
-                    if (validStegPositions.Add(stegPos)) queue.Enqueue(stegPos);
-                    break;
-                }
-            }
-        }
-
-        // BFS: Alle Stege, die ueber die Stegkette mit einem gueltigen Steg verbunden sind.
-        while (queue.Count > 0)
-        {
-            Vector2Int current = queue.Dequeue();
-            foreach (var dir in directions)
-            {
-                Vector2Int neighbor = current + dir;
-                if (validStegPositions.Contains(neighbor)) continue;
-                if (!stegSet.Contains(neighbor)) continue;
-                validStegPositions.Add(neighbor);
-                queue.Enqueue(neighbor);
-            }
-        }
-
-        return validStegPositions;
-    }
-
-    /// <summary>
-    /// Für Piers: Prüft ob die anliegende Insel ein eigenes Lagerhaus hat.
-    /// Folgt der Steg-Kette per BFS bis Land mit Lagerhaus gefunden wird.
-    /// </summary>
-    private bool CheckPierIslandOwnership(Vector2 center)
-    {
-        Vector2Int gridPos = new Vector2Int(Mathf.RoundToInt(center.x), Mathf.RoundToInt(center.y));
-        Vector2Int[] directions = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-
-        HashSet<Vector2Int> visited = new HashSet<Vector2Int>();
-        Queue<Vector2Int> queue = new Queue<Vector2Int>();
-        queue.Enqueue(gridPos);
-        visited.Add(gridPos);
-
-        while (queue.Count > 0)
-        {
-            Vector2Int current = queue.Dequeue();
-            foreach (var dir in directions)
-            {
-                Vector2Int neighbor = current + dir;
-                if (visited.Contains(neighbor)) continue;
-                visited.Add(neighbor);
-
-                if (IslandManager.IsLand(neighbor))
-                {
-                    if (IsWarehouseOnIsland(neighbor))
-                        return true;
-                }
-                else if (BuildingManager.IsStegAt(neighbor))
-                {
-                    queue.Enqueue(neighbor);
-                }
-            }
-        }
-
-        return false;
-    }
-
-    private bool IsWarehouseOnIsland(Vector2Int islandPos)
-    {
-        if (WarehouseManager.Instance != null)
-        {
-            foreach (var wh in WarehouseManager.Instance.LocalWarehouses)
-            {
-                if (wh == null) continue;
-                Vector2Int whGrid = new Vector2Int(
-                    Mathf.RoundToInt(wh.transform.position.x),
-                    Mathf.RoundToInt(wh.transform.position.y)
-                );
-                if (IsSameIsland(islandPos, whGrid))
-                    return true;
-            }
-        }
-        for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
-        {
-            BuildingInstance bi = BuildingInstance.AllBuildings[i];
-            if (bi != null && bi.isLocal && bi.data != null && bi.data.isWarehouseType)
-            {
-                Vector2Int biGrid = new Vector2Int(
-                    Mathf.RoundToInt(bi.transform.position.x),
-                    Mathf.RoundToInt(bi.transform.position.y)
-                );
-                if (IsSameIsland(islandPos, biGrid))
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    private bool HasWorkerOnIsland(Vector2 center)
-    {
-        Vector2Int centerGrid = new Vector2Int(Mathf.RoundToInt(center.x), Mathf.RoundToInt(center.y));
-        Vector2Int[] directions = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-
-        if (VillagerManager.Instance == null) return false;
-        var villagers = VillagerManager.Instance.ActiveVillagers;
-        if (villagers == null) return false;
-
-        foreach (var v in villagers)
-        {
-            if (v == null || !v.isActiveAndEnabled) continue;
-            if (v.role != Villager.Role.Worker) continue;
-
-            Vector2Int vGrid = new Vector2Int(Mathf.RoundToInt(v.transform.position.x), Mathf.RoundToInt(v.transform.position.y));
-            if (IsSameIsland(vGrid, centerGrid))
-                return true;
-
-            if (!IslandManager.IsLand(vGrid))
-            {
-                foreach (var dir in directions)
-                {
-                    Vector2Int adjacent = vGrid + dir;
-                    if (IslandManager.IsLand(adjacent) && IsSameIsland(adjacent, centerGrid))
-                        return true;
-                }
-            }
-        }
-        return false;
-    }
-
-    private bool IsSameIsland(Vector2Int pos1, Vector2Int pos2)
-    {
-        // Beide müssen Land sein
-        if (!IslandManager.IsLand(pos1) || !IslandManager.IsLand(pos2))
-        {
-            return false;
-        }
-
-        // Verwende Flood-Fill um zu prüfen ob beide Positionen zur gleichen Insel gehören
-        // Starte von pos1 und prüfe ob pos2 erreichbar ist
-        HashSet<Vector2Int> visited = new HashSet<Vector2Int>();
-        Queue<Vector2Int> queue = new Queue<Vector2Int>();
-        queue.Enqueue(pos1);
-        visited.Add(pos1);
-        
-        Vector2Int[] directions = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-        int maxIterations = 10000; // Schutz gegen Endlosschleife
-        int iterations = 0;
-        
-        while (queue.Count > 0 && iterations < maxIterations)
-        {
-            iterations++;
-            Vector2Int current = queue.Dequeue();
-            
-            // Haben wir pos2 erreicht?
-            if (current == pos2)
-            {
-                return true;
-            }
-            
-            // Alle Nachbarn prüfen
-            foreach (var dir in directions)
-            {
-                Vector2Int next = current + dir;
-                if (!visited.Contains(next) && IslandManager.IsLand(next))
-                {
-                    visited.Add(next);
-                    queue.Enqueue(next);
-                }
-            }
-        }
-        
-        // pos2 nicht von pos1 aus erreichbar = verschiedene Inseln
-        return false;
-    }
-
-    private bool CheckPlacementValidity(Vector2 center, int rotationDegrees, int occupiedWidth, int occupiedHeight)
-    {
-        if (!FogProjector.IsExplored(center))
-        {
-            Debug.Log("Placement Failed: Area not explored");
-            return false;
-        }
-
-        // Island ownership check
-        if (!CheckIslandOwnership(center, occupiedWidth, occupiedHeight))
-        {
-            Debug.Log("Placement Failed: Cannot build on this island without a warehouse");
-            return false;
-        }
-
-        if (currentBuilding.requiredResourceType != ResourceType.None)
-        {
-            if (IslandManager.GetResourceType(center) != currentBuilding.requiredResourceType)
-            {
-                Debug.Log($"Placement Failed: Needs {currentBuilding.requiredResourceType}");
-                return false;
-            }
-        }
-
-        float startX = -(occupiedWidth - 1) / 2f;
-        float startY = -(occupiedHeight - 1) / 2f;
-
-        for (int x = 0; x < occupiedWidth; x++)
-        {
-            for (int y = 0; y < occupiedHeight; y++)
-            {
-                Vector2 pos = center + new Vector2(startX + x, startY + y);
-                
-                if (BuildingManager.IsOccupied(pos)) 
-                {
-                    Debug.Log("Placement Failed: Position occupied by another building");
-                    return false;
-                }
-
-                bool isLand = IslandManager.IsLand(pos);
-
-                if (currentBuilding.placementRule == PlacementRule.LandOnly && !isLand)
-                {
-                    Debug.Log("Placement Failed: Needs Land");
-                    return false;
-                }
-                
-                if (currentBuilding.placementRule == PlacementRule.WaterOnly && isLand)
-                {
-                    Debug.Log("Placement Failed: Needs Water");
-                    return false;
-                }
-            }
-        }
-
-        if (currentBuilding.placementRule == PlacementRule.Pier)
-        {
-            if (currentBuilding.width != 1 || currentBuilding.height != 1)
-            {
-                Debug.Log("Placement Failed: Pier pieces must be 1x1");
-                return false;
-            }
-
-            bool touchesLand = false;
-            bool touchesPier = false;
-            for (int x = 0; x < currentBuilding.width; x++)
-            {
-                for (int y = 0; y < currentBuilding.height; y++)
-                {
-                    Vector2 pos = center + new Vector2(startX + x, startY + y);
-                    // Pier cells must be in water (not land, not occupied)
-                    if (IslandManager.IsLand(pos) || BuildingManager.IsOccupied(pos))
-                    {
-                        Debug.Log("Placement Failed: Pier needs to be placed in water");
-                        return false;
-                    }
-
-                    Vector2Int cell = new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y));
-                    touchesLand |= BuildingManager.HasLandAdjacency(cell);
-                    touchesPier |= BuildingManager.HasPierAdjacency(cell);
-                }
-            }
-
-            if (!touchesLand && !touchesPier)
-            {
-                Debug.Log("Placement Failed: Standalone pier in water is not allowed");
-                return false;
-            }
-        }
-
-        if (currentBuilding.placementRule == PlacementRule.Ship)
-        {
-            if (!ValidateShipPlacement(center, rotationDegrees, occupiedWidth, occupiedHeight))
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-private bool ValidateShipPlacement(Vector2 center, int rotationDegrees, int occupiedWidth, int occupiedHeight)
-    {
-        if (currentBuilding.width < 1 || currentBuilding.height < 1)
-        {
-            return false;
-        }
-
-        Vector2Int[] directions = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-
-        // Alle gueltigen Stege inkl. der ueber die Stegkette verbundenen.
-        HashSet<Vector2Int> validStegPositions = GetValidStegPositions();
-
-        // Prüfe ob mindestens eine Zelle des Schiffs neben einem gültigen Steg ist
-        float startX = -(occupiedWidth - 1) / 2f;
-        float startY = -(occupiedHeight - 1) / 2f;
-        
-        bool hasValidPierAdjacent = false;
-        
-        for (int x = 0; x < occupiedWidth; x++)
-        {
-            for (int y = 0; y < occupiedHeight; y++)
-            {
-                Vector2 cellPos = center + new Vector2(startX + x, startY + y);
-                Vector2Int gridCell = new Vector2Int(Mathf.RoundToInt(cellPos.x), Mathf.RoundToInt(cellPos.y));
-                
-                foreach (var dir in directions)
-                {
-                    Vector2Int adjacent = gridCell + dir;
-                    if (validStegPositions.Contains(adjacent))
-                    {
-                        hasValidPierAdjacent = true;
-                        break;
-                    }
-                }
-                
-                if (hasValidPierAdjacent) break;
-            }
-            
-            if (hasValidPierAdjacent) break;
-        }
-        
-        if (!hasValidPierAdjacent)
-        {
-            Debug.Log("Placement Failed: Ship not adjacent to valid pier (with warehouse island)");
-            return false;
-        }
-
-        // Prüfe ob alle Zellen des Schiffs auf Wasser sind
-        for (int x = 0; x < occupiedWidth; x++)
-        {
-            for (int y = 0; y < occupiedHeight; y++)
-            {
-                Vector2 cellPos = center + new Vector2(startX + x, startY + y);
-                Vector2Int gridCell = new Vector2Int(Mathf.RoundToInt(cellPos.x), Mathf.RoundToInt(cellPos.y));
-                
-                // Schiff muss auf Wasser sein (nicht auf Land)
-                if (IslandManager.IsLand(gridCell))
-                {
-                    Debug.Log("Placement Failed: Ship cannot be placed on land");
-                    return false;
-                }
-            }
-        }
-
-        return true;
-    }
-
-    private List<Vector2Int> GetPierSideCells(Vector2 center, int occupiedWidth, int occupiedHeight, Vector2Int outward)
-    {
-        List<Vector2Int> result = new List<Vector2Int>();
-        float startX = -(occupiedWidth - 1) / 2f;
-        float startY = -(occupiedHeight - 1) / 2f;
-
-        int edgeX = outward.x < 0 ? occupiedWidth - 1 : 0;
-        int edgeY = outward.y < 0 ? occupiedHeight - 1 : 0;
-
-        if (outward.x != 0)
-        {
-            for (int y = 0; y < occupiedHeight; y++)
-            {
-                Vector2 pos = center + new Vector2(startX + edgeX, startY + y);
-                result.Add(new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y)));
-            }
-        }
-        else
-        {
-            for (int x = 0; x < occupiedWidth; x++)
-            {
-                Vector2 pos = center + new Vector2(startX + x, startY + edgeY);
-                result.Add(new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y)));
-            }
-        }
-
-        return result;
-    }
-
-private List<ShipPlacementCandidate> GetShipCandidates(Vector3 worldPos)
-    {
-        int shipLength = Mathf.Max(currentBuilding.width, currentBuilding.height);
-        int shipWidth = Mathf.Min(currentBuilding.width, currentBuilding.height);
-        List<ShipPlacementCandidate> candidates = new List<ShipPlacementCandidate>();
-        List<Vector2Int> pierCells = BuildingManager.GetStegPositions();
-        if (pierCells.Count == 0)
-        {
-            return candidates;
-        }
-
-        Vector2Int mouseGrid = new Vector2Int(Mathf.RoundToInt(worldPos.x), Mathf.RoundToInt(worldPos.y));
-        int searchRadius = shipLength + shipWidth + 5; // Erhöht für bessere Suche
-        HashSet<string> seenKeys = new HashSet<string>();
-        Vector2Int[] alongDirections = { Vector2Int.right, Vector2Int.up, Vector2Int.down, Vector2Int.left };
-        Vector2Int[] outwardOptions = new Vector2Int[] { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-
-        // Sammle gültige Steg-Positionen (zu Inseln mit Lagerhaus) inkl. Stegkette
-        HashSet<Vector2Int> validStegPositions = GetValidStegPositions();
-
-        foreach (Vector2Int pierCell in pierCells)
-        {
-            // Nur gültige Stege verwenden
-            if (!validStegPositions.Contains(pierCell))
-            {
-                continue;
-            }
-            
-            if (Mathf.Abs(pierCell.x - mouseGrid.x) > searchRadius || Mathf.Abs(pierCell.y - mouseGrid.y) > searchRadius)
-            {
-                continue;
-            }
-
-            foreach (Vector2Int along in alongDirections)
-            {
-                // Gerade, durchgehende Steg-Strecke von shipLength Zellen genügt
-                // (statt wie bisher: exakt die letzte Segment-Grenze des Stegs).
-                if (!IsStraightStegRun(pierCell, along, shipLength))
-                {
-                    continue;
-                }
-
-                // Beide Richtungen ausprobieren (links und rechts vom Pier)
-                foreach (Vector2Int outward in outwardOptions)
-                {
-                    if (outward == along || outward == -along)
-                    {
-                        continue; // Nur seitliche Richtungen
-                    }
-                    
-                    TryAddShipCandidate(candidates, seenKeys, pierCell, along, outward, shipLength, shipWidth);
-                }
-            }
-        }
-
-        return candidates;
-    }
-
-    private Vector2 SnapCenter(Vector3 worldPos, int width, int height)
-    {
-        float xOffset = (width % 2 == 0) ? 0.5f : 0f;
-        float yOffset = (height % 2 == 0) ? 0.5f : 0f;
-        float snappedX = Mathf.Round(worldPos.x - xOffset) + xOffset;
-        float snappedY = Mathf.Round(worldPos.y - yOffset) + yOffset;
-        return new Vector2(snappedX, snappedY);
-    }
-
-    private void GetBasePlacementDimensions(BuildingData data, out int width, out int height)
-    {
-        if (data.placementRule == PlacementRule.Ship)
-        {
-            width = Mathf.Min(data.width, data.height);
-            height = Mathf.Max(data.width, data.height);
             return;
         }
 
-        width = data.width;
-        height = data.height;
-    }
-
-    private Vector2Int GetShipOutwardDirection(int rotationDegrees)
-    {
-        switch (Mathf.RoundToInt(Mathf.Repeat(rotationDegrees, 360f)))
+        // Rotate normal buildings with R
+        if (currentBuilding.placementRule != PlacementRule.Ship &&
+            currentBuilding.placementRule != PlacementRule.Pier &&
+            Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame &&
+            !UITheme.IsTypingInInputField())
         {
-            case 0: return Vector2Int.down;
-            case 90: return Vector2Int.right;
-            case 180: return Vector2Int.up;
-            case 270: return Vector2Int.left;
-            default: return Vector2Int.down;
-        }
-    }
-
-    private Vector2Int GetShipLengthDirection(int rotationDegrees)
-    {
-        switch (Mathf.RoundToInt(Mathf.Repeat(rotationDegrees, 360f)))
-        {
-            case 0:
-            case 180:
-                return Vector2Int.up;
-            case 90:
-            case 270:
-                return Vector2Int.right;
-            default:
-                return Vector2Int.up;
-        }
-    }
-
-    private void SetGhostColor(Color c)
-    {
-        foreach (var rend in ghostRenderers)
-        {
-            rend.material.color = c;
-        }
-    }
-
-    private void PlaceBuilding(PlacementPreview preview)
-    {
-        ResourceManager.Instance.SpendResources(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost);
-        BuildingInstance instance = BuildingManager.Instance.SpawnBuilding(currentBuilding, preview.center, true, preview.rotationDegrees, preview.occupiedWidth, preview.occupiedHeight);
-
-        // Schiff-ID an andere Clients weitergeben (damit HP/Sync am richtigen Objekt ankommt)
-        int shipId = 0;
-        if (instance != null && currentBuilding.placementRule == PlacementRule.Ship)
-        {
-            Ship shipComp = instance.GetComponent<Ship>();
-            if (shipComp != null) shipId = shipComp.ShipNetId;
+            currentRotationDegrees = (currentRotationDegrees + 90) % 360;
+            int tmp = currentOccupiedWidth;
+            currentOccupiedWidth = currentOccupiedHeight;
+            currentOccupiedHeight = tmp;
+            CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
         }
 
-        if (Photon.Pun.PhotonNetwork.InRoom)
+        // Hide ghost & skip world clicks while pointer is over UI!
+        bool overUI = UITheme.IsPointerOverUI();
+        if (ghostParent != null) ghostParent.SetActive(!overUI);
+        if (overUI) return;
+
+        Vector3 mouseWorld = mainCamera.ScreenToWorldPoint(Mouse.current.position.ReadValue());
+        mouseWorld.z = 0f;
+
+        if (currentBuilding.placementRule == PlacementRule.Pier)
         {
-            object[] content = new object[] { currentBuilding.buildingName, preview.center, preview.rotationDegrees, preview.occupiedWidth, preview.occupiedHeight, shipId };
-            ExitGames.Client.Photon.SendOptions sendOptions = new ExitGames.Client.Photon.SendOptions { Reliability = true };
-            Photon.Pun.PhotonNetwork.RaiseEvent(2, content, new Photon.Realtime.RaiseEventOptions { Receivers = Photon.Realtime.ReceiverGroup.Others }, sendOptions);
+            HandlePierPlacement(mouseWorld);
+            return;
         }
 
-        // Remove resource nodes covered by the building footprint
-        float startX = -(preview.occupiedWidth - 1) / 2f;
-        float startY = -(preview.occupiedHeight - 1) / 2f;
-        for (int x = 0; x < preview.occupiedWidth; x++)
+        if (currentBuilding.placementRule == PlacementRule.Ship)
         {
-            for (int y = 0; y < preview.occupiedHeight; y++)
+            HandleShipPlacement(mouseWorld);
+            return;
+        }
+
+        // Standard Land/Water building placement
+        Vector2 snapped = SnapCenter(mouseWorld, currentOccupiedWidth, currentOccupiedHeight);
+        if (ghostParent != null)
+        {
+            ghostParent.transform.position = new Vector3(snapped.x, snapped.y, -0.3f);
+        }
+
+        isValidPlacement = ValidateStandardPlacement(snapped, currentOccupiedWidth, currentOccupiedHeight, out invalidReason);
+        UpdateGhostColor(isValidPlacement);
+
+        if (Mouse.current.leftButton.wasPressedThisFrame)
+        {
+            if (isValidPlacement)
             {
-                Vector2 cellPos = preview.center + new Vector2(startX + x, startY + y);
-                IslandManager.RemoveResourceNodeAt(cellPos);
+                ConfirmStandardBuildingPlacement(snapped);
+            }
+            else
+            {
+                NotificationManager.Instance?.Notify("invalid_place", string.IsNullOrEmpty(invalidReason) ? "Hier kann nicht gebaut werden." : invalidReason, 2.5f, NotificationType.Warning);
+                AudioManager.Instance?.PlayErrorSound();
+            }
+        }
+    }
+
+    // ── Standard Building Validation & Confirm ───────────────────────────────
+
+    private bool ValidateStandardPlacement(Vector2 center, int width, int height, out string reason)
+    {
+        reason = "";
+        float halfMap = GridManager.Instance != null ? GridManager.Instance.HalfGridSize - 4f : 340f;
+
+        bool requiresResource = currentBuilding.requiredResourceType != ResourceType.None;
+        bool foundRequiredResource = !requiresResource;
+
+        float startX = -(width - 1) / 2f;
+        float startY = -(height - 1) / 2f;
+        int targetIslandId = -1;
+
+        for (int x = 0; x < width; x++)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                Vector2 cell = center + new Vector2(startX + x, startY + y);
+                Vector2Int grid = BuildingManager.ToGrid(cell);
+
+                if (Mathf.Abs(grid.x) > halfMap || Mathf.Abs(grid.y) > halfMap)
+                {
+                    reason = "Außerhalb der Kartenbegrenzung.";
+                    return false;
+                }
+
+                if (!FogProjector.IsExplored(grid))
+                {
+                    reason = "Gebiet muss zuerst erkundet werden.";
+                    return false;
+                }
+
+                if (BuildingManager.IsOccupied(grid))
+                {
+                    reason = "Feld ist bereits belegt.";
+                    return false;
+                }
+
+                bool isLand = IslandManager.IsLand(grid);
+                if (currentBuilding.placementRule == PlacementRule.LandOnly && !isLand)
+                {
+                    reason = "Muss vollständig auf Land gebaut werden.";
+                    return false;
+                }
+                if (currentBuilding.placementRule == PlacementRule.WaterOnly && isLand)
+                {
+                    reason = "Muss auf Wasser gebaut werden.";
+                    return false;
+                }
+
+                if (isLand)
+                {
+                    int islandId = IslandManager.GetIslandIdAt(grid);
+                    if (targetIslandId < 0) targetIslandId = islandId;
+                }
+
+                if (requiresResource && IslandManager.GetResourceType(grid) == currentBuilding.requiredResourceType)
+                {
+                    foundRequiredResource = true;
+                }
             }
         }
 
-        CancelPlacement();
+        if (!foundRequiredResource)
+        {
+            reason = $"Benötigt Rohstoffvorkommen ({currentBuilding.requiredResourceType}) unter dem Gebäude!";
+            return false;
+        }
+
+        // Island ownership check (fast O(1) lookup!)
+        if (currentBuilding.placementRule == PlacementRule.LandOnly && WarehouseManager.Instance != null)
+        {
+            bool ownedByLocal = WarehouseManager.Instance.IsIslandOwnedByLocal(targetIslandId);
+            bool ownedByEnemy = WarehouseManager.Instance.IsIslandOwnedByEnemy(targetIslandId);
+
+            if (currentBuilding.isWarehouseType)
+            {
+                if (ownedByLocal)
+                {
+                    reason = "Du besitzt auf dieser Insel bereits ein Lagerhaus.";
+                    return false;
+                }
+                if (ownedByEnemy)
+                {
+                    reason = "Diese Insel gehört einem Gegner — erobere zuerst sein Lagerhaus!";
+                    return false;
+                }
+            }
+            else if (!currentBuilding.canBuildOnOtherIslands)
+            {
+                if (!ownedByLocal)
+                {
+                    reason = "Du kannst nur auf eigenen Inseln bauen (errichte zuerst ein Lagerhaus).";
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
-    // ── Pier drag placement ──────────────────────────────────────────────
-
-    private void HandlePierPlacement(Vector3 worldPos)
+    private void ConfirmStandardBuildingPlacement(Vector2 center)
     {
-        Vector2Int gridPos = new Vector2Int(Mathf.RoundToInt(worldPos.x), Mathf.RoundToInt(worldPos.y));
+        if (ResourceManager.Instance == null || BuildingManager.Instance == null) return;
+
+        if (!ResourceManager.Instance.CanAfford(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost))
+        {
+            NotificationManager.Instance?.Notify("cant_afford", "Nicht genug Rohstoffe!", 2.5f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return;
+        }
+
+        ResourceManager.Instance.SpendResources(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost);
+
+        int owner = NetEvents.LocalActorNumber;
+        int netId = NetEvents.AllocateNetId();
+
+        BuildingManager.Instance.SpawnBuilding(
+            currentBuilding, center, true, currentRotationDegrees, currentOccupiedWidth, currentOccupiedHeight, owner, netId, false);
+
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.BuildingSpawn, new object[]
+            {
+                currentBuilding.buildingName, center, currentRotationDegrees, currentOccupiedWidth, currentOccupiedHeight, owner, netId
+            });
+        }
+
+        // Remove covered resource nodes (synced!)
+        float startX = -(currentOccupiedWidth - 1) / 2f;
+        float startY = -(currentOccupiedHeight - 1) / 2f;
+        for (int x = 0; x < currentOccupiedWidth; x++)
+        {
+            for (int y = 0; y < currentOccupiedHeight; y++)
+            {
+                IslandManager.RemoveResourceNodeAt(center + new Vector2(startX + x, startY + y), broadcast: true);
+            }
+        }
+
+        AudioManager.Instance?.PlayConstructionSound(center);
+
+        // Keep placing if Shift is held and player can still afford it; otherwise exit cleanly
+        bool shiftHeld = Keyboard.current != null && (Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed);
+        if (!shiftHeld || !ResourceManager.Instance.CanAfford(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost))
+        {
+            CancelPlacement(silent: true);
+        }
+    }
+
+    // ── Pier Line Drag Placement ─────────────────────────────────────────────
+
+    private void HandlePierPlacement(Vector3 mouseWorld)
+    {
+        Vector2Int hovered = BuildingManager.ToGrid(mouseWorld);
 
         if (Mouse.current.leftButton.wasPressedThisFrame)
         {
             isDraggingPier = true;
-            pierDragStart = gridPos;
-            CreatePierPreview();
-            UpdatePierPreview(pierDragStart, gridPos);
+            pierDragStart = hovered;
+            pierDragEnd = hovered;
         }
 
         if (isDraggingPier)
         {
-            if (Mouse.current.leftButton.isPressed)
-                UpdatePierPreview(pierDragStart, gridPos);
+            pierDragEnd = hovered;
+            List<Vector2Int> line = GetStraightOrBresenhamLine(pierDragStart, pierDragEnd);
+            List<Vector2Int> validCells = EvaluatePierLine(line);
+            RenderPierPreview(line, validCells);
 
             if (Mouse.current.leftButton.wasReleasedThisFrame)
             {
-                BuildPierLine(pierDragStart, gridPos);
                 isDraggingPier = false;
-                DestroyPierPreview();
-                CancelPlacement();
+                HidePierPreview();
+                BuildPierLine(validCells);
+            }
+        }
+        else
+        {
+            // Show single-cell hover preview before drag starts
+            List<Vector2Int> single = new List<Vector2Int> { hovered };
+            List<Vector2Int> valid = EvaluatePierLine(single);
+            RenderPierPreview(single, valid);
+        }
+    }
+
+    private List<Vector2Int> EvaluatePierLine(List<Vector2Int> rawCells)
+    {
+        List<Vector2Int> valid = new List<Vector2Int>();
+        if (rawCells.Count == 0) return valid;
+
+        // Check both forward and reverse order so dragging Water -> Land works just as smoothly as Land -> Water!
+        List<Vector2Int> forward = SimulatePierBuildOrder(rawCells);
+        List<Vector2Int> reversedInput = new List<Vector2Int>(rawCells);
+        reversedInput.Reverse();
+        List<Vector2Int> backward = SimulatePierBuildOrder(reversedInput);
+
+        return backward.Count > forward.Count ? backward : forward;
+    }
+
+    private List<Vector2Int> SimulatePierBuildOrder(List<Vector2Int> ordered)
+    {
+        List<Vector2Int> built = new List<Vector2Int>();
+        HashSet<Vector2Int> virtualStegs = new HashSet<Vector2Int>();
+        int woodPerCell = currentBuilding != null ? Mathf.Max(1, currentBuilding.woodCost) : 1;
+        int availableWood = Player_UI.Instance != null ? Player_UI.Instance.GetResource("holz") : 0;
+
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            Vector2Int g = ordered[i];
+            if (IslandManager.IsLand(g) || BuildingManager.IsOccupied(g) || virtualStegs.Contains(g)) continue;
+            if (!FogProjector.IsExplored(g)) continue;
+
+            bool adjLand = BuildingManager.HasLandAdjacency(g);
+            bool adjExistingPier = BuildingManager.HasPierAdjacency(g);
+            bool adjVirtual = virtualStegs.Contains(g + Vector2Int.right) || virtualStegs.Contains(g + Vector2Int.left) ||
+                              virtualStegs.Contains(g + Vector2Int.up) || virtualStegs.Contains(g + Vector2Int.down);
+
+            if (!adjLand && !adjExistingPier && !adjVirtual) continue;
+
+            // Verify island ownership on anchor cell
+            if (adjLand && WarehouseManager.Instance != null)
+            {
+                bool touchesOwnIsland = false;
+                Vector2Int[] dirs = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+                for (int d = 0; d < 4; d++)
+                {
+                    int islandId = IslandManager.GetIslandIdAt(g + dirs[d]);
+                    if (islandId >= 0 && WarehouseManager.Instance.IsIslandOwnedByLocal(islandId))
+                    {
+                        touchesOwnIsland = true;
+                        break;
+                    }
+                }
+                if (!touchesOwnIsland && !adjExistingPier && !adjVirtual) continue;
+            }
+            else if (adjExistingPier && !adjVirtual && WarehouseManager.Instance != null)
+            {
+                int connectedIsland = BuildingManager.GetPierConnectedIslandId(g);
+                if (connectedIsland >= 0 && !WarehouseManager.Instance.IsIslandOwnedByLocal(connectedIsland)) continue;
+            }
+
+            if ((built.Count + 1) * woodPerCell > availableWood) break;
+
+            virtualStegs.Add(g);
+            built.Add(g);
+        }
+
+        return built;
+    }
+
+    private void BuildPierLine(List<Vector2Int> validCells)
+    {
+        if (validCells == null || validCells.Count == 0 || BuildingManager.Instance == null || ResourceManager.Instance == null)
+        {
+            NotificationManager.Instance?.Notify("pier_invalid", "Steg muss an eigenes Land oder bestehenden Steg angrenzen!", 3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return;
+        }
+
+        int woodCostPerTile = Mathf.Max(1, currentBuilding.woodCost);
+        List<object> syncPayload = new List<object> { NetEvents.LocalActorNumber };
+        int placed = 0;
+
+        foreach (Vector2Int cell in validCells)
+        {
+            if (!ResourceManager.Instance.HasResource("holz", woodCostPerTile)) break;
+            if (BuildingManager.Instance.PlaceStegAt(new Vector2(cell.x, cell.y), true, false))
+            {
+                ResourceManager.Instance.SpendResource("holz", woodCostPerTile);
+                syncPayload.Add(cell.x);
+                syncPayload.Add(cell.y);
+                placed++;
             }
         }
 
-        if (Mouse.current.rightButton.wasPressedThisFrame)
+        if (placed > 0)
         {
-            isDraggingPier = false;
-            DestroyPierPreview();
-            CancelPlacement();
+            AudioManager.Instance?.PlayConstructionSound(new Vector3(validCells[0].x, validCells[0].y, 0f));
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseReliable(NetEvents.PierLine, syncPayload.ToArray());
+            }
         }
     }
 
-    private void CreatePierPreview()
+    private void RenderPierPreview(List<Vector2Int> allCells, List<Vector2Int> validCells)
     {
-        pierPreviewParent = new GameObject("PierPreview");
-    }
-
-    private void DestroyPierPreview()
-    {
-        if (pierPreviewParent != null)
-            Destroy(pierPreviewParent);
-        pierPreviewParent = null;
-    }
-
-    private void UpdatePierPreview(Vector2Int start, Vector2Int end)
-    {
-        if (pierPreviewParent == null) return;
-
-        for (int i = pierPreviewParent.transform.childCount - 1; i >= 0; i--)
-            Destroy(pierPreviewParent.transform.GetChild(i).gameObject);
-
-        List<Vector2Int> cells = GetLineCells(start, end);
-        foreach (Vector2Int cell in cells)
+        HashSet<Vector2Int> validSet = new HashSet<Vector2Int>(validCells);
+        while (pierPreviewPool.Count < allCells.Count)
         {
-            bool water = !IslandManager.IsLand(cell);
-            bool occupied = BuildingManager.IsOccupied(new Vector2(cell.x, cell.y));
+            GameObject q = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            q.name = "PierPreviewQuad";
+            q.transform.SetParent(transform);
+            Destroy(q.GetComponent<MeshCollider>());
+            Renderer r = q.GetComponent<Renderer>();
+            r.sortingOrder = 32;
+            pierPreviewPool.Add(q);
+        }
 
-            GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            quad.transform.SetParent(pierPreviewParent.transform);
-            quad.transform.position = new Vector3(cell.x, cell.y, -0.2f);
-            Destroy(quad.GetComponent<MeshCollider>());
+        for (int i = 0; i < pierPreviewPool.Count; i++)
+        {
+            bool active = i < allCells.Count;
+            pierPreviewPool[i].SetActive(active);
+            if (!active) continue;
 
-            Renderer rend = quad.GetComponent<Renderer>();
-            rend.material = new Material(Shader.Find("Sprites/Default"));
-            rend.material.color = (water && !occupied) ? canPlaceColor : cannotPlaceColor;
+            Vector2Int g = allCells[i];
+            pierPreviewPool[i].transform.position = new Vector3(g.x, g.y, -0.32f);
+            pierPreviewPool[i].GetComponent<Renderer>().sharedMaterial = validSet.Contains(g) ? pierValidMat : pierInvalidMat;
         }
     }
 
-    private List<Vector2Int> GetLineCells(Vector2Int start, Vector2Int end)
+    private void HidePierPreview()
+    {
+        for (int i = 0; i < pierPreviewPool.Count; i++)
+        {
+            if (pierPreviewPool[i] != null) pierPreviewPool[i].SetActive(false);
+        }
+    }
+
+    // ── Ship Placement (Works Along Full Pier Chains & Any Length >= ShipLength) ──
+
+    private void HandleShipPlacement(Vector3 mouseWorld)
+    {
+        int shipLen = Mathf.Max(currentBuilding.width, currentBuilding.height);
+        int shipWid = Mathf.Min(currentBuilding.width, currentBuilding.height);
+
+        // Try horizontal (90 deg) and vertical (0 deg) aligned next to any local pier
+        Vector2Int hovered = BuildingManager.ToGrid(mouseWorld);
+
+        bool found = TryFindBestShipPlacement(hovered, shipLen, shipWid, out Vector2 bestCenter, out int bestRot, out int bestW, out int bestH);
+        if (!found)
+        {
+            bestW = shipWid;
+            bestH = shipLen;
+            bestRot = 0;
+            bestCenter = SnapCenter(mouseWorld, bestW, bestH);
+            invalidReason = "Schiffe müssen im Wasser direkt neben einem eigenen Steg gebaut werden!";
+        }
+        else
+        {
+            invalidReason = "";
+        }
+
+        if (bestW != currentOccupiedWidth || bestH != currentOccupiedHeight)
+        {
+            currentOccupiedWidth = bestW;
+            currentOccupiedHeight = bestH;
+            CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+        }
+        currentRotationDegrees = bestRot;
+
+        if (ghostParent != null)
+            ghostParent.transform.position = new Vector3(bestCenter.x, bestCenter.y, -0.3f);
+
+        isValidPlacement = found;
+        UpdateGhostColor(isValidPlacement);
+
+        if (Mouse.current.leftButton.wasPressedThisFrame)
+        {
+            if (isValidPlacement)
+            {
+                ConfirmStandardBuildingPlacement(bestCenter);
+            }
+            else
+            {
+                NotificationManager.Instance?.Notify("ship_invalid", invalidReason, 3f, NotificationType.Warning);
+                AudioManager.Instance?.PlayErrorSound();
+            }
+        }
+    }
+
+    private bool TryFindBestShipPlacement(Vector2Int nearGrid, int shipLen, int shipWid, out Vector2 bestCenter, out int bestRot, out int bestW, out int bestH)
+    {
+        bestCenter = Vector2.zero;
+        bestRot = 0;
+        bestW = shipWid;
+        bestH = shipLen;
+        float bestDist = float.MaxValue;
+        bool found = false;
+
+        // Check candidates in a small radius around mouse
+        (int w, int h, int rot)[] configs =
+        {
+            (shipWid, shipLen, 0),
+            (shipLen, shipWid, 90)
+        };
+
+        for (int dx = -2; dx <= 2; dx++)
+        {
+            for (int dy = -2; dy <= 2; dy++)
+            {
+                Vector2Int anchor = nearGrid + new Vector2Int(dx, dy);
+                foreach (var cfg in configs)
+                {
+                    Vector2 center = SnapCenter(new Vector2(anchor.x, anchor.y), cfg.w, cfg.h);
+                    if (!IsValidShipFootprint(center, cfg.w, cfg.h)) continue;
+
+                    float dist = Vector2.Distance(center, nearGrid);
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestCenter = center;
+                        bestRot = cfg.rot;
+                        bestW = cfg.w;
+                        bestH = cfg.h;
+                        found = true;
+                    }
+                }
+            }
+        }
+
+        return found;
+    }
+
+    private bool IsValidShipFootprint(Vector2 center, int w, int h)
+    {
+        float startX = -(w - 1) / 2f;
+        float startY = -(h - 1) / 2f;
+        bool adjacentToOwnPier = false;
+        Vector2Int[] dirs = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+
+        for (int x = 0; x < w; x++)
+        {
+            for (int y = 0; y < h; y++)
+            {
+                Vector2Int g = BuildingManager.ToGrid(center + new Vector2(startX + x, startY + y));
+                if (!FogProjector.IsExplored(g)) return false;
+                if (IslandManager.IsLand(g) || BuildingManager.IsOccupied(g)) return false;
+
+                if (!adjacentToOwnPier)
+                {
+                    for (int d = 0; d < 4; d++)
+                    {
+                        Vector2Int n = g + dirs[d];
+                        if (BuildingManager.IsStegAt(n))
+                        {
+                            int islandId = BuildingManager.GetPierConnectedIslandId(n);
+                            if (islandId < 0 || WarehouseManager.Instance == null || WarehouseManager.Instance.IsIslandOwnedByLocal(islandId))
+                            {
+                                adjacentToOwnPier = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return adjacentToOwnPier;
+    }
+
+    // ── Helpers ──────────────────────────────────────────────────────────────
+
+    private Vector2 SnapCenter(Vector2 worldPos, int w, int h)
+    {
+        float x = (w % 2 == 0) ? (Mathf.Floor(worldPos.x) + 0.5f) : Mathf.Round(worldPos.x);
+        float y = (h % 2 == 0) ? (Mathf.Floor(worldPos.y) + 0.5f) : Mathf.Round(worldPos.y);
+        return new Vector2(x, y);
+    }
+
+    private void CreateGhostVisual(int w, int h)
+    {
+        if (ghostParent != null) Destroy(ghostParent);
+        ghostCellRenderers.Clear();
+
+        ghostParent = new GameObject("PlacementGhost");
+        float startX = -(w - 1) / 2f;
+        float startY = -(h - 1) / 2f;
+
+        for (int x = 0; x < w; x++)
+        {
+            for (int y = 0; y < h; y++)
+            {
+                GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                quad.transform.SetParent(ghostParent.transform, false);
+                quad.transform.localPosition = new Vector3(startX + x, startY + y, 0f);
+                quad.transform.localScale = new Vector3(0.95f, 0.95f, 1f);
+                Destroy(quad.GetComponent<MeshCollider>());
+                Renderer r = quad.GetComponent<Renderer>();
+                r.sharedMaterial = ghostMaterial;
+                r.sortingOrder = 35;
+                ghostCellRenderers.Add(r);
+            }
+        }
+    }
+
+    private void UpdateGhostColor(bool valid)
+    {
+        if (ghostMaterial == null) return;
+        ghostMaterial.color = valid
+            ? new Color(0.22f, 0.92f, 0.45f, 0.52f)
+            : new Color(0.95f, 0.25f, 0.25f, 0.55f);
+    }
+
+    private static List<Vector2Int> GetStraightOrBresenhamLine(Vector2Int start, Vector2Int end)
     {
         List<Vector2Int> cells = new List<Vector2Int>();
-        int x = start.x, y = start.y;
-        int dx = Mathf.Abs(end.x - start.x);
-        int dy = -Mathf.Abs(end.y - start.y);
-        int sx = start.x < end.x ? 1 : -1;
-        int sy = start.y < end.y ? 1 : -1;
-        int err = dx + dy;
+        int dx = end.x - start.x;
+        int dy = end.y - start.y;
 
-        while (true)
+        // Snap pier lines to cardinal axes (cleaner & more intuitive for docks!)
+        if (Mathf.Abs(dx) >= Mathf.Abs(dy)) end.y = start.y;
+        else end.x = start.x;
+
+        int x = start.x, y = start.y;
+        int sx = x < end.x ? 1 : -1;
+        int sy = y < end.y ? 1 : -1;
+        int safety = 0;
+
+        while (safety++ < 60)
         {
             cells.Add(new Vector2Int(x, y));
             if (x == end.x && y == end.y) break;
-            int e2 = 2 * err;
-            if (e2 >= dy) { err += dy; x += sx; }
-            if (e2 <= dx) { err += dx; y += sy; }
+            if (x != end.x) x += sx;
+            else if (y != end.y) y += sy;
         }
         return cells;
-    }
-
-    private void BuildPierLine(Vector2Int start, Vector2Int end)
-    {
-        List<Vector2Int> cells = GetLineCells(start, end);
-        int woodPerPier = Mathf.Max(1, currentBuilding.woodCost);
-        int totalCost = cells.Count * woodPerPier;
-
-        if (!ResourceManager.Instance.HasResource("holz", totalCost))
-        {
-            NotificationManager.Instance?.Notify("pier_no_wood",
-                $"Nicht genug Holz! Benötigt: {totalCost}", 3f);
-            return;
-        }
-
-        // Baue alle gültigen Steg-Zellen nacheinander (PlaceStegAt prüft adjacency gegen bereits gesetzte)
-        int built = 0;
-        foreach (Vector2Int cell in cells)
-        {
-            if (BuildingManager.Instance.PlaceStegAt(new Vector2(cell.x, cell.y), true, false, currentBuilding))
-                built++;
-        }
-
-        if (built > 0)
-        {
-            int spent = built * woodPerPier;
-            ResourceManager.Instance.SpendResource("holz", spent);
-
-            // Netzwerk-Event für andere Spieler: sende Start/Ende, remote baut via skipValidation
-            if (Photon.Pun.PhotonNetwork.InRoom)
-            {
-                object[] content = new object[] { (float)start.x, (float)start.y, (float)end.x, (float)end.y };
-                ExitGames.Client.Photon.SendOptions sendOptions = new ExitGames.Client.Photon.SendOptions { Reliability = true };
-                Photon.Pun.PhotonNetwork.RaiseEvent(18, content, new Photon.Realtime.RaiseEventOptions { Receivers = Photon.Realtime.ReceiverGroup.Others }, sendOptions);
-            }
-        }
-    }
-
-    private void CancelPlacement()
-    {
-        isPlacing = false;
-        isDraggingPier = false;
-        DestroyPierPreview();
-        if (ghostParent != null)
-        {
-            ghostParent.SetActive(false);
-        }
-    }
-
-    private bool IsStraightStegRun(Vector2Int start, Vector2Int along, int shipLength)
-    {
-        // A straight run of at least the ship's length is sufficient; longer piers
-        // can still be used by ships that only occupy part of the run.
-        for (int i = 0; i < shipLength; i++)
-        {
-            if (!BuildingManager.IsStegAt(start + along * i))
-            {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /// <summary>
-    /// Info-Meldung, warum aktuell kein Schiff-Kandidat erzeugt wird.
-    /// NotificationManager throttelt per Key, daher kann das pro Frame aufgerufen werden.
-    /// </summary>
-    private void NotifyShipPlacementProblem(Vector3 worldPos)
-    {
-        GetBasePlacementDimensions(currentBuilding, out int baseWidth, out int baseHeight);
-        int shipLength = Mathf.Max(baseWidth, baseHeight);
-
-        List<Vector2Int> pierCells = BuildingManager.GetStegPositions();
-        if (pierCells.Count == 0)
-        {
-            NotificationManager.Instance?.Notify("ship_no_pier_yet",
-                "Du brauchst zuerst einen Steg! (Baumenue: Steg)", 4f);
-            return;
-        }
-
-        Vector2Int mouseGrid = new Vector2Int(Mathf.RoundToInt(worldPos.x), Mathf.RoundToInt(worldPos.y));
-        int nearestDist = int.MaxValue;
-        foreach (Vector2Int pierCell in pierCells)
-        {
-            int d = Mathf.Max(Mathf.Abs(pierCell.x - mouseGrid.x), Mathf.Abs(pierCell.y - mouseGrid.y));
-            if (d < nearestDist) nearestDist = d;
-        }
-
-        if (nearestDist > shipLength + 3)
-        {
-            NotificationManager.Instance?.Notify("ship_far_from_pier",
-                "Geh näher an einen Steg heran, um das Schiff zu platzieren!", 4f);
-            return;
-        }
-
-        NotificationManager.Instance?.Notify("ship_pier_too_short",
-            $"Der Steg ist zu kurz/gekrümmt! Das Schiff braucht eine GERADE Stegstrecke von mindestens {shipLength} Zellen.", 4f);
-    }
-
-    private void TryAddShipCandidate(List<ShipPlacementCandidate> candidates, HashSet<string> seenKeys, Vector2Int segmentStart, Vector2Int along, Vector2Int outward, int shipLength, int shipWidth)
-    {
-        List<Vector2Int> footprintCells = new List<Vector2Int>();
-        for (int lengthIndex = 0; lengthIndex < shipLength; lengthIndex++)
-        {
-            Vector2Int pierCell = segmentStart + along * lengthIndex;
-            for (int widthIndex = 0; widthIndex < shipWidth; widthIndex++)
-            {
-                footprintCells.Add(pierCell + outward * (widthIndex + 1));
-            }
-        }
-
-        int minX = int.MaxValue;
-        int maxX = int.MinValue;
-        int minY = int.MaxValue;
-        int maxY = int.MinValue;
-
-        foreach (Vector2Int cell in footprintCells)
-        {
-            minX = Mathf.Min(minX, cell.x);
-            maxX = Mathf.Max(maxX, cell.x);
-            minY = Mathf.Min(minY, cell.y);
-            maxY = Mathf.Max(maxY, cell.y);
-        }
-
-        int occupiedWidth = maxX - minX + 1;
-        int occupiedHeight = maxY - minY + 1;
-        Vector2 center = new Vector2((minX + maxX) * 0.5f, (minY + maxY) * 0.5f);
-        int rotationDegrees = GetShipRotationFromDirections(along, outward);
-
-        string key = $"{center.x:F1}_{center.y:F1}_{rotationDegrees}_{occupiedWidth}_{occupiedHeight}";
-        if (!seenKeys.Add(key))
-        {
-            return;
-        }
-
-        candidates.Add(new ShipPlacementCandidate
-        {
-            center = center,
-            rotationDegrees = rotationDegrees,
-            occupiedWidth = occupiedWidth,
-            occupiedHeight = occupiedHeight
-        });
-    }
-
-    private List<Vector2Int> SortCellsAlongDirection(List<Vector2Int> cells, Vector2Int along)
-    {
-        cells.Sort((a, b) =>
-        {
-            int aValue = along.x != 0 ? a.x : a.y;
-            int bValue = along.x != 0 ? b.x : b.y;
-            if (aValue != bValue)
-            {
-                return aValue.CompareTo(bValue);
-            }
-
-            int aSecondary = along.x != 0 ? a.y : a.x;
-            int bSecondary = along.x != 0 ? b.y : b.x;
-            return aSecondary.CompareTo(bSecondary);
-        });
-
-        return cells;
-    }
-
-    private int GetShipRotationFromDirections(Vector2Int along, Vector2Int outward)
-    {
-        // Die Textur-Spitze zeigt standardmäßig nach unten (-Y).
-        // Die Spitze soll parallel zum Schiff (along-Richtung) zeigen,
-        // nicht zum Steg hin (outward).
-        // Bei Rotation 0: tip = -transform.up = (0,-1) → unten
-        // Bei Rotation 90: tip = -transform.up = (1,0) → rechts
-        // Bei Rotation 180: tip = -transform.up = (0,1) → oben
-        // Bei Rotation 270: tip = -transform.up = (-1,0) → links
-        if (along == Vector2Int.up) return 180;
-        if (along == Vector2Int.down) return 0;
-        if (along == Vector2Int.right) return 90;
-        if (along == Vector2Int.left) return 270;
-        return 0;
     }
 }

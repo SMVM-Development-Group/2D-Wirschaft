@@ -1,329 +1,200 @@
 using UnityEngine;
 using System.Collections.Generic;
-using Photon.Pun;
-using Photon.Realtime;
-using ExitGames.Client.Photon;
 
+/// <summary>
+/// Island ownership anchor & local storage linked directly to BuildingInstance HP/capture.
+/// Fixes:
+/// - Single unified HP/capture pipeline via BuildingInstance (no split HP, no dead Event 10)
+/// - Proper ownerActorNumber tracking for 2-8 players
+/// - No 9x9 BoxCollider2D overwrite bug, no SpriteRenderer NRE on Quad warehouses
+/// </summary>
 public class Warehouse : MonoBehaviour
 {
     [Header("Warehouse Configuration")]
     public bool isLocal = true;
-    public int maxHealth = 150;
-    public int currentHealth = 150;
-    
+    public int ownerActorNumber = 1;
+    public int maxHealth = 2000;
+    public int currentHealth = 2000;
+
     [Header("Local Island Association")]
-    public Vector2 islandCenter;  // The center of the island this warehouse belongs to
-    public string localIslandId;  // Identifier for the island
-    public bool isMainWarehouse = false;  // First warehouse on player's starting island
-    
+    public Vector2 islandCenter;
+    public string localIslandId;
+    public int islandId = -1;
+    public bool isMainWarehouse = false;
+
     [Header("Storage")]
-    public int storageCapacity = 50;  // Max items total
-    private Dictionary<string, int> storedResources = new Dictionary<string, int>();
-    
-    [Header("Visual")]
-    private SpriteRenderer spriteRenderer;
-    public Color healthyColor = Color.white;
-    public Color damagedColor = new Color(1f, 0.5f, 0.5f);
-    public Color capturedColor = new Color(0.5f, 0.5f, 1f);
-    
-    [Header("Capture")]
-    public int capturingPlayerId = -1;  // -1 = not being captured
-    
-    // Events
+    public int storageCapacity = 200;
+    private readonly Dictionary<string, int> storedResources = new Dictionary<string, int>();
+
+    public int capturingPlayerId = -1;
+
     public System.Action<Warehouse> OnHealthChanged;
     public System.Action<Warehouse> OnCaptured;
     public System.Action OnResourcesChanged;
-    
+
+    private BuildingInstance buildingInstance;
+
     private void Awake()
     {
-        spriteRenderer = GetComponent<SpriteRenderer>();
-        InitializeStorage();
+        buildingInstance = GetComponent<BuildingInstance>();
     }
-    
+
     private void Start()
     {
-        // Determine which island this warehouse is on
+        if (buildingInstance == null) buildingInstance = GetComponent<BuildingInstance>();
         DetermineIslandAssociation();
-        
-        // Add to warehouse list for island ownership tracking
         WarehouseManager.Instance?.RegisterWarehouse(this);
     }
-    
+
     private void OnDestroy()
     {
-        // Remove from warehouse list
         WarehouseManager.Instance?.UnregisterWarehouse(this);
-    }
-    
-    private void Update()
-    {
-        UpdateVisualState();
-    }
-
-    private void UpdateVisualState()
-    {
-        if (spriteRenderer == null) return;
-
-        Color target;
-        if (!isLocal)
-        {
-            target = capturedColor;
-        }
-        else
-        {
-            float healthPercent = (float)currentHealth / maxHealth;
-            target = healthPercent < 0.5f
-                ? Color.Lerp(damagedColor, healthyColor, healthPercent * 2)
-                : healthyColor;
-        }
-
-        // Nur schreiben wenn die Farbe sich wirklich ändert (spart Render-Dirty-Flags)
-        if (spriteRenderer.color != target)
-        {
-            spriteRenderer.color = target;
-        }
     }
 
     private void DetermineIslandAssociation()
     {
-        // Find the closest island
-        Vector2 warehousePos = transform.position;
-
-        // Use the island that contains this warehouse position
-        if (IslandManager.IsLand(warehousePos))
-        {
-            islandCenter = new Vector2(Mathf.Round(warehousePos.x), Mathf.Round(warehousePos.y));
-            localIslandId = $"island_{islandCenter.x}_{islandCenter.y}";
-        }
+        Vector2 pos = transform.position;
+        islandId = IslandManager.GetIslandIdAt(pos);
+        islandCenter = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
+        localIslandId = islandId >= 0 ? $"island_{islandId}" : $"island_{islandCenter.x}_{islandCenter.y}";
     }
 
-    private void InitializeStorage()
-    {
-        // Start with some basic resources based on island
-        // Resources will be populated by ResourceManager or manually
-    }
+    // ── Resource Management (Synced with global ResourceManager for local player) ──
 
-    // ── Resource Management ───────────────────────────────────────────────────
-    
     public int GetStoredAmount(string resourceId)
     {
+        if (isLocal && ResourceManager.Instance != null)
+            return Player_UI.Instance != null ? Player_UI.Instance.GetResource(resourceId) : 0;
         return storedResources.TryGetValue(resourceId, out int amount) ? amount : 0;
     }
-    
-    public bool HasResource(string resourceId, int amount)
-    {
-        return GetStoredAmount(resourceId) >= amount;
-    }
-    
+
+    public bool HasResource(string resourceId, int amount) => GetStoredAmount(resourceId) >= amount;
+
     public int GetTotalStoredCount()
     {
         int total = 0;
-        foreach (var kvp in storedResources)
-        {
-            total += kvp.Value;
-        }
+        foreach (var kvp in storedResources) total += kvp.Value;
         return total;
     }
-    
-    public int GetFreeStorageSpace()
-    {
-        return storageCapacity - GetTotalStoredCount();
-    }
-    
-    public bool CanStoreMore()
-    {
-        return GetTotalStoredCount() < storageCapacity;
-    }
-    
+
+    public int GetFreeStorageSpace() => Mathf.Max(0, storageCapacity - GetTotalStoredCount());
+    public bool CanStoreMore() => true;
+
     public bool ReceiveResource(string resourceId, int amount)
     {
-        if (!CanStoreMore())
+        if (amount <= 0) return false;
+        if (isLocal && ResourceManager.Instance != null)
         {
-            Debug.Log($"[Warehouse] Storage full! Cannot receive {resourceId}");
-            return false;
+            ResourceManager.Instance.AddResource(resourceId, amount);
+            OnResourcesChanged?.Invoke();
+            return true;
         }
-        
-        int current = GetStoredAmount(resourceId);
-        int toAdd = Mathf.Min(amount, GetFreeStorageSpace());
-        
-        storedResources[resourceId] = current + toAdd;
-        OnResourcesChanged?.Invoke();
-        
-        return toAdd == amount;
-    }
-    
-    public bool SpendResource(string resourceId, int amount)
-    {
-        if (!HasResource(resourceId, amount))
-        {
-            return false;
-        }
-        
-        storedResources[resourceId] -= amount;
-        if (storedResources[resourceId] <= 0)
-        {
-            storedResources.Remove(resourceId);
-        }
-        
+        storedResources[resourceId] = GetStoredAmount(resourceId) + amount;
         OnResourcesChanged?.Invoke();
         return true;
     }
-    
-    public Dictionary<string, int> GetAllResources()
+
+    public bool SpendResource(string resourceId, int amount)
     {
-        return new Dictionary<string, int>(storedResources);
+        if (!HasResource(resourceId, amount)) return false;
+        if (isLocal && ResourceManager.Instance != null)
+        {
+            ResourceManager.Instance.SpendResource(resourceId, amount);
+            OnResourcesChanged?.Invoke();
+            return true;
+        }
+        int next = GetStoredAmount(resourceId) - amount;
+        if (next <= 0) storedResources.Remove(resourceId);
+        else storedResources[resourceId] = next;
+        OnResourcesChanged?.Invoke();
+        return true;
     }
-    
-    public List<string> GetResourceIds()
-    {
-        return new List<string>(storedResources.Keys);
-    }
-    
+
+    public Dictionary<string, int> GetAllResources() => new Dictionary<string, int>(storedResources);
+    public List<string> GetResourceIds() => new List<string>(storedResources.Keys);
+
     public void SetResource(string resourceId, int amount)
     {
-        if (amount <= 0)
+        if (amount <= 0) storedResources.Remove(resourceId);
+        else storedResources[resourceId] = amount;
+        OnResourcesChanged?.Invoke();
+    }
+
+    // ── Health & Capture (Delegated to BuildingInstance) ─────────────────────
+
+    public int GetHealth() => buildingInstance != null ? buildingInstance.currentHP : currentHealth;
+    public int GetMaxHealth() => buildingInstance != null ? buildingInstance.maxHP : maxHealth;
+    public float GetHealthPercent() => GetMaxHealth() > 0 ? (float)GetHealth() / GetMaxHealth() : 0f;
+
+    public void TakeDamage(int damage, int attackingPlayerId = -1)
+    {
+        if (buildingInstance != null)
         {
-            storedResources.Remove(resourceId);
+            buildingInstance.TakeDamage(damage, attackingPlayerId);
+            currentHealth = buildingInstance.currentHP;
+            maxHealth = buildingInstance.maxHP;
+            OnHealthChanged?.Invoke(this);
+            return;
+        }
+
+        if (damage <= 0) return;
+        currentHealth = Mathf.Max(0, currentHealth - damage);
+        capturingPlayerId = attackingPlayerId;
+        OnHealthChanged?.Invoke(this);
+        if (currentHealth <= 0) Capture(attackingPlayerId);
+    }
+
+    public void Heal(int amount)
+    {
+        if (buildingInstance != null)
+        {
+            buildingInstance.currentHP = Mathf.Min(buildingInstance.maxHP, buildingInstance.currentHP + amount);
+            buildingInstance.UpdateHealthBar();
+            currentHealth = buildingInstance.currentHP;
         }
         else
         {
-            storedResources[resourceId] = amount;
+            currentHealth = Mathf.Min(maxHealth, currentHealth + amount);
         }
-        OnResourcesChanged?.Invoke();
-    }
-    
-    // ── Health System ─────────────────────────────────────────────────────────
-    
-    public int GetHealth()
-    {
-        return currentHealth;
-    }
-    
-    public int GetMaxHealth()
-    {
-        return maxHealth;
-    }
-    
-    public float GetHealthPercent()
-    {
-        return (float)currentHealth / maxHealth;
-    }
-    
-    public void TakeDamage(int damage, int attackingPlayerId = -1)
-    {
-        if (damage <= 0) return;
-        
-        currentHealth -= damage;
-        capturingPlayerId = attackingPlayerId;
-        
-        Debug.Log($"[Warehouse] Took {damage} damage! Health: {currentHealth}/{maxHealth}");
-        
-        OnHealthChanged?.Invoke(this);
-        
-        if (currentHealth <= 0)
-        {
-            Capture(attackingPlayerId);
-        }
-    }
-    
-    public void Heal(int amount)
-    {
-        currentHealth = Mathf.Min(currentHealth + amount, maxHealth);
         OnHealthChanged?.Invoke(this);
     }
-    
-    public void Repair(int amount)
-    {
-        Heal(amount);
-    }
-    
-    // ── Capture System ────────────────────────────────────────────────────────
-    
+
+    public void Repair(int amount) => Heal(amount);
+
     public void Capture(int newOwnerPlayerId)
     {
-        Debug.Log($"[Warehouse] Captured by player {newOwnerPlayerId}!");
-        
-        // Transfer ownership
-        isLocal = false;
-        
-        // Clear or transfer resources based on game design
-        // For now, we keep resources but change ownership
-        
+        ownerActorNumber = newOwnerPlayerId;
+        isLocal = newOwnerPlayerId == NetEvents.LocalActorNumber;
+        WarehouseManager.Instance?.TransferWarehouseOwnership(this, newOwnerPlayerId);
         OnCaptured?.Invoke(this);
-        
-        // Sync capture to other players (Event 10)
-        if (PhotonNetwork.InRoom)
-        {
-            object[] data = new object[]
-            {
-                gameObject.name,
-                transform.position.x,
-                transform.position.y,
-                newOwnerPlayerId
-            };
-            PhotonNetwork.RaiseEvent(10, data, new RaiseEventOptions { Receivers = ReceiverGroup.Others }, SendOptions.SendReliable);
-        }
     }
-    
-    public void SetOwner(bool local)
+
+    public void SetOwner(bool local, int newOwnerActor = -1)
     {
-        bool wasLocal = isLocal;
+        if (newOwnerActor > 0) ownerActorNumber = newOwnerActor;
         isLocal = local;
-        
-        if (wasLocal && !isLocal)
-        {
-            // Lost ownership - trigger capture effect
-            spriteRenderer.color = capturedColor;
-        }
-        else if (!wasLocal && isLocal)
-        {
-            // Regained ownership
-            spriteRenderer.color = healthyColor;
-        }
+        WarehouseManager.Instance?.TransferWarehouseOwnership(this, ownerActorNumber);
     }
-    
-    // ── Ship Interaction ──────────────────────────────────────────────────────
-    
+
     public bool LoadShip(Ship ship, string resourceId, int amount)
     {
-        if (ship == null) return false;
-        if (!isLocal) return false;
-        
+        if (ship == null || !isLocal) return false;
         int available = GetStoredAmount(resourceId);
         int toLoad = Mathf.Min(amount, available, ship.GetFreeCargoSpace());
-        
         if (toLoad <= 0) return false;
-        
-        // Transfer from warehouse to ship
+
         SpendResource(resourceId, toLoad);
         ship.TryLoadMaterial(resourceId, toLoad);
-        
         return true;
     }
-    
+
     public void UnloadShip(Ship ship)
     {
-        if (ship == null) return;
-        if (!isLocal) return;
-        
+        if (ship == null || !isLocal) return;
         ship.UnloadToWarehouse(this);
     }
-    
-    // ── Utility ───────────────────────────────────────────────────────────────
-    
-    public bool IsOnLocalIsland()
-    {
-        // Check if this warehouse is on the local player's island
-        return isLocal;
-    }
-    
-    public Vector2 GetPosition()
-    {
-        return transform.position;
-    }
-    
-    public string GetDisplayName()
-    {
-        return isLocal ? "Mein Lager" : "Feindliches Lager";
-    }
+
+    public bool IsOnLocalIsland() => isLocal;
+    public Vector2 GetPosition() => transform.position;
+    public string GetDisplayName() => isLocal ? (isMainWarehouse ? "Mein Hauptlager" : "Mein Lagerhaus") : "Feindliches Lager";
 }

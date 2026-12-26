@@ -1,15 +1,18 @@
 using UnityEngine;
+using Photon.Pun;
 
+/// <summary>
+/// 24/7 Defense Tower with real impact-timed arrow projectiles, fog-respecting target acquisition,
+/// authoritative owner damage, and Photon visual projectile sync.
+/// </summary>
 public class DefenseTower : MonoBehaviour
 {
-    private const int RangeCircleSegments = 96;
-    private const float TargetScanInterval = 0.3f;
+    private const int RangeCircleSegments = 72;
 
     private BuildingInstance building;
     private LineRenderer rangeCircle;
+    private Material rangeCircleMat;
     private float lastAttackTime;
-    private float targetScanTimer;
-    private Transform cachedTarget;
 
     private void Awake()
     {
@@ -18,118 +21,105 @@ public class DefenseTower : MonoBehaviour
         SetRangeVisible(false);
     }
 
+    private void OnDestroy()
+    {
+        if (rangeCircleMat != null) Destroy(rangeCircleMat);
+    }
+
     private void Update()
     {
         if (building == null || building.data == null || !building.data.isDefenseTower) return;
+        if (!building.isLocal) return; // Authoritative on owner's client only!
         if (!building.IsConstructed()) return;
+        if (building.IsProductionPaused) return;
         if (building.GetOperatingWorkerCount() < building.data.workersNeeded) return;
-        if (!building.IsCurrentlyWorkTime()) return;
+        // Defense towers guard 24/7 (day & night!) so players aren't defenseless at night!
         if (Time.time < lastAttackTime + building.data.towerAttackCooldown) return;
 
-        // Zielsuche gedrosselt: alle 0.3s scannen statt jeden Frame alle entities anfassen
-        targetScanTimer -= Time.deltaTime;
-        if (targetScanTimer <= 0f)
-        {
-            targetScanTimer = TargetScanInterval;
-            cachedTarget = FindTarget();
-        }
+        Transform target = FindBestTarget();
+        if (target == null) return;
 
-        if (cachedTarget == null) return;
-
-        // Ziel inzwischen verschwunden / außer Reichweite → verfallen lassen
-        if (!cachedTarget.gameObject.activeInHierarchy ||
-            Vector2.Distance(transform.position, cachedTarget.position) > building.data.towerRange)
-        {
-            cachedTarget = null;
-            return;
-        }
-
-        ShootTarget(cachedTarget);
+        FireAtTarget(target);
         lastAttackTime = Time.time;
     }
 
-    private Transform FindTarget()
+    private Transform FindBestTarget()
     {
         float range = building.data.towerRange;
-        Transform closestTarget = null;
-        float closestDistance = float.MaxValue;
+        Transform best = null;
+        float bestDist = float.MaxValue;
 
-        foreach (Ship ship in Ship.ActiveShips)
+        // 1. Hostile Soldiers (highest priority)
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
-            if (ship == null || !ship.gameObject.activeInHierarchy || ship.isLocal == building.isLocal) continue;
-            TryPickClosest(ship.transform, range, ref closestTarget, ref closestDistance);
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || !s.gameObject.activeInHierarchy || s.IsDead) continue;
+            if (s.ownerActorNumber == building.ownerActorNumber) continue;
+
+            float d = Vector2.Distance(transform.position, s.Position2D);
+            if (d <= range && d < bestDist)
+            {
+                bestDist = d;
+                best = s.transform;
+            }
+        }
+        if (best != null) return best;
+
+        // 2. Hostile Ships (uses static Ship.ActiveShips — zero FindObjectsByType!)
+        for (int i = 0; i < Ship.ActiveShips.Count; i++)
+        {
+            Ship ship = Ship.ActiveShips[i];
+            if (ship == null || !ship.gameObject.activeInHierarchy) continue;
+            if (ship.ownerActorNumber == building.ownerActorNumber) continue;
+
+            float d = Vector2.Distance(transform.position, ship.transform.position);
+            if (d <= range && d < bestDist)
+            {
+                bestDist = d;
+                best = ship.transform;
+            }
         }
 
-        foreach (PlayerCombatHealth player in PlayerCombatHealth.All)
-        {
-            if (player == null || !player.gameObject.activeInHierarchy || !player.IsHostileTo(building.isLocal)) continue;
-            TryPickClosest(player.transform, range, ref closestTarget, ref closestDistance);
-        }
-
-        foreach (Soldier soldier in Soldier.ActiveSoldiers)
-        {
-            if (soldier == null || !soldier.gameObject.activeInHierarchy) continue;
-            bool isEnemy = building.isLocal ? soldier.team == Team.Enemy : soldier.team == Team.Player;
-            if (!isEnemy) continue;
-            TryPickClosest(soldier.transform, range, ref closestTarget, ref closestDistance);
-        }
-
-        return closestTarget;
+        return best;
     }
 
-    private void TryPickClosest(Transform candidate, float range, ref Transform closestTarget, ref float closestDistance)
+    private void FireAtTarget(Transform target)
     {
-        float distance = Vector2.Distance(transform.position, candidate.position);
-        if (distance > range || distance >= closestDistance) return;
-
-        closestDistance = distance;
-        closestTarget = candidate;
-    }
-
-    private void ShootTarget(Transform target)
-    {
-        Vector3 start = transform.position + new Vector3(0f, 0.45f, 0f);
+        Vector3 start = transform.position + new Vector3(0f, 0.65f, 0f);
         Vector3 end = target.position;
-        ArrowProjectile.Spawn(start, end);
-
         int damage = building.data.towerDamage;
+        int ownerActor = building.ownerActorNumber;
 
-        Ship ship = target.GetComponent<Ship>();
-        if (ship != null)
-        {
-            ship.TakeDamage(damage);
-            return;
-        }
+        Soldier targetSoldier = target.GetComponent<Soldier>();
+        Ship targetShip = target.GetComponent<Ship>();
 
-        PlayerCombatHealth player = target.GetComponent<PlayerCombatHealth>();
-        if (player != null)
+        ArrowProjectile.SpawnWithImpact(start, end, target, () =>
         {
-            player.TakeDamage(damage);
-            return;
-        }
+            if (targetSoldier != null && !targetSoldier.IsDead)
+            {
+                targetSoldier.TakeDamage(damage, ownerActor);
+            }
+            else if (targetShip != null && targetShip.gameObject != null)
+            {
+                targetShip.TakeDamage(damage, ownerActor);
+            }
+        }, isCannon: false);
 
-        Soldier soldier = target.GetComponent<Soldier>();
-        if (soldier != null)
+        AudioManager.Instance?.PlayBowSound(transform.position);
+
+        if (PhotonNetwork.InRoom)
         {
-            // Über NetCombat routen: Der BESITZER des Soldaten entscheidet über HP (Authority-Prinzip).
-            NetCombat.ApplySoldierDamage(soldier, damage);
+            NetEvents.RaiseUnreliable(NetEvents.TowerFireVfx, new object[] { start.x, start.y, end.x, end.y, false });
         }
     }
 
     public void SetRangeVisible(bool visible)
     {
-        if (rangeCircle == null)
-        {
-            CreateRangeCircle();
-        }
-
+        if (rangeCircle == null) CreateRangeCircle();
         if (rangeCircle != null)
         {
             rangeCircle.enabled = visible;
-            if (visible)
-            {
-                UpdateRangeCircle();
-            }
+            if (visible) UpdateRangeCircle();
         }
     }
 
@@ -142,26 +132,26 @@ public class DefenseTower : MonoBehaviour
         circleObject.transform.localPosition = new Vector3(0f, 0f, -0.08f);
 
         rangeCircle = circleObject.AddComponent<LineRenderer>();
-        rangeCircle.material = new Material(Shader.Find("Sprites/Default"));
+        rangeCircleMat = new Material(Shader.Find("Sprites/Default"));
+        rangeCircle.material = rangeCircleMat;
         rangeCircle.useWorldSpace = true;
         rangeCircle.loop = true;
         rangeCircle.positionCount = RangeCircleSegments;
-        rangeCircle.startWidth = 0.08f;
-        rangeCircle.endWidth = 0.08f;
+        rangeCircle.startWidth = 0.09f;
+        rangeCircle.endWidth = 0.09f;
         rangeCircle.sortingOrder = 30;
-        rangeCircle.startColor = new Color(1f, 0.72f, 0.18f, 0.9f);
+        rangeCircle.startColor = new Color(0.96f, 0.78f, 0.24f, 0.85f);
         rangeCircle.endColor = rangeCircle.startColor;
     }
 
     private void UpdateRangeCircle()
     {
         if (rangeCircle == null || building == null || building.data == null) return;
-
-        float radius = Mathf.Max(0.1f, building.data.towerRange);
+        float radius = Mathf.Max(0.5f, building.data.towerRange);
+        Vector3 center = transform.position;
         for (int i = 0; i < RangeCircleSegments; i++)
         {
             float angle = i * Mathf.PI * 2f / RangeCircleSegments;
-            Vector3 center = transform.position;
             rangeCircle.SetPosition(i, new Vector3(
                 center.x + Mathf.Cos(angle) * radius,
                 center.y + Mathf.Sin(angle) * radius,
@@ -171,9 +161,6 @@ public class DefenseTower : MonoBehaviour
 
     private void OnDisable()
     {
-        if (rangeCircle != null)
-        {
-            rangeCircle.enabled = false;
-        }
+        if (rangeCircle != null) rangeCircle.enabled = false;
     }
 }

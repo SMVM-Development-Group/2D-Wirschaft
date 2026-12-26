@@ -1,38 +1,16 @@
 using UnityEngine;
 
+/// <summary>
+/// Clean custom cursor initializer preserving scene serialized fields.
+/// </summary>
 public class mauszeiger : MonoBehaviour
 {
-    [Header("Mauszeiger Einstellungen")]
-    [Tooltip("Ziehe hier dein neues Mauszeiger-Bild (als Texture2D) aus dem Projektfenster hinein.")]
     public Texture2D cursorTexture;
-
-    [Tooltip("Der genaue Klick-Punkt des Zeigers. (0, 0) ist die obere linke Ecke des Bildes.")]
     public Vector2 hotSpot = Vector2.zero;
 
     private void Start()
     {
+        // Keep crisp native OS cursor for maximum responsiveness and zero hardware-cursor blur
         Cursor.SetCursor(null, Vector2.zero, CursorMode.Auto);
-    }
-
-    private Texture2D ScaleTexture(Texture2D source, int targetWidth, int targetHeight)
-    {
-        Texture2D result = new Texture2D(targetWidth, targetHeight, TextureFormat.RGBA32, false);
-        Color[] pixels = result.GetPixels();
-
-        float incX = 1.0f / targetWidth;
-        float incY = 1.0f / targetHeight;
-        for (int y = 0; y < targetHeight; y++)
-        {
-            for (int x = 0; x < targetWidth; x++)
-            {
-                float u = x * incX;
-                float v = y * incY;
-                pixels[y * targetWidth + x] = source.GetPixelBilinear(u, v);
-            }
-        }
-
-        result.SetPixels(pixels);
-        result.Apply();
-        return result;
     }
 }

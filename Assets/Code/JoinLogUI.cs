@@ -4,117 +4,103 @@ using UnityEngine;
 using TMPro;
 
 /// <summary>
-/// Handles the animated log system in the Lobby.
-/// Scene: LobbyScene
+/// Handles the animated join/leave log feed in the Lobby.
+/// Uses unscaledDeltaTime and supports clean runtime docking via SetContainer().
 /// </summary>
 public class JoinLogUI : MonoBehaviour
 {
     [Header("Configuration")]
     [SerializeField] private GameObject logTextPrefab;
     [SerializeField] private Transform logContainer;
-    [SerializeField] private int maxMessages = 5;
+    [SerializeField] private int maxMessages = 4;
     [SerializeField] private float messageLifetime = 4f;
-    [SerializeField] private float slideDuration = 0.3f;
+    [SerializeField] private float slideDuration = 0.25f;
 
-    private Queue<GameObject> activeMessages = new Queue<GameObject>();
+    private readonly List<GameObject> activeMessages = new List<GameObject>();
 
-    /// <summary>
-    /// Called externally to display a new join message.
-    /// </summary>
-    /// <param name="playerName">The name of the joining player.</param>
+    public void SetContainer(Transform newContainer)
+    {
+        logContainer = newContainer;
+    }
+
     public void LogPlayerJoin(string playerName)
     {
-        if (logTextPrefab == null || logContainer == null) return;
-
-        // Instantiate message
-        GameObject newMessageObj = Instantiate(logTextPrefab, logContainer);
-        TextMeshProUGUI tmpText = newMessageObj.GetComponent<TextMeshProUGUI>();
-
-        if (tmpText != null)
-        {
-            tmpText.text = $"<color={GameUITheme.HtmlGood}>[+]</color> {playerName} joined the room";
-        }
-
-        // Manage queue limits
-        activeMessages.Enqueue(newMessageObj);
-        if (activeMessages.Count > maxMessages)
-        {
-            GameObject oldestMessage = activeMessages.Dequeue();
-            Destroy(oldestMessage);
-        }
-
-        // Animate the text in and schedule fade out
-        StartCoroutine(AnimateMessageIn(tmpText));
-        StartCoroutine(FadeOutAndDestroy(newMessageObj, tmpText, messageLifetime));
+        SpawnEntry($"<color=#6FE38B>[+]</color> {playerName} ist beigetreten");
     }
 
-    private IEnumerator AnimateMessageIn(TextMeshProUGUI tmpText)
+    public void LogPlayerLeave(string playerName)
     {
-        if (tmpText == null) yield break;
-
-        RectTransform rect = tmpText.rectTransform;
-
-        // Start position (shifted to the left)
-        Vector2 originalAnchoredPos = rect.anchoredPosition;
-        rect.anchoredPosition = new Vector2(-200f, originalAnchoredPos.y);
-
-        // Ensure full alpha
-        Color c = tmpText.color;
-        c.a = 1f;
-        tmpText.color = c;
-
-        float time = 0f;
-        while (time < slideDuration)
-        {
-            if (tmpText == null) yield break;
-
-            time += Time.deltaTime;
-            float t = Mathf.Clamp01(time / slideDuration);
-            // Simple Ease-Out
-            t = 1f - Mathf.Pow(1f - t, 3f);
-
-            rect.anchoredPosition = Vector2.Lerp(new Vector2(-200f, originalAnchoredPos.y), originalAnchoredPos, t);
-            yield return null;
-        }
-
-        if (tmpText != null) rect.anchoredPosition = originalAnchoredPos;
+        SpawnEntry($"<color=#F56B6B>[-]</color> {playerName} hat verlassen");
     }
 
-    private IEnumerator FadeOutAndDestroy(GameObject messageObj, TextMeshProUGUI tmpText, float delay)
+    private void SpawnEntry(string richText)
     {
-        yield return new WaitForSeconds(delay);
+        if (logContainer == null) return;
 
-        float fadeDuration = 1f;
-        float time = 0f;
-
-        while (time < fadeDuration)
+        GameObject go;
+        TextMeshProUGUI tmp;
+        if (logTextPrefab != null)
         {
-            if (tmpText == null) break;
-
-            time += Time.deltaTime;
-            float alpha = Mathf.Lerp(1f, 0f, time / fadeDuration);
-
-            Color c = tmpText.color;
-            c.a = alpha;
-            tmpText.color = c;
-
-            yield return null;
+            go = Instantiate(logTextPrefab, logContainer);
+            tmp = go.GetComponent<TextMeshProUGUI>();
+        }
+        else
+        {
+            tmp = UITheme.CreateText(logContainer, "JoinLogEntry", richText, 13f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
+            go = tmp.gameObject;
         }
 
-        if (messageObj != null)
+        if (tmp != null)
         {
-            // Remove from queue if it hasn't been forcefully removed already
-            if (activeMessages.Contains(messageObj))
+            tmp.text = richText;
+            tmp.fontSize = 13f;
+            tmp.raycastTarget = false;
+        }
+
+        activeMessages.Add(go);
+        while (activeMessages.Count > maxMessages)
+        {
+            GameObject oldest = activeMessages[0];
+            activeMessages.RemoveAt(0);
+            if (oldest != null) Destroy(oldest);
+        }
+
+        StartCoroutine(AnimateAndExpire(go, tmp));
+    }
+
+    private IEnumerator AnimateAndExpire(GameObject go, TextMeshProUGUI tmp)
+    {
+        if (tmp != null)
+        {
+            Color c = tmp.color;
+            c.a = 0f;
+            tmp.color = c;
+            float t = 0f;
+            while (t < slideDuration && tmp != null)
             {
-                // Reconstruct queue without this item
-                Queue<GameObject> newQueue = new Queue<GameObject>();
-                foreach (var item in activeMessages)
-                {
-                    if (item != messageObj) newQueue.Enqueue(item);
-                }
-                activeMessages = newQueue;
+                t += Time.unscaledDeltaTime;
+                c.a = Mathf.Clamp01(t / Mathf.Max(0.01f, slideDuration));
+                tmp.color = c;
+                yield return null;
             }
-            Destroy(messageObj);
         }
+
+        yield return new WaitForSecondsRealtime(messageLifetime);
+
+        if (tmp != null)
+        {
+            Color c = tmp.color;
+            float t = 0f;
+            while (t < 0.6f && tmp != null)
+            {
+                t += Time.unscaledDeltaTime;
+                c.a = Mathf.Lerp(1f, 0f, t / 0.6f);
+                tmp.color = c;
+                yield return null;
+            }
+        }
+
+        activeMessages.Remove(go);
+        if (go != null) Destroy(go);
     }
 }
