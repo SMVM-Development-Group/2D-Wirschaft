@@ -42,9 +42,19 @@ public class PlacementManager : MonoBehaviour
     private Material pierValidMat;
     private Material pierInvalidMat;
 
+    // Touch placement state
+    private bool hasTouchPreview;
+    private Vector2 touchPreviewCenter;
+    private bool isTouchDown;
+    private bool touchStartedOnUI;
+    private bool touchMovedBeyondTap;
+    private int activeTouchId = -1;
+    private Vector2 touchDownScreen;
+
     private Camera mainCamera;
 
     public bool IsPlacing => isPlacing;
+    public bool IsDraggingPier => isDraggingPier;
     public BuildingData CurrentBuilding => currentBuilding;
 
     private void Awake()
@@ -104,6 +114,9 @@ public class PlacementManager : MonoBehaviour
         isPlacing = true;
         currentRotationDegrees = 0;
         shipFlip180 = false;
+        hasTouchPreview = false;
+        isTouchDown = false;
+        touchMovedBeyondTap = false;
         if (data.placementRule == PlacementRule.Ship)
         {
             // Ship sprites are vertical (+Y bow), so start vertically aligned (shipWid x shipLen, 0 deg)
@@ -130,6 +143,9 @@ public class PlacementManager : MonoBehaviour
         isPlacing = false;
         currentBuilding = null;
         isDraggingPier = false;
+        hasTouchPreview = false;
+        isTouchDown = false;
+        activeTouchId = -1;
         HidePierPreview();
 
         if (ghostParent != null)
@@ -144,17 +160,82 @@ public class PlacementManager : MonoBehaviour
         if (!silent) AudioManager.Instance?.PlaySelectSound();
     }
 
+    public void RotateOrFlipCurrent()
+    {
+        if (!isPlacing || currentBuilding == null || currentBuilding.placementRule == PlacementRule.Pier) return;
+
+        if (currentBuilding.placementRule == PlacementRule.Ship)
+        {
+            shipFlip180 = !shipFlip180;
+            if (hasTouchPreview && mainCamera != null)
+            {
+                UpdateShipPreviewAt(touchPreviewCenter);
+            }
+        }
+        else
+        {
+            currentRotationDegrees = (currentRotationDegrees + 90) % 360;
+            int tmp = currentOccupiedWidth;
+            currentOccupiedWidth = currentOccupiedHeight;
+            currentOccupiedHeight = tmp;
+            CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+            if (hasTouchPreview)
+            {
+                touchPreviewCenter = SnapCenter(touchPreviewCenter, currentOccupiedWidth, currentOccupiedHeight);
+                if (ghostParent != null)
+                    ghostParent.transform.position = new Vector3(touchPreviewCenter.x, touchPreviewCenter.y, -0.3f);
+                isValidPlacement = ValidateStandardPlacement(touchPreviewCenter, currentOccupiedWidth, currentOccupiedHeight, out invalidReason);
+                UpdateGhostColor(isValidPlacement);
+            }
+        }
+    }
+
+    public void ConfirmCurrentPlacement()
+    {
+        if (!isPlacing || currentBuilding == null || currentBuilding.placementRule == PlacementRule.Pier) return;
+        if (!hasTouchPreview && mainCamera != null)
+        {
+            Vector3 centerWorld = mainCamera.transform.position;
+            centerWorld.z = 0f;
+            touchPreviewCenter = currentBuilding.placementRule == PlacementRule.Ship
+                ? (Vector2)centerWorld
+                : SnapCenter(centerWorld, currentOccupiedWidth, currentOccupiedHeight);
+            hasTouchPreview = true;
+        }
+
+        if (currentBuilding.placementRule == PlacementRule.Ship)
+        {
+            UpdateShipPreviewAt(touchPreviewCenter);
+            if (isValidPlacement) ConfirmStandardBuildingPlacement(touchPreviewCenter);
+            else
+            {
+                NotificationManager.Instance?.Notify("ship_invalid", invalidReason, 3f, NotificationType.Warning);
+                AudioManager.Instance?.PlayErrorSound();
+            }
+        }
+        else
+        {
+            isValidPlacement = ValidateStandardPlacement(touchPreviewCenter, currentOccupiedWidth, currentOccupiedHeight, out invalidReason);
+            if (isValidPlacement) ConfirmStandardBuildingPlacement(touchPreviewCenter);
+            else
+            {
+                NotificationManager.Instance?.Notify("invalid_place", string.IsNullOrEmpty(invalidReason) ? "Hier kann nicht gebaut werden." : invalidReason, 2.5f, NotificationType.Warning);
+                AudioManager.Instance?.PlayErrorSound();
+            }
+        }
+    }
+
     private void Update()
     {
         if (Voyage.Loading) return;
         if (!isPlacing || currentBuilding == null) return;
-        if (Mouse.current == null) return;
+        if (Mouse.current == null && Touchscreen.current == null) return;
         if (mainCamera == null) mainCamera = Camera.main;
         if (mainCamera == null) return;
 
         // Escape or Right-Click cancels placement
         if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) ||
-            Mouse.current.rightButton.wasPressedThisFrame)
+            (Mouse.current != null && Mouse.current.rightButton.wasPressedThisFrame))
         {
             CancelPlacement();
             return;
@@ -165,19 +246,11 @@ public class PlacementManager : MonoBehaviour
             Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame &&
             !UITheme.IsTypingInInputField())
         {
-            if (currentBuilding.placementRule == PlacementRule.Ship)
-            {
-                shipFlip180 = !shipFlip180;
-            }
-            else
-            {
-                currentRotationDegrees = (currentRotationDegrees + 90) % 360;
-                int tmp = currentOccupiedWidth;
-                currentOccupiedWidth = currentOccupiedHeight;
-                currentOccupiedHeight = tmp;
-                CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
-            }
+            RotateOrFlipCurrent();
         }
+
+        if (HandleTouchPlacement()) return;
+        if (Mouse.current == null) return;
 
         // Hide ghost & skip world clicks while pointer is over UI!
         bool overUI = UITheme.IsPointerOverUI();
@@ -221,6 +294,171 @@ public class PlacementManager : MonoBehaviour
                 AudioManager.Instance?.PlayErrorSound();
             }
         }
+    }
+
+    private bool HandleTouchPlacement()
+    {
+        if (Touchscreen.current == null) return false;
+
+        int activeCount = PointerInput.GetActiveTouchCount();
+        if (activeCount >= 2)
+        {
+            // Multi-touch pinch: cancel active pier drag or pending tap
+            isDraggingPier = false;
+            HidePierPreview();
+            isTouchDown = false;
+            touchMovedBeyondTap = true;
+            return true;
+        }
+
+        if (!PointerInput.TryGetPrimaryTouch(
+                out int touchId,
+                out Vector2 touchPos,
+                out bool began,
+                out bool held,
+                out bool ended,
+                out bool canceled))
+        {
+            return hasTouchPreview;
+        }
+
+        bool overUI = PointerInput.IsTouchOverUI(touchId);
+        Vector3 touchWorld = mainCamera.ScreenToWorldPoint(touchPos);
+        touchWorld.z = 0f;
+
+        if (currentBuilding.placementRule == PlacementRule.Pier)
+        {
+            Vector2Int hovered = BuildingManager.ToGrid(touchWorld);
+
+            if (began && !overUI)
+            {
+                isDraggingPier = true;
+                pierDragStart = hovered;
+                pierDragEnd = hovered;
+                return true;
+            }
+
+            if (isDraggingPier)
+            {
+                pierDragEnd = hovered;
+                List<Vector2Int> line = GetStraightOrBresenhamLine(pierDragStart, pierDragEnd);
+                List<Vector2Int> validCells = EvaluatePierLine(line);
+                RenderPierPreview(line, validCells);
+
+                if (ended || canceled)
+                {
+                    isDraggingPier = false;
+                    HidePierPreview();
+                    if (ended && !overUI) BuildPierLine(validCells);
+                }
+            }
+            return true;
+        }
+
+        // Standard building or Ship: tap to position preview; tap valid preview again (or tap "Bauen" button) to build!
+        if (began)
+        {
+            isTouchDown = true;
+            activeTouchId = touchId;
+            touchStartedOnUI = overUI;
+            touchMovedBeyondTap = overUI;
+            touchDownScreen = touchPos;
+            return true;
+        }
+
+        if (isTouchDown && touchId == activeTouchId)
+        {
+            if (Vector2.Distance(touchDownScreen, touchPos) >= PointerInput.TapMoveThresholdPx)
+                touchMovedBeyondTap = true;
+
+            if (ended || canceled)
+            {
+                bool validTap = ended && !touchStartedOnUI && !overUI && !touchMovedBeyondTap;
+                isTouchDown = false;
+                activeTouchId = -1;
+
+                if (validTap)
+                {
+                    if (currentBuilding.placementRule == PlacementRule.Ship)
+                    {
+                        Vector2 prevCenter = touchPreviewCenter;
+                        bool wasValid = hasTouchPreview && isValidPlacement;
+                        UpdateShipPreviewAt(touchWorld);
+                        if (wasValid && isValidPlacement && Vector2.Distance(prevCenter, touchPreviewCenter) < 1.5f)
+                        {
+                            ConfirmStandardBuildingPlacement(touchPreviewCenter);
+                        }
+                    }
+                    else
+                    {
+                        Vector2 snapped = SnapCenter(touchWorld, currentOccupiedWidth, currentOccupiedHeight);
+                        bool sameSpot = hasTouchPreview && Vector2.Distance(touchPreviewCenter, snapped) < 0.6f;
+                        touchPreviewCenter = snapped;
+                        hasTouchPreview = true;
+                        if (ghostParent != null)
+                        {
+                            ghostParent.SetActive(true);
+                            ghostParent.transform.position = new Vector3(snapped.x, snapped.y, -0.3f);
+                        }
+                        isValidPlacement = ValidateStandardPlacement(snapped, currentOccupiedWidth, currentOccupiedHeight, out invalidReason);
+                        UpdateGhostColor(isValidPlacement);
+
+                        if (sameSpot)
+                        {
+                            if (isValidPlacement) ConfirmStandardBuildingPlacement(snapped);
+                            else
+                            {
+                                NotificationManager.Instance?.Notify("invalid_place", string.IsNullOrEmpty(invalidReason) ? "Hier kann nicht gebaut werden." : invalidReason, 2.5f, NotificationType.Warning);
+                                AudioManager.Instance?.PlayErrorSound();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private void UpdateShipPreviewAt(Vector3 worldPos)
+    {
+        int shipLen = Mathf.Max(currentBuilding.width, currentBuilding.height);
+        int shipWid = Mathf.Min(currentBuilding.width, currentBuilding.height);
+        Vector2Int hovered = BuildingManager.ToGrid(worldPos);
+
+        bool found = TryFindBestShipPlacement(hovered, shipLen, shipWid, out Vector2 bestCenter, out int bestRot, out int bestW, out int bestH);
+        if (!found)
+        {
+            bestW = shipWid;
+            bestH = shipLen;
+            bestRot = shipFlip180 ? 180 : 0;
+            bestCenter = SnapCenter(worldPos, bestW, bestH);
+            invalidReason = "Schiffe müssen im Wasser direkt neben einem eigenen Steg gebaut werden!";
+        }
+        else
+        {
+            if (shipFlip180) bestRot = (bestRot + 180) % 360;
+            invalidReason = "";
+        }
+
+        if (bestW != currentOccupiedWidth || bestH != currentOccupiedHeight || bestRot != currentRotationDegrees)
+        {
+            currentOccupiedWidth = bestW;
+            currentOccupiedHeight = bestH;
+            currentRotationDegrees = bestRot;
+            CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+        }
+
+        if (ghostParent != null)
+        {
+            ghostParent.SetActive(true);
+            ghostParent.transform.position = new Vector3(bestCenter.x, bestCenter.y, -0.3f);
+        }
+
+        touchPreviewCenter = bestCenter;
+        hasTouchPreview = true;
+        isValidPlacement = found;
+        UpdateGhostColor(isValidPlacement);
     }
 
     // ── Standard Building Validation & Confirm ───────────────────────────────

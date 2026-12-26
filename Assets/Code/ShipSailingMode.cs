@@ -22,6 +22,12 @@ public class ShipSailingMode : MonoBehaviour
     private Renderer indicatorRenderer;
     private Material indicatorMat;
 
+    private bool isTouchDown;
+    private bool touchStartedOnUI;
+    private bool touchMoved;
+    private int activeTouchId = -1;
+    private Vector2 touchDownScreen;
+
     private void Awake()
     {
         if (Instance == null)
@@ -89,14 +95,18 @@ public class ShipSailingMode : MonoBehaviour
             return;
         }
 
-        if (Mouse.current == null || Camera.main == null) return;
+        if (Camera.main == null) return;
+        if (Mouse.current == null && Touchscreen.current == null) return;
 
-        if (Mouse.current.rightButton.wasPressedThisFrame ||
+        if ((Mouse.current != null && Mouse.current.rightButton.wasPressedThisFrame) ||
             (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame))
         {
             DisableSailingMode();
             return;
         }
+
+        if (HandleTouchSailing()) return;
+        if (Mouse.current == null) return;
 
         bool overUI = UITheme.IsPointerOverUI();
         if (indicatorObj != null) indicatorObj.SetActive(!overUI);
@@ -130,5 +140,78 @@ public class ShipSailingMode : MonoBehaviour
                 AudioManager.Instance?.PlayErrorSound();
             }
         }
+    }
+
+    private bool HandleTouchSailing()
+    {
+        if (Touchscreen.current == null) return false;
+
+        if (PointerInput.GetActiveTouchCount() >= 2)
+        {
+            isTouchDown = false;
+            touchMoved = true;
+            return true;
+        }
+
+        if (!PointerInput.TryGetPrimaryTouch(
+                out int touchId,
+                out Vector2 touchPos,
+                out bool began,
+                out bool held,
+                out bool ended,
+                out bool canceled))
+        {
+            return false;
+        }
+
+        bool overUI = PointerInput.IsTouchOverUI(touchId);
+
+        if (began)
+        {
+            isTouchDown = true;
+            activeTouchId = touchId;
+            touchStartedOnUI = overUI;
+            touchMoved = overUI;
+            touchDownScreen = touchPos;
+            return true;
+        }
+
+        if (isTouchDown && touchId == activeTouchId)
+        {
+            if (Vector2.Distance(touchDownScreen, touchPos) >= PointerInput.TapMoveThresholdPx)
+                touchMoved = true;
+
+            if (ended || canceled)
+            {
+                bool validTap = ended && !touchStartedOnUI && !overUI && !touchMoved;
+                isTouchDown = false;
+                activeTouchId = -1;
+
+                if (validTap)
+                {
+                    Vector3 world = Camera.main.ScreenToWorldPoint(touchPos);
+                    world.z = -0.3f;
+                    Vector2Int grid = BuildingManager.ToGrid(world);
+                    if (!BuildingManager.IsNavigableWater(grid))
+                        grid = BuildingManager.FindNearestWaterCell(grid, 25);
+
+                    bool validWater = BuildingManager.IsNavigableWater(grid) &&
+                                      Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
+
+                    if (validWater)
+                    {
+                        targetShip.MoveTo(new Vector3(grid.x, grid.y, targetShip.transform.position.z));
+                        AudioManager.Instance?.PlaySelectSound();
+                        DisableSailingMode();
+                    }
+                    else
+                    {
+                        AudioManager.Instance?.PlayErrorSound();
+                    }
+                }
+            }
+        }
+
+        return true;
     }
 }

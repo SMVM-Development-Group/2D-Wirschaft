@@ -163,7 +163,12 @@ public static class UITheme
 
     public static bool IsPointerOverUI()
     {
-        return EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
+        return PointerInput.IsAnyPointerOverUI();
+    }
+
+    public static bool IsPointerOverUI(int pointerId)
+    {
+        return PointerInput.IsTouchOverUI(pointerId);
     }
 
     // ── Procedural Texture Generators ──

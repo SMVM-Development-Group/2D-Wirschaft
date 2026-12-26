@@ -189,7 +189,7 @@ public sealed partial class Voyage
             }
             a.x = Lerp(a.from, a.to, Ease(f));
             float moving = Abs(a.to - a.from) > 1 ? Sin(f * PI) : 0;
-            bool click = Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame &&
+            bool click = PointerInput.WasPrimaryPressedThisFrame() &&
                 Abs(pointer.x - 1087 - a.x) < 96 * size && pointer.y > 224 && pointer.y < 510;
             if (!launching && !a.leaving && (click || clock > a.next))
             {
@@ -238,7 +238,7 @@ public sealed partial class Voyage
         if (messages != null && lobby)
             messages.text = string.Join("\n", lobby.chatMessages.Skip(Max(0, lobby.chatMessages.Count - 8)));
 
-        Vector2 mouse = Mouse.current?.position.ReadValue() ?? new Vector2(Screen.width, Screen.height) / 2;
+        Vector2 mouse = PointerInput.GetPointerScreenPosition(new Vector2(Screen.width, Screen.height) / 2);
         Vector2 pointer = new(mouse.x / Screen.width, 1 - mouse.y / Screen.height);
         drift = Vector2.Lerp(drift, parallax ? (pointer - Vector2.one / 2) * new Vector2(22,14) : Vector2.zero, 1 - Exp(-2.76f * dt));
         if (launching && travel >= 1) Advance(dt);

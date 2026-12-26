@@ -129,6 +129,8 @@ public class Player_UI : MonoBehaviour
     private TextMeshProUGUI placementBannerTitle;
     private RectTransform placementBannerCostRow;
     private TextMeshProUGUI placementBannerHint;
+    private GameObject placementRotateBtnGO;
+    private GameObject placementConfirmBtnGO;
 
     // Tooltip UI
     private RectTransform tooltipRT;
@@ -1333,13 +1335,13 @@ public class Player_UI : MonoBehaviour
         rt.anchorMax = new Vector2(0.5f, 1f);
         rt.pivot = new Vector2(0.5f, 1f);
         rt.anchoredPosition = new Vector2(0f, -72f);
-        rt.sizeDelta = new Vector2(760f, 44f);
+        rt.sizeDelta = new Vector2(920f, 48f);
         Image bg = UITheme.ApplyPanelStyle(placementBannerGO, UITheme.PanelBg, UITheme.BorderGold, true);
-        bg.raycastTarget = false;
+        bg.raycastTarget = true;
 
         HorizontalLayoutGroup hlg = placementBannerGO.AddComponent<HorizontalLayoutGroup>();
-        hlg.padding = new RectOffset(16, 16, 4, 4);
-        hlg.spacing = 12f;
+        hlg.padding = new RectOffset(14, 14, 4, 4);
+        hlg.spacing = 10f;
         hlg.childAlignment = TextAnchor.MiddleCenter;
         hlg.childControlWidth = true;
         hlg.childControlHeight = true;
@@ -1354,6 +1356,26 @@ public class Player_UI : MonoBehaviour
         placementBannerHint = UITheme.CreateText(rt, "Hint", "", 12f, UITheme.TextSecondary, TextAlignmentOptions.MidlineRight);
         placementBannerHint.textWrappingMode = TextWrappingModes.NoWrap;
 
+        Button rotateBtn = UITheme.CreateButton(rt, "RotateBtn", "Drehen", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f,
+            () => PlacementManager.Instance?.RotateOrFlipCurrent());
+        placementRotateBtnGO = rotateBtn.gameObject;
+        LayoutElement rotLe = placementRotateBtnGO.AddComponent<LayoutElement>();
+        rotLe.preferredWidth = 76f;
+        rotLe.preferredHeight = 32f;
+
+        Button confirmBtn = UITheme.CreateButton(rt, "ConfirmBtn", "Bauen", UITheme.ButtonPrimary, UITheme.BorderGold, 12f,
+            () => PlacementManager.Instance?.ConfirmCurrentPlacement());
+        placementConfirmBtnGO = confirmBtn.gameObject;
+        LayoutElement confLe = placementConfirmBtnGO.AddComponent<LayoutElement>();
+        confLe.preferredWidth = 76f;
+        confLe.preferredHeight = 32f;
+
+        Button cancelBtn = UITheme.CreateButton(rt, "CancelBtn", "Abbruch", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 12f,
+            () => PlacementManager.Instance?.CancelPlacement());
+        LayoutElement canLe = cancelBtn.gameObject.AddComponent<LayoutElement>();
+        canLe.preferredWidth = 78f;
+        canLe.preferredHeight = 32f;
+
         placementBannerGO.SetActive(false);
     }
 
@@ -1362,9 +1384,12 @@ public class Player_UI : MonoBehaviour
         if (placementBannerGO == null || data == null) return;
         placementBannerTitle.text = $"BAUEN: {data.buildingName}";
         PopulateCostIconRow(placementBannerCostRow, data, null);
-        placementBannerHint.text = data.placementRule == PlacementRule.Pier
-            ? "|  LMB ziehen im Wasser  |  RMB: Abbruch"
-            : "|  LMB: Bauen  |  [R] Drehen  |  [Shift] Mehrfach  |  RMB: Abbruch";
+        bool isPier = data.placementRule == PlacementRule.Pier;
+        placementBannerHint.text = isPier
+            ? "|  Ziehen im Wasser"
+            : "|  Tippen / LMB: Platzieren  |  [R] Drehen";
+        if (placementRotateBtnGO != null) placementRotateBtnGO.SetActive(!isPier);
+        if (placementConfirmBtnGO != null) placementConfirmBtnGO.SetActive(!isPier);
         placementBannerGO.SetActive(true);
     }
 
