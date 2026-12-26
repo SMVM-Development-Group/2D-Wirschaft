@@ -6,6 +6,18 @@ public class Steg : MonoBehaviour
     public Vector2Int GridPosition { get; private set; }
     private bool registered;
     private Vector2Int registeredGrid;
+    private SpriteRenderer deck;
+
+    internal void UpdateDeck()
+    {
+        if (!deck)
+        {
+            deck = GetComponentInChildren<SpriteRenderer>();
+            if (!deck) deck = gameObject.AddComponent<SpriteRenderer>();
+            deck.sortingOrder = 15;
+        }
+        deck.sprite = PierArt.ForCell(GridPosition, BuildingManager.JoinsPierDeck);
+    }
 
     void OnEnable()
     {

@@ -115,6 +115,7 @@ public class SelectionManager : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (mainCam == null) mainCam = Camera.main;
         if (mainCam == null || Mouse.current == null) return;
 

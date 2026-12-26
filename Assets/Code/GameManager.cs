@@ -83,9 +83,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (Instance == this) Instance = null;
     }
 
-    private void Start()
+    private System.Collections.IEnumerator Start()
     {
-        if (!isGameScene) return;
+        if (!isGameScene) yield break;
 
         Application.runInBackground = true;
         PhotonNetwork.KeepAliveInBackground = 60f;
@@ -95,7 +95,18 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         ApplyLobbyGameSpeed();
         ParseIslandAssignments();
 
+        if (Voyage.Loading)
+        {
+            LocalIslandIndex = GetIslandIndexForActor(NetEvents.LocalActorNumber);
+            PhotonNetwork.IsMessageQueueRunning = false;
+            try { yield return IslandManager.Instance.GenerateSteps(); }
+            finally { PhotonNetwork.IsMessageQueueRunning = true; }
+        }
         SpawnMatchEntities();
+        // Restore direct late joining once deterministic spawning is complete.
+        if (Voyage.Loading && PhotonNetwork.IsMasterClient && PhotonNetwork.InRoom)
+            PhotonNetwork.CurrentRoom.IsOpen = true;
+        Voyage.Spawned();
         UpdateStatusText();
         TryBuildGameChatUI();
     }
@@ -125,7 +136,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (!chatBuilt) TryBuildGameChatUI();
 
         // Toggle chat with T ONLY when not typing in any input field and no modal is open
-        if (Keyboard.current != null &&
+        if (!Voyage.Loading && Keyboard.current != null &&
             Keyboard.current.tKey.wasPressedThisFrame &&
             !UITheme.IsTypingInInputField() &&
             (Player_UI.Instance == null || !Player_UI.Instance.IsBlockingModalOpen))

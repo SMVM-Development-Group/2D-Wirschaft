@@ -215,7 +215,7 @@ public class Player_UI : MonoBehaviour
 
     private void Update()
     {
-        HandleGlobalShortcuts();
+        if (!Voyage.Loading) HandleGlobalShortcuts();
 
         // 1Hz rate cache update
         rateUpdateTimer += Time.unscaledDeltaTime;
@@ -1041,7 +1041,8 @@ public class Player_UI : MonoBehaviour
         Image icoImg = icoRT.gameObject.AddComponent<Image>();
         icoImg.preserveAspect = true;
         icoImg.raycastTarget = false;
-        Sprite spr = item.icon;
+        Sprite spr = SettlementArt.For(d);
+        if (!spr) spr = item.icon;
         if (spr == null && d.prefab != null)
         {
             SpriteRenderer sr = d.prefab.GetComponentInChildren<SpriteRenderer>();

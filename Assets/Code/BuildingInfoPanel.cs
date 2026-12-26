@@ -143,6 +143,7 @@ public class BuildingInfoPanel : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (panelRoot == null) return;
 
         if (isOpen && currentBuilding == null)

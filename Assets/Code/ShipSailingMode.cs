@@ -80,6 +80,7 @@ public class ShipSailingMode : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (!isActive) return;
 
         if (targetShip == null || !targetShip.gameObject.activeInHierarchy)

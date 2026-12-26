@@ -146,6 +146,7 @@ public class PlacementManager : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (!isPlacing || currentBuilding == null) return;
         if (Mouse.current == null) return;
         if (mainCamera == null) mainCamera = Camera.main;
@@ -255,6 +256,11 @@ public class PlacementManager : MonoBehaviour
                     return false;
                 }
 
+                if (IslandManager.IsTerrainBlocked(grid))
+                {
+                    reason = "Auf Bergen und Seen kann nicht gebaut werden.";
+                    return false;
+                }
                 if (BuildingManager.IsOccupied(grid))
                 {
                     reason = "Feld ist bereits belegt.";
@@ -513,11 +519,9 @@ public class PlacementManager : MonoBehaviour
         HashSet<Vector2Int> validSet = new HashSet<Vector2Int>(validCells);
         while (pierPreviewPool.Count < allCells.Count)
         {
-            GameObject q = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            q.name = "PierPreviewQuad";
+            GameObject q = new GameObject("PierPreview");
             q.transform.SetParent(transform);
-            Destroy(q.GetComponent<MeshCollider>());
-            Renderer r = q.GetComponent<Renderer>();
+            SpriteRenderer r = q.AddComponent<SpriteRenderer>();
             r.sortingOrder = 32;
             pierPreviewPool.Add(q);
         }
@@ -530,7 +534,11 @@ public class PlacementManager : MonoBehaviour
 
             Vector2Int g = allCells[i];
             pierPreviewPool[i].transform.position = new Vector3(g.x, g.y, -0.32f);
-            pierPreviewPool[i].GetComponent<Renderer>().sharedMaterial = validSet.Contains(g) ? pierValidMat : pierInvalidMat;
+            bool valid = validSet.Contains(g);
+            SpriteRenderer renderer = pierPreviewPool[i].GetComponent<SpriteRenderer>();
+            renderer.sprite = PierArt.ForCell(g, cell => valid &&
+                (validSet.Contains(cell) || BuildingManager.JoinsPierDeck(cell)));
+            renderer.color = valid ? pierValidMat.color : pierInvalidMat.color;
         }
     }
 
@@ -792,6 +800,8 @@ public class PlacementManager : MonoBehaviour
     private static Sprite ResolvePreviewSprite(BuildingData data)
     {
         if (data == null) return null;
+        Sprite art = SettlementArt.For(data);
+        if (art) return art;
         if (data.isWarehouseType)
         {
             Sprite wh = UITheme.LoadCachedSprite("warehouse_texture");

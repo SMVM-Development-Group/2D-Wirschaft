@@ -81,6 +81,7 @@ public class CameraController : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (cam == null) return;
 
         // Cap deltaTime so frame spikes / GC pauses never cause camera jumps

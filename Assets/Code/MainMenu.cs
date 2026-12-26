@@ -37,7 +37,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
     /// <summary>Optional diagnostic status shown on return from Lobby/Game.</summary>
     public static string LastNoticeMessage;
 
-    private readonly Dictionary<string, RoomInfo> cachedRoomList = new Dictionary<string, RoomInfo>();
+    internal readonly Dictionary<string, RoomInfo> cachedRoomList = new Dictionary<string, RoomInfo>();
 
     // Runtime polished UI references
     private TMP_InputField runtimePlayerNameInput;
@@ -51,7 +51,9 @@ public class MainMenu : MonoBehaviourPunCallbacks
     private Button[] maxPlayerButtons;
     private Button[] worldSizeButtons;
     private TMP_InputField roomFilterInput;
-    private int selectedMaxPlayers = DefaultMaxPlayers;
+    internal string captain, voyageName = "Sunset Bay";
+    internal bool hidden;
+    internal int selectedMaxPlayers = DefaultMaxPlayers;
     private string selectedWorldSize = "Standard";
     private string roomFilterQuery = "";
 
@@ -69,11 +71,11 @@ public class MainMenu : MonoBehaviourPunCallbacks
         Application.runInBackground = true;
         PhotonNetwork.KeepAliveInBackground = 60f;
         PhotonNetwork.IsMessageQueueRunning = true;
-        PhotonNetwork.AutomaticallySyncScene = true;
+        PhotonNetwork.AutomaticallySyncScene = PhotonNetwork.InRoom;
         PhotonNetwork.OfflineMode = false;
 
         LoadSavedPlayerName();
-        BuildPolishedMenu();
+        Voyage.Show(this);
         SetConnectionActionsInteractable(false);
 
         InitializePhotonConnection();
@@ -155,6 +157,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     private string GetCurrentPlayerName()
     {
+        if (captain != null) return captain.Trim();
         string name = runtimePlayerNameInput != null
             ? runtimePlayerNameInput.text
             : (playerNameInput != null ? playerNameInput.text : PhotonNetwork.NickName);
@@ -163,6 +166,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     private string GetCurrentRoomName()
     {
+        if (voyageName != null) return voyageName.Trim();
         string name = runtimeRoomNameInput != null
             ? runtimeRoomNameInput.text
             : (roomNameInput != null ? roomNameInput.text : string.Empty);
@@ -281,6 +285,8 @@ public class MainMenu : MonoBehaviourPunCallbacks
         PendingLeaveRoomOnStart = false;
         SetStatus($"Raum '{PhotonNetwork.CurrentRoom.Name}' beigetreten!", UITheme.TextPositive);
 
+        PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable { { "Ready", false } });
+        PhotonNetwork.AutomaticallySyncScene = true;
         bool gameStarted = IsCurrentRoomGameStarted();
 
         // With AutomaticallySyncScene = true, MasterClient sets the room scene via LoadLevel.
@@ -346,7 +352,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         RoomOptions opts = new RoomOptions
         {
             MaxPlayers = (byte)maxPlayers,
-            IsVisible = true,
+            IsVisible = !hidden,
             IsOpen = true,
             CleanupCacheOnLeave = true,
             CustomRoomProperties = new Hashtable
@@ -356,13 +362,15 @@ public class MainMenu : MonoBehaviourPunCallbacks
                 { LobbySettingsKeys.GameSpeed, 1f },
                 { LobbySettingsKeys.DayLength, 90f },
                 { LobbySettingsKeys.StartVillagers, 10 },
-                { LobbySettingsKeys.StartWorkers, 2 },
+                { LobbySettingsKeys.StartWorkers, 3 },
+                { "Display", roomName }, { "Captain", PhotonNetwork.NickName },
+                { "Gold", 500 }, { "Timber", 100 }, { "Abundance", "Normal" },
                 { LobbySettingsKeys.DebugMode, false },
                 { LobbySettingsKeys.GameStarted, false }
             },
             CustomRoomPropertiesForLobby = new[]
             {
-                LobbySettingsKeys.WorldSize,
+                "Display", "Captain", LobbySettingsKeys.WorldSize,
                 LobbySettingsKeys.GameStarted
             }
         };
@@ -381,7 +389,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
         SetStatus("Suche zufällige Lobby...", UITheme.TextGold);
-        PhotonNetwork.JoinRandomRoom();
+        PhotonNetwork.JoinRandomRoom(new Hashtable { { LobbySettingsKeys.GameStarted, false } }, 0);
     }
 
     public void OnJoinByNameButtonClicked()
@@ -477,8 +485,9 @@ public class MainMenu : MonoBehaviourPunCallbacks
         PhotonNetwork.CreateRoom("Solo_Offline", opts);
     }
 
-    private void JoinRoomFromList(string roomName)
+    internal void JoinRoomFromList(string roomName)
     {
+        if (string.IsNullOrWhiteSpace(roomName)) return;
         if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
         if (!PreparePlayerName()) return;
 
@@ -488,7 +497,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         PhotonNetwork.JoinRoom(roomName);
     }
 
-    private void OnReconnectClicked()
+    internal void OnReconnectClicked()
     {
         ShowReconnectButton(false);
         InitializePhotonConnection();
@@ -690,7 +699,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         quitBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 112f;
     }
 
-    private void OnQuitClicked()
+    internal void OnQuitClicked()
     {
 #if UNITY_EDITOR
         UnityEditor.EditorApplication.isPlaying = false;
@@ -919,6 +928,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     private void RefreshRoomListUI()
     {
+        Voyage.RefreshBrowser();
         if (roomListContent == null) return;
 
         for (int i = roomListContent.childCount - 1; i >= 0; i--)
@@ -1056,6 +1066,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     private void SetStatus(string message, Color color)
     {
+        Voyage.Status(message);
         if (runtimeStatusText != null)
         {
             runtimeStatusText.text = message;

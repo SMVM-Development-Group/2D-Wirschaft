@@ -82,10 +82,27 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     public static bool IsOccupied(Vector2 pos)
     {
         Vector2Int g = ToGrid(pos);
-        return occupiedBuildingCells.Contains(g) || stegByGrid.ContainsKey(g);
+        return IslandManager.IsTerrainBlocked(g) || occupiedBuildingCells.Contains(g) || stegByGrid.ContainsKey(g);
     }
 
     public static bool IsStegAt(Vector2 pos) => stegByGrid.ContainsKey(ToGrid(pos));
+
+    internal static bool JoinsPierDeck(Vector2Int cell) =>
+        stegByGrid.ContainsKey(cell) || IslandManager.IsLand(cell);
+
+    private static void RefreshPierDecks(Vector2Int cell)
+    {
+        if (stegByGrid.TryGetValue(cell, out Steg pier)) pier.UpdateDeck();
+        RefreshNeighbor(cell + Vector2Int.left);
+        RefreshNeighbor(cell + Vector2Int.right);
+        RefreshNeighbor(cell + Vector2Int.up);
+        RefreshNeighbor(cell + Vector2Int.down);
+
+        void RefreshNeighbor(Vector2Int neighbor)
+        {
+            if (stegByGrid.TryGetValue(neighbor, out Steg adjacent)) adjacent.UpdateDeck();
+        }
+    }
 
     /// <summary>
     /// Land or piers ONLY — villagers and soldiers never wade into water!
@@ -93,7 +110,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     public static bool IsWalkable(Vector2 pos)
     {
         Vector2Int grid = ToGrid(pos);
-        return IslandManager.IsLand(grid) || stegByGrid.ContainsKey(grid);
+        return (IslandManager.IsLand(grid) && !IslandManager.IsTerrainBlocked(grid)) || stegByGrid.ContainsKey(grid);
     }
 
     public static bool CanPlacePierAt(Vector2Int grid)
@@ -138,6 +155,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (s == null) return;
         stegs.Add(s);
         stegByGrid[s.GridPosition] = s;
+        RefreshPierDecks(s.GridPosition);
     }
 
     public static void UnregisterSteg(Steg s)
@@ -147,6 +165,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (stegByGrid.TryGetValue(s.GridPosition, out Steg existing) && existing == s)
         {
             stegByGrid.Remove(s.GridPosition);
+            RefreshPierDecks(s.GridPosition);
         }
         occupiedBuildingCells.Remove(s.GridPosition);
     }
@@ -161,6 +180,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
         stegByGrid[newGrid] = s;
         occupiedBuildingCells.Add(newGrid);
+        RefreshPierDecks(oldGrid);
+        RefreshPierDecks(newGrid);
     }
 
     public static void RemoveStegAtGrid(Vector2Int grid, bool broadcast = true)
@@ -198,32 +219,13 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
         else
         {
-            go = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            Destroy(go.GetComponent<MeshCollider>());
-            Renderer r = go.GetComponent<Renderer>();
-            r.material = new Material(Shader.Find("Sprites/Default"));
-            r.material.color = new Color(0.54f, 0.36f, 0.18f, 1f);
+            go = new GameObject();
         }
 
         go.name = $"Steg_{grid.x}_{grid.y}";
         Steg steg = UITheme.GetOrAdd<Steg>(go);
 
-        SpriteRenderer sr = go.GetComponentInChildren<SpriteRenderer>();
-        if (sr != null && sr.sprite != null)
-        {
-            Vector2 sz = sr.sprite.bounds.size;
-            float maxDim = Mathf.Max(sz.x, sz.y);
-            if (maxDim > 0.01f)
-            {
-                float uni = 1.02f / maxDim;
-                go.transform.localScale = new Vector3(uni, uni, 1f);
-            }
-            sr.sortingOrder = 15;
-        }
-        else
-        {
-            go.transform.localScale = Vector3.one;
-        }
+        go.transform.localScale = Vector3.one;
 
         steg.Initialize(new Vector3(grid.x, grid.y, -0.22f));
         occupiedBuildingCells.Add(grid);
@@ -447,6 +449,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         float naturalW = 1f, naturalH = 1f;
 
         SpriteRenderer buildingSR = building.GetComponentInChildren<SpriteRenderer>();
+        Sprite art = SettlementArt.For(data);
+        if (buildingSR && art) buildingSR.sprite = art;
         if (buildingSR != null && buildingSR.sprite != null)
         {
             naturalW = buildingSR.sprite.bounds.size.x;
@@ -625,7 +629,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
         sr.sortingOrder = 18;
 
-        Sprite whSprite = UITheme.LoadCachedSprite("warehouse_texture");
+        Sprite whSprite = SettlementArt.Get(SettlementArt.Tile.Hall);
+        if (!whSprite) whSprite = UITheme.LoadCachedSprite("warehouse_texture");
         if (whSprite == null) whSprite = UITheme.LoadCachedSprite("Textures/warehouse_texture");
 
         if (whSprite != null)

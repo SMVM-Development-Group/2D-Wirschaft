@@ -1,0 +1,17 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements">
+  <Style src="Voyage.uss"/>
+  <ui:VisualElement name="screen">
+    <ui:Image name="painting" picking-mode="Ignore"/>
+    <ui:VisualElement name="names" picking-mode="Ignore"/>
+    <ui:VisualElement name="main">
+      <ui:Image name="title"/>
+      <ui:VisualElement name="section">
+        <ui:Label name="heading"/>
+        <ui:VisualElement name="fields"/>
+        <ui:VisualElement name="actions"/>
+      </ui:VisualElement>
+    </ui:VisualElement>
+    <ui:Label name="notice"/>
+    <ui:Label name="progress"/>
+  </ui:VisualElement>
+</ui:UXML>
