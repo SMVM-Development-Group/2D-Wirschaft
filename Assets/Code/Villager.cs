@@ -45,6 +45,11 @@ public class Villager : MonoBehaviour
     private Vector2 homeAnchor;
 
     private SpriteRenderer spriteRenderer;
+    private Role lastAppliedVisualRole = (Role)(-1);
+    private bool visualAppliedOnce;
+    private static Sprite cachedVillagerSprite;
+    private static Sprite cachedWorkerSprite;
+    private Vector2 buildDestinationPoint;
 
     public struct MoodRateSnapshot
     {
@@ -77,17 +82,58 @@ public class Villager : MonoBehaviour
         CleanupAllAssignments(notifyNetwork: false);
     }
 
-    private void ApplyRoleVisual()
+    public static Sprite GetVillagerSprite()
     {
+        if (cachedVillagerSprite == null)
+        {
+            cachedVillagerSprite = UITheme.LoadCachedSprite("Villager");
+            if (cachedVillagerSprite == null) cachedVillagerSprite = UITheme.LoadCachedSprite("Textures/dorfbewohner");
+        }
+        return cachedVillagerSprite;
+    }
+
+    public static Sprite GetWorkerSprite()
+    {
+        if (cachedWorkerSprite == null)
+        {
+            cachedWorkerSprite = UITheme.LoadCachedSprite("Worker");
+        }
+        return cachedWorkerSprite;
+    }
+
+    public void ApplyRoleVisual()
+    {
+        if (spriteRenderer == null) spriteRenderer = GetComponentInChildren<SpriteRenderer>();
         if (spriteRenderer == null) return;
+
+        if (!visualAppliedOnce || lastAppliedVisualRole != role)
+        {
+            visualAppliedOnce = true;
+            lastAppliedVisualRole = role;
+
+            Sprite targetSpr = (role == Role.Worker && GetWorkerSprite() != null)
+                ? GetWorkerSprite()
+                : GetVillagerSprite();
+
+            if (targetSpr != null)
+            {
+                spriteRenderer.sprite = targetSpr;
+                // Uniform aspect-preserving sizing: clearly visible Villagers & Workers (Soldiers untouched!)
+                float targetHeight = role == Role.Worker ? 0.90f : 0.85f;
+                float naturalH = targetSpr.bounds.size.y;
+                float uni = naturalH > 0.01f ? (targetHeight / naturalH) : 1.15f;
+                transform.localScale = new Vector3(uni, uni, 1f);
+            }
+            else
+            {
+                transform.localScale = new Vector3(1.10f, 1.10f, 1f);
+            }
+        }
+
         if (!isLocal)
         {
             Color teamCol = PlayerColorUtility.GetColorForActor(ownerActorNumber, false);
             spriteRenderer.color = Color.Lerp(Color.white, teamCol, 0.45f);
-        }
-        else if (role == Role.Worker)
-        {
-            spriteRenderer.color = new Color(1f, 0.92f, 0.72f, 1f);
         }
         else
         {
@@ -100,6 +146,7 @@ public class Villager : MonoBehaviour
         // Remote villagers only do lightweight ambient idling on their own land (never affect local economy/alerts!)
         if (!isLocal)
         {
+            ApplyRoleVisual();
             UpdateMovement(1.0f);
             if (!isMoving)
             {
@@ -128,7 +175,13 @@ public class Villager : MonoBehaviour
             else
             {
                 UpdateMovement(moodSpeedFactor);
-                if (!hasArrivedAtBuildSite && assignedBuilding.DistanceToFootprint(transform.position) <= 2.3f)
+                bool isShipBuild = assignedBuilding.data != null && assignedBuilding.data.placementRule == PlacementRule.Ship;
+                float arriveDist = isShipBuild ? 3.2f : 2.4f;
+                bool closeToFootprint = assignedBuilding.DistanceToFootprint(transform.position) <= arriveDist;
+                bool reachedAccessPoint = !isMoving && Vector2.Distance(transform.position, buildDestinationPoint) <= 0.75f &&
+                                          assignedBuilding.DistanceToFootprint(transform.position) <= (arriveDist + 1.2f);
+
+                if (!hasArrivedAtBuildSite && (closeToFootprint || reachedAccessPoint))
                 {
                     hasArrivedAtBuildSite = true;
                     isMoving = false;
@@ -138,7 +191,8 @@ public class Villager : MonoBehaviour
                 else if (!hasArrivedAtBuildSite && !isMoving)
                 {
                     // Retry path to nearest walkable land/pier access tile
-                    if (!SetPathTo(assignedBuilding.GetNearestWalkableAccessPoint(transform.position)))
+                    buildDestinationPoint = assignedBuilding.GetNearestWalkableAccessPoint(transform.position);
+                    if (!SetPathTo(buildDestinationPoint))
                     {
                         Release();
                     }
@@ -444,7 +498,7 @@ public class Villager : MonoBehaviour
 
     private bool SetPathTo(Vector2 destination)
     {
-        List<Vector2> path = BuildingManager.FindPath(transform.position, destination, 3500);
+        List<Vector2> path = BuildingManager.FindPath(transform.position, destination, 12000);
         if (path == null || path.Count == 0)
         {
             isMoving = false;
@@ -526,8 +580,11 @@ public class Villager : MonoBehaviour
         if (building == null || IsBusy()) return false;
         LeaveBedIfSleeping();
 
-        Vector2 dest = building.GetNearestWalkableAccessPoint(transform.position);
-        if (building.DistanceToFootprint(transform.position) > 2.3f && !SetPathTo(dest))
+        bool isShipBuild = building.data != null && building.data.placementRule == PlacementRule.Ship;
+        float arriveDist = isShipBuild ? 3.2f : 2.4f;
+        buildDestinationPoint = building.GetNearestWalkableAccessPoint(transform.position);
+
+        if (building.DistanceToFootprint(transform.position) > arriveDist && !SetPathTo(buildDestinationPoint))
         {
             return false;
         }

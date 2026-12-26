@@ -173,18 +173,15 @@ public class VillagerManager : MonoBehaviour
             go = new GameObject($"Villager_{role}");
             go.transform.position = new Vector3(position.x, position.y, -0.22f);
             SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
-            Sprite vSpr = UITheme.LoadCachedSprite("Textures/dorfbewohner");
-            sr.sprite = vSpr != null ? vSpr : UITheme.CircleSprite;
             sr.sortingOrder = 20;
         }
-
-        go.transform.localScale = new Vector3(0.65f, 0.65f, 1f);
 
         Villager v = UITheme.GetOrAdd<Villager>(go);
         v.role = role;
         v.ownerActorNumber = ownerActor > 0 ? ownerActor : (isLocal ? NetEvents.LocalActorNumber : 99);
         v.isLocal = v.ownerActorNumber == NetEvents.LocalActorNumber;
         v.netId = netIdOverride > 0 ? netIdOverride : NetEvents.AllocateNetId();
+        v.ApplyRoleVisual();
 
         if (!v.isLocal)
         {
@@ -214,13 +211,46 @@ public class VillagerManager : MonoBehaviour
                 continue;
             }
 
-            while (b.NeedsMoreWorkers())
+            if (!b.NeedsMoreWorkers()) continue;
+
+            // Resolve true island ID (including Ships docked at a pier connected to an island!)
+            int targetIsland = ResolveBuildingIslandId(b);
+            Vector2 accessPos = b.GetNearestWalkableAccessPoint(b.transform.position);
+
+            // Gather all free local workers (preferring same island), sorted closest first,
+            // so one unreachable worker NEVER blocks other reachable workers from building ships!
+            List<Villager> candidates = new List<Villager>();
+            for (int w = 0; w < activeVillagers.Count; w++)
             {
-                Villager worker = GetAvailableWorker(b.transform.position);
-                if (worker == null) break;
-                if (!worker.AssignToBuild(b)) break;
+                Villager v = activeVillagers[w];
+                if (v == null || !v.isLocal || v.role != Villager.Role.Worker || v.IsBusy()) continue;
+                if (targetIsland >= 0 && IslandManager.GetIslandIdAt(v.transform.position) != targetIsland) continue;
+                candidates.Add(v);
+            }
+
+            candidates.Sort((a, c) =>
+                Vector2.SqrMagnitude((Vector2)a.transform.position - accessPos)
+                    .CompareTo(Vector2.SqrMagnitude((Vector2)c.transform.position - accessPos)));
+
+            for (int cIdx = 0; cIdx < candidates.Count && b.NeedsMoreWorkers(); cIdx++)
+            {
+                candidates[cIdx].AssignToBuild(b);
             }
         }
+    }
+
+    private static int ResolveBuildingIslandId(BuildingInstance b)
+    {
+        if (b == null) return -1;
+        int direct = IslandManager.GetIslandIdAt(b.transform.position);
+        if (direct >= 0) return direct;
+
+        // Ships / water structures: find which island their adjacent pier connects to!
+        Vector2 access = b.GetNearestWalkableAccessPoint(b.transform.position);
+        int accessIsland = IslandManager.GetIslandIdAt(access);
+        if (accessIsland >= 0) return accessIsland;
+
+        return BuildingManager.GetPierConnectedIslandId(BuildingManager.ToGrid(access));
     }
 
     public Villager GetAvailableVillager() => GetAvailableVillager(Vector2.zero, false);

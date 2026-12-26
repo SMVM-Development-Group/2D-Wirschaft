@@ -677,7 +677,9 @@ public class BuildingInstance : MonoBehaviour
 
         if (isLocal && reqWorkers > 0)
         {
-            while (arrivedWorkers.Count < reqWorkers)
+            // Start building as soon as AT LEAST 1 builder arrives (prevents LargeShip / big buildings
+            // from freezing at 0% forever when player only has 1-2 builders!). Extra builders speed it up!
+            while (arrivedWorkers.Count < 1)
             {
                 arrivedWorkers.RemoveWhere(w => w == null);
                 yield return null;
@@ -688,7 +690,18 @@ public class BuildingInstance : MonoBehaviour
         float soundTimer = 0f;
         while (elapsed < buildDuration)
         {
-            float workerSpeedBonus = (isLocal && arrivedWorkers.Count > reqWorkers) ? 1.25f : 1f;
+            arrivedWorkers.RemoveWhere(w => w == null);
+            float workerSpeedBonus = 1f;
+            if (isLocal && reqWorkers > 0)
+            {
+                int activeBuilders = arrivedWorkers.Count;
+                if (activeBuilders <= 0)
+                {
+                    yield return null;
+                    continue;
+                }
+                workerSpeedBonus = Mathf.Clamp((float)activeBuilders / reqWorkers, 0.55f, 1.35f);
+            }
             elapsed += Time.deltaTime * workerSpeedBonus;
             ConstructionProgress = Mathf.Clamp01(elapsed / buildDuration);
 
@@ -1192,33 +1205,43 @@ public class BuildingInstance : MonoBehaviour
         Vector2 closest = GetClosestPointOnFootprint(fromPoint);
         if (BuildingManager.IsWalkable(closest)) return closest;
 
+        // First pass: check strictly adjacent cells (ring 1 around footprint, e.g. pier touching a Ship!)
+        // Second pass: widen to ring 2 only if no ring-1 cell is walkable.
         Vector2 c = transform.position;
-        int minX = Mathf.FloorToInt(c.x - FootprintWidth * 0.5f) - 2;
-        int maxX = Mathf.CeilToInt(c.x + FootprintWidth * 0.5f) + 2;
-        int minY = Mathf.FloorToInt(c.y - FootprintHeight * 0.5f) - 2;
-        int maxY = Mathf.CeilToInt(c.y + FootprintHeight * 0.5f) + 2;
-
-        Vector2 best = closest;
-        float bestDist = float.MaxValue;
-        bool found = false;
-
-        for (int x = minX; x <= maxX; x++)
+        for (int ring = 1; ring <= 2; ring++)
         {
-            for (int y = minY; y <= maxY; y++)
+            int minX = Mathf.FloorToInt(c.x - FootprintWidth * 0.5f) - ring;
+            int maxX = Mathf.CeilToInt(c.x + FootprintWidth * 0.5f) + ring;
+            int minY = Mathf.FloorToInt(c.y - FootprintHeight * 0.5f) - ring;
+            int maxY = Mathf.CeilToInt(c.y + FootprintHeight * 0.5f) + ring;
+
+            Vector2 best = closest;
+            float bestScore = float.MaxValue;
+            bool found = false;
+
+            for (int x = minX; x <= maxX; x++)
             {
-                Vector2 cell = new Vector2(x, y);
-                if (!BuildingManager.IsWalkable(cell)) continue;
-                float d = Vector2.Distance(cell, fromPoint);
-                if (d < bestDist)
+                for (int y = minY; y <= maxY; y++)
                 {
-                    bestDist = d;
-                    best = cell;
-                    found = true;
+                    Vector2 cell = new Vector2(x, y);
+                    if (!BuildingManager.IsWalkable(cell)) continue;
+                    // Strongly prefer cells right next to the footprint, tie-broken by distance to worker
+                    float distToFootprint = DistanceToFootprint(cell);
+                    float distToWorker = Vector2.Distance(cell, fromPoint);
+                    float score = distToFootprint * 4.0f + distToWorker;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        best = cell;
+                        found = true;
+                    }
                 }
             }
+
+            if (found) return best;
         }
 
-        return found ? best : closest;
+        return closest;
     }
 
     public float DistanceToFootprint(Vector2 fromPoint)
