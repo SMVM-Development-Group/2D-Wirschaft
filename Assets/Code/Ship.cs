@@ -59,7 +59,7 @@ public class Ship : MonoBehaviour
     private bool isSinking;
 
     // Network sync & remote smoothing
-    private float lastSyncTime;
+    private bool pendingStopSync;
     private Vector2 netTargetPos;
     private float netTargetRot;
     private bool hasNetTransform;
@@ -248,7 +248,7 @@ public class Ship : MonoBehaviour
     {
         isMoving = false;
         currentPath.Clear();
-        SendNetworkTransform(reliable: true);
+        pendingStopSync = true;
     }
 
     private void UpdateSailingMovement()
@@ -307,20 +307,14 @@ public class Ship : MonoBehaviour
             lastExploredPos = nextPos;
             FogProjector.RegisterExploration(nextPos, 16f);
         }
-
-        if (PhotonNetwork.InRoom && Time.time >= lastSyncTime + 0.14f)
-        {
-            SendNetworkTransform(reliable: false);
-        }
     }
 
-    private void SendNetworkTransform(bool reliable)
+    internal void CollectMovement(MovementBatch moving, MovementBatch stopped)
     {
-        if (!PhotonNetwork.InRoom || !isLocal) return;
-        lastSyncTime = Time.time;
-        object[] data = { netId, transform.position.x, transform.position.y, transform.rotation.eulerAngles.z };
-        if (reliable) NetEvents.RaiseReliable(NetEvents.ShipSync, data);
-        else NetEvents.RaiseUnreliable(NetEvents.ShipSync, data);
+        if (!isLocal || isSinking || netId <= 0 || (!isMoving && !pendingStopSync)) return;
+        MovementBatch batch = isMoving ? moving : stopped;
+        batch.Add(netId, transform.position, transform.rotation.eulerAngles.z);
+        pendingStopSync = false;
     }
 
     public void ApplyNetworkTransform(Vector2 pos, float rotZ)

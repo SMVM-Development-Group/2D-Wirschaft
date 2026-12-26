@@ -103,7 +103,7 @@ public class Soldier : MonoBehaviour
 
     // Network Sync
     private Vector2 lastSyncedPos;
-    private float lastSyncTime;
+    private bool sentMovingPosition;
     private bool needsFinalStopSync;
     private Vector2 networkTargetPos;
     private bool hasNetworkTargetPos;
@@ -348,7 +348,6 @@ public class Soldier : MonoBehaviour
         {
             FollowCurrentPath();
             ApplySoftSeparation();
-            BroadcastPositionIfNeeded();
             return;
         }
 
@@ -364,7 +363,6 @@ public class Soldier : MonoBehaviour
         {
             HandleCombatVsSoldier();
             ApplySoftSeparation();
-            BroadcastPositionIfNeeded();
             return;
         }
 
@@ -372,7 +370,6 @@ public class Soldier : MonoBehaviour
         {
             HandleCombatVsShip();
             ApplySoftSeparation();
-            BroadcastPositionIfNeeded();
             return;
         }
 
@@ -380,7 +377,6 @@ public class Soldier : MonoBehaviour
         {
             HandleCombatVsBuilding();
             ApplySoftSeparation();
-            BroadcastPositionIfNeeded();
             return;
         }
 
@@ -392,7 +388,6 @@ public class Soldier : MonoBehaviour
         }
         FollowCurrentPath();
         ApplySoftSeparation();
-        BroadcastPositionIfNeeded();
     }
 
     // ── Target Acquisition & Tactical Counters ───────────────────────────────
@@ -963,26 +958,28 @@ public class Soldier : MonoBehaviour
         }
     }
 
-    private void BroadcastPositionIfNeeded()
+    internal void CollectMovement(MovementBatch moving, MovementBatch stopped)
     {
-        if (!PhotonNetwork.InRoom || !IsOwnedByLocalPlayer) return;
+        if (!IsOwnedByLocalPlayer || IsDead || isEmbarked || netId <= 0) return;
 
-        float distMoved = Vector2.Distance(Position2D, lastSyncedPos);
-        if (needsFinalStopSync && distMoved > 0.05f)
+        Vector2 position = Position2D;
+        // Ignore tiny separation corrections while units settle into formation.
+        bool moved = (position - lastSyncedPos).sqrMagnitude >= 0.1f * 0.1f;
+        // A chase can end in attack range without completing a path.
+        if (needsFinalStopSync || !moved)
         {
+            bool sendStop = sentMovingPosition || (needsFinalStopSync && position != lastSyncedPos);
             needsFinalStopSync = false;
-            lastSyncedPos = Position2D;
-            lastSyncTime = Time.time;
-            NetEvents.RaiseReliable(NetEvents.SoldierMove, new object[] { netId, Position2D.x, Position2D.y });
-            return;
+            if (!sendStop) return;
+            stopped.Add(netId, position);
+            sentMovingPosition = false;
         }
-
-        if (distMoved >= 0.25f && Time.time >= lastSyncTime + 0.14f)
+        else
         {
-            lastSyncedPos = Position2D;
-            lastSyncTime = Time.time;
-            NetEvents.RaiseUnreliable(NetEvents.SoldierMove, new object[] { netId, Position2D.x, Position2D.y });
+            moving.Add(netId, position);
+            sentMovingPosition = true;
         }
+        lastSyncedPos = position;
     }
 
     public void ApplyNetworkPosition(Vector2 pos)
