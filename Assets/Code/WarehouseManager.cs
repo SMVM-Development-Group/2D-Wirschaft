@@ -3,238 +3,169 @@ using System.Collections.Generic;
 using System.Linq;
 
 /// <summary>
-/// Manages all warehouses and tracks island ownership.
-/// Warehouses are required to build on other islands.
+/// Manages all warehouses and tracks accurate island ownership using O(1) IslandManager island IDs.
 /// </summary>
 public class WarehouseManager : MonoBehaviour
 {
     public static WarehouseManager Instance { get; private set; }
 
     [Header("Warehouse Settings")]
-    public int maxWarehousesPerPlayer = 5;
+    public int maxWarehousesPerPlayer = 8;
 
-    private List<Warehouse> localWarehouses = new List<Warehouse>();
-    private List<Warehouse> enemyWarehouses = new List<Warehouse>();
+    private readonly List<Warehouse> localWarehouses = new List<Warehouse>();
+    private readonly List<Warehouse> enemyWarehouses = new List<Warehouse>();
 
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
+    }
+
+    private void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
     }
 
     public void RegisterWarehouse(Warehouse warehouse)
     {
         if (warehouse == null) return;
+        localWarehouses.Remove(warehouse);
+        enemyWarehouses.Remove(warehouse);
 
-        if (warehouse.isLocal)
-        {
-            if (!localWarehouses.Contains(warehouse))
-            {
-                localWarehouses.Add(warehouse);
-            }
-        }
-        else
-        {
-            if (!enemyWarehouses.Contains(warehouse))
-            {
-                enemyWarehouses.Add(warehouse);
-            }
-        }
-
-        Debug.Log($"[WarehouseManager] Registered warehouse at {warehouse.transform.position}. " +
-                  $"Local: {localWarehouses.Count}, Enemy: {enemyWarehouses.Count}");
+        if (warehouse.isLocal) localWarehouses.Add(warehouse);
+        else enemyWarehouses.Add(warehouse);
     }
 
     public void UnregisterWarehouse(Warehouse warehouse)
     {
         if (warehouse == null) return;
-
         localWarehouses.Remove(warehouse);
         enemyWarehouses.Remove(warehouse);
     }
 
-    /// <summary>
-    /// Checks if a position is on a player's island (has a local warehouse there).
-    /// </summary>
     public bool IsOnLocalIsland(Vector2 position)
     {
-        Vector2Int gridPos = new Vector2Int(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.y));
+        int targetIsland = IslandManager.GetIslandIdAt(position);
+        if (targetIsland < 0) return false;
 
-        foreach (var warehouse in localWarehouses)
+        for (int i = 0; i < localWarehouses.Count; i++)
         {
-            if (warehouse == null) continue;
-
-            Vector2Int whGrid = new Vector2Int(
-                Mathf.RoundToInt(warehouse.transform.position.x),
-                Mathf.RoundToInt(warehouse.transform.position.y)
-            );
-
-            if (IsSameIsland(gridPos, whGrid))
-            {
-                return true;
-            }
+            Warehouse w = localWarehouses[i];
+            if (w == null) continue;
+            int wIsland = w.islandId >= 0 ? w.islandId : IslandManager.GetIslandIdAt(w.transform.position);
+            if (wIsland == targetIsland) return true;
         }
-
         return false;
     }
 
-    /// <summary>
-    /// Get the nearest local warehouse to a position.
-    /// </summary>
+    public bool IsOnEnemyIsland(Vector2 position)
+    {
+        int targetIsland = IslandManager.GetIslandIdAt(position);
+        if (targetIsland < 0) return false;
+
+        for (int i = 0; i < enemyWarehouses.Count; i++)
+        {
+            Warehouse w = enemyWarehouses[i];
+            if (w == null) continue;
+            int wIsland = w.islandId >= 0 ? w.islandId : IslandManager.GetIslandIdAt(w.transform.position);
+            if (wIsland == targetIsland) return true;
+        }
+        return false;
+    }
+
+    public bool IsIslandOwnedByLocal(int islandId)
+    {
+        if (islandId < 0) return false;
+        for (int i = 0; i < localWarehouses.Count; i++)
+        {
+            Warehouse w = localWarehouses[i];
+            if (w == null) continue;
+            int wIsland = w.islandId >= 0 ? w.islandId : IslandManager.GetIslandIdAt(w.transform.position);
+            if (wIsland == islandId) return true;
+        }
+        return false;
+    }
+
+    public bool IsIslandOwnedByEnemy(int islandId)
+    {
+        if (islandId < 0) return false;
+        for (int i = 0; i < enemyWarehouses.Count; i++)
+        {
+            Warehouse w = enemyWarehouses[i];
+            if (w == null) continue;
+            int wIsland = w.islandId >= 0 ? w.islandId : IslandManager.GetIslandIdAt(w.transform.position);
+            if (wIsland == islandId) return true;
+        }
+        return false;
+    }
+
     public Warehouse GetNearestLocalWarehouse(Vector2 position)
     {
         Warehouse nearest = null;
         float minDist = float.MaxValue;
-
-        foreach (var warehouse in localWarehouses)
+        for (int i = 0; i < localWarehouses.Count; i++)
         {
-            if (warehouse == null) continue;
-
-            float dist = Vector2.Distance(position, warehouse.transform.position);
-            if (dist < minDist)
-            {
-                minDist = dist;
-                nearest = warehouse;
-            }
+            Warehouse w = localWarehouses[i];
+            if (w == null) continue;
+            float d = Vector2.Distance(position, w.transform.position);
+            if (d < minDist) { minDist = d; nearest = w; }
         }
-
         return nearest;
     }
 
-    /// <summary>
-    /// Get the nearest warehouse (local or enemy) to a position.
-    /// </summary>
     public Warehouse GetNearestWarehouse(Vector2 position, bool localOnly = true)
     {
+        if (localOnly) return GetNearestLocalWarehouse(position);
+
         Warehouse nearest = null;
         float minDist = float.MaxValue;
-
-        var warehouses = localOnly ? localWarehouses : localWarehouses.Concat(enemyWarehouses);
-
-        foreach (var warehouse in warehouses)
+        foreach (Warehouse w in localWarehouses.Concat(enemyWarehouses))
         {
-            if (warehouse == null) continue;
-
-            float dist = Vector2.Distance(position, warehouse.transform.position);
-            if (dist < minDist)
-            {
-                minDist = dist;
-                nearest = warehouse;
-            }
+            if (w == null) continue;
+            float d = Vector2.Distance(position, w.transform.position);
+            if (d < minDist) { minDist = d; nearest = w; }
         }
-
         return nearest;
     }
 
-    /// <summary>
-    /// Get all warehouses on a specific island.
-    /// </summary>
     public List<Warehouse> GetWarehousesOnIsland(Vector2 position)
     {
-        Vector2Int gridPos = new Vector2Int(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.y));
+        int targetIsland = IslandManager.GetIslandIdAt(position);
         List<Warehouse> result = new List<Warehouse>();
+        if (targetIsland < 0) return result;
 
-        var allWarehouses = localWarehouses.Concat(enemyWarehouses);
-        foreach (var warehouse in allWarehouses)
+        foreach (Warehouse w in localWarehouses.Concat(enemyWarehouses))
         {
-            if (warehouse == null) continue;
-
-            Vector2Int whGrid = new Vector2Int(
-                Mathf.RoundToInt(warehouse.transform.position.x),
-                Mathf.RoundToInt(warehouse.transform.position.y)
-            );
-
-            if (IsSameIsland(gridPos, whGrid))
-            {
-                result.Add(warehouse);
-            }
+            if (w == null) continue;
+            int wIsland = w.islandId >= 0 ? w.islandId : IslandManager.GetIslandIdAt(w.transform.position);
+            if (wIsland == targetIsland) result.Add(w);
         }
-
         return result;
     }
 
-    /// <summary>
-    /// Check if a position is on an island with enemy warehouse.
-    /// </summary>
-    public bool IsOnEnemyIsland(Vector2 position)
-    {
-        Vector2Int gridPos = new Vector2Int(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.y));
+    public int GetLocalWarehouseCount() => localWarehouses.Count(w => w != null);
+    public int GetEnemyWarehouseCount() => enemyWarehouses.Count(w => w != null);
 
-        foreach (var warehouse in enemyWarehouses)
-        {
-            if (warehouse == null) continue;
+    public List<Warehouse> GetLocalWarehouses() => localWarehouses.Where(w => w != null).ToList();
+    public List<Warehouse> GetAllWarehouses() => localWarehouses.Concat(enemyWarehouses).Where(w => w != null).ToList();
 
-            Vector2Int whGrid = new Vector2Int(
-                Mathf.RoundToInt(warehouse.transform.position.x),
-                Mathf.RoundToInt(warehouse.transform.position.y)
-            );
-
-            if (IsSameIsland(gridPos, whGrid))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private bool IsSameIsland(Vector2Int pos1, Vector2Int pos2)
-    {
-        // Beide müssen Land sein
-        if (!IslandManager.IsLand(pos1) || !IslandManager.IsLand(pos2))
-        {
-            return false;
-        }
-
-        // Einfache Distanzprüfung für Inselzugehörigkeit
-        // Bei größeren Inseln sollte ein echter Pfadfindungsalgorithmus verwendet werden
-        float dist = Vector2Int.Distance(pos1, pos2);
-
-        // Wenn nah beieinander, wahrscheinlich gleiche Insel
-        // Dies ist eine vereinfachte Heuristik
-        return dist < 60f;
-    }
-
-    /// <summary>
-    /// Get total count of local warehouses.
-    /// </summary>
-    public int GetLocalWarehouseCount()
-    {
-        return localWarehouses.Count(w => w != null);
-    }
-
-    /// <summary>
-    /// Get all local warehouses.
-    /// </summary>
-    public List<Warehouse> GetLocalWarehouses()
-    {
-        return new List<Warehouse>(localWarehouses.Where(w => w != null));
-    }
-
-    /// <summary>
-    /// Handle warehouse capture - transfer ownership and resources.
-    /// </summary>
     public void TransferWarehouseOwnership(Warehouse warehouse, int newOwnerPlayerId)
     {
         if (warehouse == null) return;
+        localWarehouses.Remove(warehouse);
+        enemyWarehouses.Remove(warehouse);
 
-        // Remove from old list
-        if (warehouse.isLocal)
-        {
-            localWarehouses.Remove(warehouse);
-        }
-        else
-        {
-            enemyWarehouses.Remove(warehouse);
-        }
+        warehouse.ownerActorNumber = newOwnerPlayerId;
+        warehouse.isLocal = newOwnerPlayerId == NetEvents.LocalActorNumber;
 
-        // Update ownership
-        warehouse.isLocal = false;
-
-        // Add to new owner's list
-        // Note: This is simplified - in multiplayer you'd need proper player ID tracking
-        enemyWarehouses.Add(warehouse);
-
-        Debug.Log($"[WarehouseManager] Warehouse captured by player {newOwnerPlayerId}");
+        if (warehouse.isLocal) localWarehouses.Add(warehouse);
+        else enemyWarehouses.Add(warehouse);
     }
 }

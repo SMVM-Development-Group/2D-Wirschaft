@@ -1,744 +1,559 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UI;
-using TMPro;
 using UnityEngine.InputSystem;
-using System.Collections.Generic;
+using TMPro;
 
 /// <summary>
-/// Ship Cargo UI Panel - im Stil des BuildingInfoPanel (rechts eingeschoben).
-/// Zeigt Schiffs-Slots und 3 Lade-Buttons: Soldaten, Bauarbeiter, Material.
+/// Overhauled Ship Cargo, Crew, Combat & Sailing Panel.
+/// Fixes & Improvements:
+/// - Exact offscreen hide coordinate (no 40px edge peeking!)
+/// - Adds the missing "Material laden" button with scrollable resource selection modal (ScrollRect!)
+/// - Fixes material load stack calculation (freeSlots * 16 instead of freeSlots!)
+/// - Clicking any loaded cargo slot immediately unloads that slot!
+/// - Live Ship HP bar & Military Ship cannon status badge
+/// - Auto-hides cleanly if the ship is destroyed/sunk!
 /// </summary>
 public class ShipCargoUI : MonoBehaviour
 {
-    public static ShipCargoUI Instance { get; private set; }
+    public static ShipCargoUI Instance;
 
-    // ── Stil-Farben (identisch zu BuildingInfoPanel) ─────────────────────
-    private readonly Color bgColor     = new Color(0.10f, 0.06f, 0.02f, 0.97f);
-    private readonly Color borderColor = new Color(0.72f, 0.52f, 0.18f, 1.00f);
-    private readonly Color labelColor  = new Color(0.90f, 0.78f, 0.52f, 0.85f);
-    private readonly Color valueColor  = new Color(1.00f, 0.95f, 0.75f, 1.00f);
-    private readonly Color btnNeutral  = new Color(0.25f, 0.42f, 0.18f, 1.00f);
-    private readonly Color slotColor   = new Color(0.22f, 0.15f, 0.08f, 1f);
-
-    // ── Panel-Objekte ────────────────────────────────────────────────────
-    private GameObject panelRoot;
-    private RectTransform rootRT;
-    private TextMeshProUGUI txtName;
-    private TextMeshProUGUI txtCrew;
-    private TextMeshProUGUI txtCapacity;
-    private Transform slotContainer;
-    private GameObject itemSlotPrefab;
-
-    // ── Sub-UI ───────────────────────────────────────────────────────────
-    private GameObject subUIRoot;
-    private TextMeshProUGUI subUITitle;
-    private Transform subUIContent;
-    private Button subUIClose;
-
-    // ── Animation ────────────────────────────────────────────────────────
-    private float targetPosX = 480f;
-    private float currentPosX = 480f;
-    private const float AnimSpeed = 12f;
-    private bool isPanelActive = false;
-
-    // ── State ────────────────────────────────────────────────────────────
     private Ship currentShip;
-    private List<GameObject> slotObjects = new List<GameObject>();
+    private RectTransform panelRoot;
+    private float currentPosX;
+    private float targetPosX;
+    private bool isOpen;
+    private float refreshTimer;
 
-    // ────────────────────────────────────────────────────────────────────
+    private const float PanelWidth = 440f;
+    private const float HiddenPosX = 470f;
+    private const float VisiblePosX = -16f;
+
+    private TextMeshProUGUI txtShipName;
+    private TextMeshProUGUI txtShipRole;
+    private Image hpFill;
+    private TextMeshProUGUI txtHP;
+    private TextMeshProUGUI txtCrewStatus;
+    private TextMeshProUGUI txtCapacity;
+    private RectTransform slotsContainer;
+
+    // Sub-modal for choosing Soldier Type or Material to load
+    private GameObject subModalRoot;
+    private TextMeshProUGUI subModalTitle;
+    private RectTransform subModalContent;
+
+    public bool IsVisible => isOpen;
+
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
+    }
+
+    private void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
     }
 
     private void Start()
     {
-        if (panelRoot == null) BuildPanel();
-        if (rootRT != null)
-        {
-            if (!isPanelActive)
-            {
-                currentPosX = 480f;
-                targetPosX = 480f;
-            }
-            rootRT.anchoredPosition = new Vector2(currentPosX, 0f);
-        }
-        if (!isPanelActive) panelRoot.SetActive(false);
+        EnsureUI();
     }
-
-    private void Update()
-    {
-        currentPosX = Mathf.Lerp(currentPosX, targetPosX, Time.deltaTime * AnimSpeed);
-        if (rootRT != null)
-            rootRT.anchoredPosition = new Vector2(currentPosX, 0f);
-
-        if (!isPanelActive && currentPosX >= 470f)
-        {
-            currentShip = null;
-            panelRoot.SetActive(false);
-            return;
-        }
-
-        if (currentShip != null && isPanelActive)
-        {
-            UpdateCrewStatus();
-            UpdateCapacityDisplay();
-        }
-
-        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
-            HideShipUI();
-    }
-
-    // ── API ──────────────────────────────────────────────────────────────
 
     public void ShowShipUI(Ship ship)
     {
         if (ship == null) return;
+        EnsureUI();
+        if (panelRoot == null) return;
 
-        if (panelRoot == null)
+        if (currentShip != null)
         {
-            BuildPanel();
-            panelRoot.SetActive(false);
+            currentShip.OnCargoChanged -= RefreshAll;
+            currentShip.SetSelected(false);
         }
 
         currentShip = ship;
+        currentShip.SetSelected(true);
+        currentShip.OnCargoChanged += RefreshAll;
 
-        if (!ship.HasCrew())
-        {
-            ship.AssignFirstAvailableVillager();
-        }
-
-        isPanelActive = true;
-        subUIRoot?.SetActive(false);
-        panelRoot.SetActive(true);
-
-        if (currentPosX >= 470f) currentPosX = 480f;
-        targetPosX = -30f;
-
-        if (txtName != null) txtName.text = ship.GetShipName().ToUpper();
-        UpdateCrewStatus();
-        UpdateCapacityDisplay();
-        RefreshSlots();
+        isOpen = true;
+        targetPosX = VisiblePosX;
+        panelRoot.gameObject.SetActive(true);
+        HideSubModal();
+        RefreshAll();
     }
 
     public void HideShipUI()
     {
-        targetPosX = 480f;
-        isPanelActive = false;
-        subUIRoot?.SetActive(false);
-    }
-
-    public bool IsVisible => isPanelActive;
-
-    // ── Panel bauen ──────────────────────────────────────────────────────
-
-    private void BuildPanel()
-    {
-        Canvas canvas = FindAnyObjectByType<Canvas>();
-        if (canvas == null)
+        if (currentShip != null)
         {
-            var cGO = new GameObject("ShipCargo_Canvas");
-            canvas = cGO.AddComponent<Canvas>();
-            canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.sortingOrder = 20;
-            cGO.AddComponent<CanvasScaler>().uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            cGO.GetComponent<CanvasScaler>().referenceResolution = new Vector2(1920, 1080);
-            cGO.AddComponent<GraphicRaycaster>();
+            currentShip.OnCargoChanged -= RefreshAll;
+            currentShip.SetSelected(false);
+            currentShip = null;
         }
 
-        panelRoot = MakeImage("ShipCargoPanel", canvas.transform, borderColor);
-        rootRT = panelRoot.GetComponent<RectTransform>();
-        rootRT.anchorMin = new Vector2(1f, 0.5f);
-        rootRT.anchorMax = new Vector2(1f, 0.5f);
-        rootRT.pivot = new Vector2(1f, 0.5f);
-        rootRT.sizeDelta = new Vector2(520f, 640f);
-
-        var outline = panelRoot.AddComponent<Outline>();
-        outline.effectColor = new Color(0, 0, 0, 0.6f);
-        outline.effectDistance = new Vector2(4f, -4f);
-
-        var inner = MakeImage("InnerBG", panelRoot.transform, bgColor);
-        var innerRT = inner.GetComponent<RectTransform>();
-        innerRT.anchorMin = Vector2.zero; innerRT.anchorMax = Vector2.one;
-        innerRT.offsetMin = new Vector2(3, 3); innerRT.offsetMax = new Vector2(-3, -3);
-
-        var vl = inner.AddComponent<VerticalLayoutGroup>();
-        vl.padding = new RectOffset(16, 16, 16, 16);
-        vl.spacing = 10f;
-        vl.childAlignment = TextAnchor.UpperLeft;
-        vl.childForceExpandWidth = true;
-        vl.childForceExpandHeight = false;
-
-        // Header
-        var headerRow = MakeLayoutRow("HeaderRow", inner.transform, 0f, 40f);
-        txtName = MakeTMP("ShipName", headerRow.transform, "", 20f, FontStyles.Bold, valueColor, TextAlignmentOptions.Left);
-        var nameLE = txtName.gameObject.AddComponent<LayoutElement>();
-        nameLE.flexibleWidth = 1f;
-
-        var btnClose = MakeButton("CloseBtn", headerRow.transform, "✕", new Color(0.65f, 0.10f, 0.08f, 1f), 34f, 34f, 16f);
-        btnClose.onClick.AddListener(HideShipUI);
-
-        MakeDivider(inner.transform);
-
-        // Crew & Capacity
-        txtCrew = MakeTMP("CrewStatus", inner.transform, "", 15f, FontStyles.Normal, labelColor);
-        AddLE(txtCrew.gameObject, minH: 24f);
-
-        txtCapacity = MakeTMP("Capacity", inner.transform, "", 15f, FontStyles.Normal, labelColor);
-        AddLE(txtCapacity.gameObject, minH: 24f);
-
-        MakeDivider(inner.transform);
-
-        // Slot container (GridLayoutGroup)
-        var slotRow = new GameObject("SlotRow", typeof(RectTransform));
-        slotRow.transform.SetParent(inner.transform, false);
-        var slotVL = slotRow.AddComponent<VerticalLayoutGroup>();
-        slotVL.spacing = 4f;
-        slotVL.childAlignment = TextAnchor.UpperLeft;
-        slotVL.childForceExpandWidth = true;
-        slotVL.childForceExpandHeight = false;
-        AddLE(slotRow, minH: 140f, flexW: 1f, flexH: 1f);
-
-        var slotContGO = new GameObject("Slots", typeof(RectTransform));
-        slotContGO.transform.SetParent(slotRow.transform, false);
-        var slotGrid = slotContGO.AddComponent<GridLayoutGroup>();
-        slotGrid.cellSize = new Vector2(60f, 60f);
-        slotGrid.spacing = new Vector2(4f, 4f);
-        slotGrid.constraint = GridLayoutGroup.Constraint.Flexible;
-        slotGrid.childAlignment = TextAnchor.UpperLeft;
-        slotGrid.startCorner = GridLayoutGroup.Corner.UpperLeft;
-        slotGrid.startAxis = GridLayoutGroup.Axis.Horizontal;
-        var slotLE = slotContGO.AddComponent<LayoutElement>();
-        slotLE.flexibleWidth = 1f;
-        slotLE.flexibleHeight = 1f;
-        slotLE.minHeight = 64f;
-        slotContainer = slotContGO.transform;
-
-        // Spacer
-        var spacer = new GameObject("Spacer", typeof(RectTransform));
-        spacer.transform.SetParent(inner.transform, false);
-        spacer.AddComponent<LayoutElement>().flexibleHeight = 1f;
-
-        MakeDivider(inner.transform);
-
-        // Action Buttons Row
-        var btnRow = MakeLayoutRow("BtnRow", inner.transform, 8f, 44f);
-
-        var btnSoldiers = MakeButton("SoldiersBtn", btnRow.transform, "Soldaten", btnNeutral, 140f, 40f, 13f);
-        btnSoldiers.onClick.AddListener(OnLoadSoldiersClicked);
-
-        var btnBuilders = MakeButton("BuildersBtn", btnRow.transform, "Bauarbeiter", btnNeutral, 140f, 40f, 13f);
-        btnBuilders.onClick.AddListener(OnLoadBuildersClicked);
-
-        MakeDivider(inner.transform);
-
-        // Sail + Unload buttons
-        var actionRow = MakeLayoutRow("ActionRow", inner.transform, 8f, 44f);
-
-        var btnSail = MakeButton("SailBtn", actionRow.transform, "Segeln", btnNeutral, 140f, 40f, 14f);
-        btnSail.onClick.AddListener(OnSailButtonClicked);
-
-        var btnUnload = MakeButton("UnloadBtn", actionRow.transform, "Entladen", btnNeutral, 140f, 40f, 13f);
-        btnUnload.onClick.AddListener(OnUnloadClicked);
-
-        // Item-Slot Prefab
-        itemSlotPrefab = new GameObject("ItemSlotTemplate");
-        itemSlotPrefab.transform.SetParent(panelRoot.transform, false);
-        itemSlotPrefab.SetActive(false);
-        var slotRT = itemSlotPrefab.AddComponent<RectTransform>();
-        slotRT.sizeDelta = new Vector2(60f, 60f);
-        var slotImg = itemSlotPrefab.AddComponent<Image>();
-        slotImg.color = slotColor;
-        var slotOutline2 = itemSlotPrefab.AddComponent<Outline>();
-        slotOutline2.effectColor = borderColor;
-        slotOutline2.effectDistance = new Vector2(2f, -2f);
-        var slotLE2 = itemSlotPrefab.AddComponent<LayoutElement>();
-        slotLE2.preferredWidth = 60;
-        slotLE2.preferredHeight = 60;
-
-        // Sub-UI (overlay)
-        BuildSubUI(canvas.transform);
-
-        Debug.Log("[ShipCargoUI] Panel erstellt.");
+        HideSubModal();
+        isOpen = false;
+        targetPosX = HiddenPosX;
     }
 
-    private void BuildSubUI(Transform canvasParent)
+    public void NotifyShipDestroyed(Ship ship)
     {
-        subUIRoot = MakeImage("SubUI_Overlay", canvasParent, new Color(0, 0, 0, 0.5f));
-        var subRT = subUIRoot.GetComponent<RectTransform>();
-        subRT.anchorMin = Vector2.zero; subRT.anchorMax = Vector2.one;
-        subRT.sizeDelta = Vector2.zero;
-        subUIRoot.SetActive(false);
-
-        var subFrame = MakeImage("SubUI_Frame", subUIRoot.transform, bgColor);
-        var frameRT = subFrame.GetComponent<RectTransform>();
-        frameRT.anchorMin = new Vector2(0.5f, 0.5f);
-        frameRT.anchorMax = new Vector2(0.5f, 0.5f);
-        frameRT.pivot = new Vector2(0.5f, 0.5f);
-        frameRT.sizeDelta = new Vector2(400f, 300f);
-
-        var frameVL = subFrame.AddComponent<VerticalLayoutGroup>();
-        frameVL.padding = new RectOffset(16, 16, 16, 16);
-        frameVL.spacing = 10f;
-        frameVL.childAlignment = TextAnchor.UpperCenter;
-        frameVL.childForceExpandWidth = true;
-
-        var headerRow = MakeLayoutRow("SubHeader", subFrame.transform, 0f, 36f);
-        subUITitle = MakeTMP("SubTitle", headerRow.transform, "", 18f, FontStyles.Bold, valueColor, TextAlignmentOptions.Left);
-        AddLE(subUITitle.gameObject, flexW: 1f);
-        subUIClose = MakeButton("SubClose", headerRow.transform, "✕", new Color(0.65f, 0.10f, 0.08f, 1f), 30f, 30f, 14f);
-        subUIClose.onClick.AddListener(() => subUIRoot.SetActive(false));
-
-        MakeDivider(subFrame.transform);
-
-        subUIContent = new GameObject("SubContent", typeof(RectTransform)).transform;
-        subUIContent.SetParent(subFrame.transform, false);
-        var contentVL = subUIContent.gameObject.AddComponent<VerticalLayoutGroup>();
-        contentVL.spacing = 6f;
-        contentVL.childAlignment = TextAnchor.UpperCenter;
-        contentVL.childForceExpandWidth = true;
-        contentVL.childForceExpandHeight = false;
-        AddLE(subUIContent.gameObject, flexW: 1f, flexH: 1f);
+        if (currentShip == ship) HideShipUI();
     }
 
-    // ── Slots ────────────────────────────────────────────────────────────
-
-    private void RefreshSlots()
+    private void Update()
     {
-        foreach (var s in slotObjects) Destroy(s);
-        slotObjects.Clear();
+        if (panelRoot == null) return;
 
-        if (currentShip == null || slotContainer == null) return;
-
-        foreach (var slot in currentShip.slots)
+        if (isOpen && currentShip == null)
         {
-            CreateSlotUI(slot);
-        }
-    }
-
-    private void CreateSlotUI(ShipSlot slot)
-    {
-        if (itemSlotPrefab == null) return;
-
-        var obj = Instantiate(itemSlotPrefab, slotContainer);
-        obj.SetActive(true);
-
-        if (slot.IsEmpty)
-        {
-            obj.name = "EmptySlot";
-            obj.GetComponent<Image>().color = new Color(0.15f, 0.1f, 0.05f, 0.6f);
-            var dash = MakeTMP("Dash", obj.transform, "-", 18f, FontStyles.Normal, new Color(0.5f, 0.5f, 0.5f, 0.5f), TextAlignmentOptions.Center);
-            var dRT = dash.GetComponent<RectTransform>();
-            dRT.anchorMin = Vector2.zero; dRT.anchorMax = Vector2.one;
-            dRT.sizeDelta = Vector2.zero;
-        }
-        else
-        {
-            string label = "";
-            Color labelColor = valueColor;
-            Sprite iconSprite = null;
-
-            if (slot.content == ShipSlot.SlotContent.Material)
-            {
-                obj.name = $"Mat_{slot.resourceId}";
-                label = slot.amount.ToString();
-                iconSprite = LoadOverlaySprite(slot.resourceId);
-            }
-            else if (slot.content == ShipSlot.SlotContent.Builder)
-            {
-                obj.name = "Builder";
-                label = "👷";
-                labelColor = Color.yellow;
-                iconSprite = LoadBuilderSprite();
-            }
-            else if (slot.content == ShipSlot.SlotContent.Soldier)
-            {
-                obj.name = $"Soldier_{slot.soldierType}";
-                label = slot.soldierType.ToString().Substring(0, 2);
-                labelColor = Color.red;
-                iconSprite = LoadSoldierSprite(slot.soldierType);
-            }
-
-            if (iconSprite != null)
-            {
-                var iconGO = new GameObject("SlotIcon", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-                iconGO.transform.SetParent(obj.transform, false);
-                var iconImg = iconGO.GetComponent<Image>();
-                iconImg.sprite = iconSprite;
-                iconImg.preserveAspect = true;
-                var iRT = iconGO.GetComponent<RectTransform>();
-                iRT.anchorMin = new Vector2(0f, 0.3f);
-                iRT.anchorMax = new Vector2(1f, 1f);
-                iRT.offsetMin = Vector2.zero;
-                iRT.offsetMax = Vector2.zero;
-            }
-
-            var txt = MakeTMP("Content", obj.transform, label, 14f, FontStyles.Bold, labelColor, TextAlignmentOptions.Center);
-            var tRT = txt.GetComponent<RectTransform>();
-            tRT.anchorMin = Vector2.zero; tRT.anchorMax = Vector2.one;
-            tRT.sizeDelta = Vector2.zero;
-
-            var btn = obj.AddComponent<Button>();
-            btn.targetGraphic = obj.GetComponent<Image>();
-            var colors = btn.colors;
-            colors.highlightedColor = new Color(0.5f, 0.8f, 1f, 1f);
-            btn.colors = colors;
+            HideShipUI();
         }
 
-        slotObjects.Add(obj);
-    }
-
-    // ── Sub-UI: Soldaten ─────────────────────────────────────────────────
-
-    private void OnLoadSoldiersClicked()
-    {
-        if (currentShip == null || !currentShip.HasFreeSlot()) return;
-        ShowSubUI("Soldaten einladen", (content) =>
+        if (panelRoot.gameObject.activeSelf)
         {
-            foreach (SoldierType type in System.Enum.GetValues(typeof(SoldierType)))
+            currentPosX = Mathf.Lerp(currentPosX, targetPosX, Mathf.Min(1f, Time.unscaledDeltaTime * 15f));
+            panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+
+            if (!isOpen && Mathf.Abs(currentPosX - HiddenPosX) < 4f)
             {
-                var row = MakeLayoutRow($"Row_{type}", content, 6f, 36f);
-                var lbl = MakeTMP("Label", row.transform, type.ToString(), 14f, FontStyles.Normal, valueColor, TextAlignmentOptions.Left);
-                AddLE(lbl.gameObject, flexW: 1f);
-                var btn = MakeButton("LoadBtn", row.transform, "Laden", btnNeutral, 100f, 32f, 12f);
-                var capturedType = type;
-                btn.onClick.AddListener(() =>
-                {
-                    if (currentShip != null && currentShip.TryLoadSoldier(capturedType))
-                    {
-                        RefreshSlots();
-                        UpdateCapacityDisplay();
-                        subUIRoot.SetActive(false);
-                    }
-                });
+                currentPosX = HiddenPosX;
+                panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+                panelRoot.gameObject.SetActive(false);
+                return;
             }
-        });
-    }
+        }
 
-    // ── Sub-UI: Bauarbeiter ──────────────────────────────────────────────
+        if (!isOpen || currentShip == null) return;
 
-    private void OnLoadBuildersClicked()
-    {
-        if (currentShip == null || !currentShip.HasFreeSlot()) return;
-        ShowSubUI("Bauarbeiter einladen", (content) =>
+        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame &&
+            !UITheme.IsTypingInInputField() &&
+            (Player_UI.Instance == null || !Player_UI.Instance.IsBlockingModalOpen))
         {
-            var lbl = MakeTMP("Info", content, "Baumeister ins Schiff setzen?", 14f, FontStyles.Normal, valueColor, TextAlignmentOptions.Center);
-            AddLE(lbl.gameObject, minH: 40f);
-            var btn = MakeButton("LoadBtn", content, "1 Bauarbeiter einladen", btnNeutral, 250f, 36f, 13f);
-            btn.onClick.AddListener(() =>
-            {
-                if (currentShip != null && currentShip.TryLoadBuilder())
-                {
-                    RefreshSlots();
-                    UpdateCapacityDisplay();
-                    subUIRoot.SetActive(false);
-                }
-            });
-        });
-    }
-
-    // ── Sub-UI: Material ─────────────────────────────────────────────────
-
-    private void OnLoadMaterialsClicked()
-    {
-        if (currentShip == null || !currentShip.HasFreeSlot()) return;
-        ShowSubUI("Material einladen", (content) =>
-        {
-            string[] resources = { "holz", "stein", "eisen", "gold", "weizen", "fruechte", "wüstenfrucht", "fleisch" };
-            foreach (var res in resources)
-            {
-                var row = MakeLayoutRow($"Row_{res}", content, 4f, 34f);
-
-                Sprite resIcon = LoadOverlaySprite(res);
-                if (resIcon != null)
-                {
-                    var iconGO = new GameObject("Icon", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-                    iconGO.transform.SetParent(row.transform, false);
-                    var iconImg = iconGO.GetComponent<Image>();
-                    iconImg.sprite = resIcon;
-                    iconImg.preserveAspect = true;
-                    var iconLE = iconGO.AddComponent<LayoutElement>();
-                    iconLE.preferredWidth = 24f;
-                    iconLE.preferredHeight = 24f;
-                }
-
-                var lbl = MakeTMP("Label", row.transform, res, 13f, FontStyles.Normal, valueColor, TextAlignmentOptions.Left);
-                AddLE(lbl.gameObject, flexW: 1f);
-
-                int playerAmount = Player_UI.Instance != null ? Player_UI.Instance.GetResource(res) : 0;
-                var amt = MakeTMP("Amt", row.transform, $"({playerAmount})", 12f, FontStyles.Normal, labelColor, TextAlignmentOptions.Right);
-                AddLE(amt.gameObject, minW: 40f);
-
-                var input = MakeInputField("Amount", row.transform, "1", 50f, 28f);
-
-                var btn = MakeButton("LoadBtn", row.transform, "Laden", btnNeutral, 60f, 28f, 11f);
-                var capturedRes = res;
-                btn.onClick.AddListener(() =>
-                {
-                    int amount = 1;
-                    if (!string.IsNullOrEmpty(input.text))
-                        int.TryParse(input.text, out amount);
-                    if (amount < 1) amount = 1;
-
-                    if (currentShip != null && ResourceManager.Instance != null)
-                    {
-                        int freeSlots = currentShip.GetFreeSlotCount();
-                        int toLoad = Mathf.Min(amount, freeSlots);
-
-                        if (ResourceManager.Instance.HasResource(capturedRes, toLoad) && toLoad > 0)
-                        {
-                            ResourceManager.Instance.SpendResource(capturedRes, toLoad);
-                            currentShip.TryLoadMaterial(capturedRes, toLoad);
-                            RefreshSlots();
-                            UpdateCapacityDisplay();
-                            subUIRoot.SetActive(false);
-                        }
-                    }
-                });
-            }
-        });
-    }
-
-    // ── Sub-UI Helper ────────────────────────────────────────────────────
-
-    private void ShowSubUI(string title, System.Action<Transform> buildContent)
-    {
-        if (subUIRoot == null) return;
-        subUITitle.text = title;
-
-        // Clear old content
-        foreach (Transform child in subUIContent)
-            Destroy(child.gameObject);
-
-        buildContent(subUIContent);
-        subUIRoot.SetActive(true);
-    }
-
-    // ── Button Handler ───────────────────────────────────────────────────
-
-    private void OnSailButtonClicked()
-    {
-        if (currentShip == null) return;
-        if (!currentShip.HasCrew())
-        {
-            NotificationManager.Instance?.Notify("ship_no_crew",
-                "Ein Schiff braucht einen Dorfbewohner!", 5f);
+            if (subModalRoot != null && subModalRoot.activeSelf) HideSubModal();
+            else HideShipUI();
             return;
         }
-        HideShipUI();
 
-        ShipSailingMode sailing = ShipSailingMode.Instance;
-        if (sailing == null)
+        refreshTimer += Time.unscaledDeltaTime;
+        if (refreshTimer >= 0.35f)
         {
-            GameObject go = new GameObject("ShipSailingMode");
-            sailing = go.AddComponent<ShipSailingMode>();
+            refreshTimer = 0f;
+            RefreshHeaderStatsOnly();
         }
-        sailing.EnableSailingMode(currentShip);
     }
 
-    private void OnUnloadClicked()
+    // ── UI Construction ──────────────────────────────────────────────────────
+
+    private void EnsureUI()
+    {
+        if (panelRoot != null) return;
+
+        Transform sideParent = Player_UI.Instance != null ? Player_UI.Instance.LayerSidePanels : null;
+        Transform modalParent = Player_UI.Instance != null ? Player_UI.Instance.LayerModals : null;
+        if (sideParent == null)
+        {
+            Canvas canvas = FindAnyObjectByType<Canvas>();
+            if (canvas == null) return;
+            sideParent = canvas.transform;
+            modalParent = canvas.transform;
+        }
+
+        panelRoot = UITheme.CreateRect("ShipCargoPanel", sideParent);
+        panelRoot.anchorMin = new Vector2(1f, 1f);
+        panelRoot.anchorMax = new Vector2(1f, 1f);
+        panelRoot.pivot = new Vector2(1f, 1f);
+        panelRoot.sizeDelta = new Vector2(PanelWidth, 650f);
+        currentPosX = HiddenPosX;
+        targetPosX = HiddenPosX;
+        panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+
+        Image bg = UITheme.ApplyPanelStyle(panelRoot.gameObject, UITheme.PanelBg, UITheme.BorderGold);
+        bg.raycastTarget = true;
+
+        VerticalLayoutGroup vlg = panelRoot.gameObject.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(18, 18, 16, 16);
+        vlg.spacing = 10f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        // Header
+        RectTransform hdr = UITheme.CreateRect("Header", panelRoot);
+        hdr.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+        HorizontalLayoutGroup hhlg = hdr.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hhlg.spacing = 8f;
+        hhlg.childControlWidth = true;
+        hhlg.childControlHeight = true;
+
+        RectTransform titleCol = UITheme.CreateRect("TitleCol", hdr);
+        titleCol.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+        VerticalLayoutGroup tvlg = titleCol.gameObject.AddComponent<VerticalLayoutGroup>();
+        tvlg.childControlWidth = true;
+        tvlg.childControlHeight = true;
+
+        txtShipName = UITheme.CreateText(titleCol, "ShipName", "Schiff", 20f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        txtShipRole = UITheme.CreateText(titleCol, "ShipRole", "Handelsschiff", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+
+        Button closeBtn = UITheme.CreateButton(hdr, "Close", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 15f, HideShipUI);
+        closeBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 34f;
+
+        // HP Bar
+        RectTransform hpBg = UITheme.CreateRect("ShipHPBG", panelRoot);
+        hpBg.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
+        UITheme.ApplyPanelStyle(hpBg.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+
+        RectTransform hpFillRT = UITheme.CreateRect("Fill", hpBg);
+        hpFillRT.anchorMin = Vector2.zero;
+        hpFillRT.anchorMax = Vector2.one;
+        hpFillRT.offsetMin = new Vector2(2f, 2f);
+        hpFillRT.offsetMax = new Vector2(-2f, -2f);
+        hpFill = hpFillRT.gameObject.AddComponent<Image>();
+        hpFill.sprite = UITheme.RoundedSmallSprite;
+        hpFill.type = Image.Type.Filled;
+        hpFill.fillMethod = Image.FillMethod.Horizontal;
+        hpFill.color = UITheme.AccentGreenHi;
+
+        txtHP = UITheme.CreateText(hpBg, "HP", "200 / 200 HP", 12f, UITheme.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
+        txtHP.rectTransform.anchorMin = Vector2.zero;
+        txtHP.rectTransform.anchorMax = Vector2.one;
+        txtHP.rectTransform.offsetMin = Vector2.zero;
+        txtHP.rectTransform.offsetMax = Vector2.zero;
+
+        // Crew & Capacity
+        txtCrewStatus = UITheme.CreateText(panelRoot, "Crew", "Besatzung: Bereit", 13f, UITheme.TextPositive, TextAlignmentOptions.MidlineLeft);
+        txtCrewStatus.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+        txtCapacity = UITheme.CreateText(panelRoot, "Capacity", "Laderaum: 0 / 8 Slots (Klick auf Slot = Entladen)", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        txtCapacity.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+        // Cargo Grid inside ScrollRect
+        RectTransform gridScroll = UITheme.CreateRect("CargoScroll", panelRoot);
+        LayoutElement gridLe = gridScroll.gameObject.AddComponent<LayoutElement>();
+        gridLe.flexibleHeight = 1f;
+        gridLe.minHeight = 220f;
+        UITheme.ApplyPanelStyle(gridScroll.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+        gridScroll.gameObject.AddComponent<RectMask2D>();
+
+        ScrollRect gsr = gridScroll.gameObject.AddComponent<ScrollRect>();
+        gsr.horizontal = false;
+        gsr.vertical = true;
+        gsr.scrollSensitivity = 25f;
+
+        slotsContainer = UITheme.CreateRect("SlotsGrid", gridScroll);
+        slotsContainer.anchorMin = new Vector2(0f, 1f);
+        slotsContainer.anchorMax = new Vector2(1f, 1f);
+        slotsContainer.pivot = new Vector2(0.5f, 1f);
+        slotsContainer.anchoredPosition = Vector2.zero;
+        slotsContainer.sizeDelta = Vector2.zero;
+
+        GridLayoutGroup glg = slotsContainer.gameObject.AddComponent<GridLayoutGroup>();
+        glg.cellSize = new Vector2(88f, 64f);
+        glg.spacing = new Vector2(8f, 8f);
+        glg.padding = new RectOffset(10, 10, 10, 10);
+        glg.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+        glg.constraintCount = 4;
+
+        slotsContainer.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        gsr.viewport = gridScroll;
+        gsr.content = slotsContainer;
+
+        // Load Buttons Row (ALL 3: Soldiers, Builders, Material!)
+        RectTransform loadRow = UITheme.CreateRect("LoadButtonsRow", panelRoot);
+        loadRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+        HorizontalLayoutGroup lhlg = loadRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        lhlg.spacing = 8f;
+        lhlg.childControlWidth = true;
+        lhlg.childControlHeight = true;
+        lhlg.childForceExpandWidth = true;
+
+        UITheme.CreateButton(loadRow, "LoadSoldiersBtn", "+ Soldaten", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, OpenLoadSoldierModal);
+        UITheme.CreateButton(loadRow, "LoadBuilderBtn", "+ Bauarbeiter", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, OnLoadBuilderClicked);
+        UITheme.CreateButton(loadRow, "LoadMatBtn", "+ Material", UITheme.ButtonGold, UITheme.BorderGold, 13f, OpenLoadMaterialModal);
+
+        // Action Row (Sail + Unload All)
+        RectTransform actRow = UITheme.CreateRect("ActionRow", panelRoot);
+        actRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+        HorizontalLayoutGroup ahlg = actRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        ahlg.spacing = 10f;
+        ahlg.childControlWidth = true;
+        ahlg.childControlHeight = true;
+        ahlg.childForceExpandWidth = true;
+
+        UITheme.CreateButton(actRow, "SailBtn", "SEGELN", UITheme.AccentBlue, UITheme.BorderGold, 15f, OnSailClicked);
+        UITheme.CreateButton(actRow, "UnloadAllBtn", "ALLES AUSLADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 14f, OnUnloadAllClicked);
+
+        panelRoot.gameObject.SetActive(false);
+
+        // Build Sub-Modal for Soldier / Material Loading
+        BuildSubModal(modalParent);
+    }
+
+    private void BuildSubModal(Transform parent)
+    {
+        RectTransform root = UITheme.CreateRect("ShipSubModal_Root", parent);
+        subModalRoot = root.gameObject;
+        root.anchorMin = Vector2.zero;
+        root.anchorMax = Vector2.one;
+        root.offsetMin = Vector2.zero;
+        root.offsetMax = Vector2.zero;
+
+        Image dim = subModalRoot.AddComponent<Image>();
+        dim.color = UITheme.BackdropDim;
+        Button bgBtn = subModalRoot.AddComponent<Button>();
+        bgBtn.transition = Selectable.Transition.None;
+        bgBtn.onClick.AddListener(HideSubModal);
+
+        RectTransform win = UITheme.CreateRect("SubModalWindow", root);
+        win.anchorMin = new Vector2(0.5f, 0.5f);
+        win.anchorMax = new Vector2(0.5f, 0.5f);
+        win.pivot = new Vector2(0.5f, 0.5f);
+        win.sizeDelta = new Vector2(440f, 420f);
+        Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
+        winImg.raycastTarget = true;
+
+        subModalTitle = UITheme.CreateText(win, "SubTitle", "LADEN", 18f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        subModalTitle.rectTransform.anchorMin = new Vector2(0f, 1f);
+        subModalTitle.rectTransform.anchorMax = new Vector2(1f, 1f);
+        subModalTitle.rectTransform.pivot = new Vector2(0.5f, 1f);
+        subModalTitle.rectTransform.anchoredPosition = new Vector2(0f, -14f);
+        subModalTitle.rectTransform.sizeDelta = new Vector2(-40f, 28f);
+
+        Button closeBtn = UITheme.CreateButton(win, "CloseSub", "X", UITheme.ButtonDanger, UITheme.BorderSubtle, 14f, HideSubModal);
+        RectTransform cRT = closeBtn.GetComponent<RectTransform>();
+        cRT.anchorMin = new Vector2(1f, 1f);
+        cRT.anchorMax = new Vector2(1f, 1f);
+        cRT.pivot = new Vector2(1f, 1f);
+        cRT.anchoredPosition = new Vector2(-12f, -12f);
+        cRT.sizeDelta = new Vector2(30f, 30f);
+
+        // Scrollable list inside SubModal (fixes 8-row overflow!)
+        RectTransform scrollRT = UITheme.CreateRect("SubScroll", win);
+        scrollRT.anchorMin = Vector2.zero;
+        scrollRT.anchorMax = Vector2.one;
+        scrollRT.offsetMin = new Vector2(16f, 16f);
+        scrollRT.offsetMax = new Vector2(-16f, -52f);
+        UITheme.ApplyPanelStyle(scrollRT.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+        scrollRT.gameObject.AddComponent<RectMask2D>();
+
+        ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
+        sr.horizontal = false;
+        sr.vertical = true;
+        sr.scrollSensitivity = 25f;
+
+        subModalContent = UITheme.CreateRect("SubContent", scrollRT);
+        subModalContent.anchorMin = new Vector2(0f, 1f);
+        subModalContent.anchorMax = new Vector2(1f, 1f);
+        subModalContent.pivot = new Vector2(0.5f, 1f);
+        subModalContent.anchoredPosition = Vector2.zero;
+        subModalContent.sizeDelta = Vector2.zero;
+
+        VerticalLayoutGroup vlg = subModalContent.gameObject.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(10, 10, 10, 10);
+        vlg.spacing = 8f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
+        vlg.childForceExpandWidth = true;
+        vlg.childForceExpandHeight = false;
+
+        subModalContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        sr.viewport = scrollRT;
+        sr.content = subModalContent;
+
+        subModalRoot.SetActive(false);
+    }
+
+    private void HideSubModal()
+    {
+        if (subModalRoot != null) subModalRoot.SetActive(false);
+    }
+
+    // ── Refresh Logic ────────────────────────────────────────────────────────
+
+    private void RefreshHeaderStatsOnly()
+    {
+        if (currentShip == null) return;
+        txtShipName.text = currentShip.GetShipName();
+        txtShipRole.text = currentShip.IsMilitaryShip()
+            ? "Kriegsschiff (Kanonen: 28 Dmg, Reichweite 16)"
+            : $"Handelsschiff (Stufe {currentShip.shipLevel})";
+
+        float pct = Mathf.Clamp01((float)currentShip.currentHP / Mathf.Max(1, currentShip.maxHP));
+        hpFill.fillAmount = pct;
+        hpFill.color = Color.Lerp(UITheme.AccentRedHi, UITheme.AccentGreenHi, pct);
+        txtHP.text = $"{currentShip.currentHP} / {currentShip.maxHP} HP";
+
+        txtCrewStatus.text = currentShip.HasCrew()
+            ? "Besatzung: An Bord (Segelbereit)"
+            : "Besatzung: Fehlt! (Benötigt 1 freien Bewohner)";
+        txtCrewStatus.color = currentShip.HasCrew() ? UITheme.TextPositive : UITheme.TextNegative;
+
+        txtCapacity.text = $"Laderaum: {currentShip.GetUsedSlotCount()} / {currentShip.GetSlotCount()} Slots  (Klick auf Slot = Entladen)";
+    }
+
+    private void RefreshAll()
+    {
+        if (currentShip == null || slotsContainer == null) return;
+        RefreshHeaderStatsOnly();
+
+        for (int i = slotsContainer.childCount - 1; i >= 0; i--)
+        {
+            Destroy(slotsContainer.GetChild(i).gameObject);
+        }
+
+        List<ShipSlot> slots = currentShip.GetAllSlots();
+        for (int i = 0; i < slots.Count; i++)
+        {
+            int idx = i;
+            ShipSlot s = slots[i];
+            string label;
+            Color bg;
+
+            if (s.IsEmpty)
+            {
+                label = "Leer";
+                bg = UITheme.PanelBg;
+            }
+            else if (s.content == ShipSlot.SlotContent.Material)
+            {
+                label = $"{s.resourceId}\n<b>x{s.amount}</b>";
+                bg = UITheme.ButtonGold;
+            }
+            else if (s.content == ShipSlot.SlotContent.Builder)
+            {
+                label = "Bauarbeiter\n<b>1</b>";
+                bg = UITheme.AccentBlue;
+            }
+            else
+            {
+                label = $"{Soldier.GetGermanTypeName(s.soldierType)}\n<b>1</b>";
+                bg = UITheme.ButtonPrimary;
+            }
+
+            Button slotBtn = UITheme.CreateButton(slotsContainer, "Slot_" + idx, label, bg, UITheme.BorderSubtle, 11f, () =>
+            {
+                if (currentShip != null && !s.IsEmpty)
+                {
+                    if (!currentShip.RemoveSlotItem(idx))
+                    {
+                        NotificationManager.Instance?.Notify("unload_fail", "Fahre näher an Land, um Einheiten auszuladen!", 3f, NotificationType.Warning);
+                        AudioManager.Instance?.PlayErrorSound();
+                    }
+                }
+            });
+            slotBtn.interactable = !s.IsEmpty;
+        }
+    }
+
+    // ── Button Handlers ──────────────────────────────────────────────────────
+
+    private void OnLoadBuilderClicked()
+    {
+        if (currentShip == null) return;
+        if (!currentShip.TryLoadBuilder()) AudioManager.Instance?.PlayErrorSound();
+    }
+
+    private void OpenLoadSoldierModal()
+    {
+        if (currentShip == null || subModalRoot == null) return;
+        ClearSubModal();
+        subModalTitle.text = "SOLDATEN AN BORD NEHMEN";
+
+        SoldierType[] types = { SoldierType.Spear, SoldierType.Shield, SoldierType.Sword, SoldierType.Bow };
+        foreach (SoldierType t in types)
+        {
+            SoldierType captured = t;
+            Button btn = UITheme.CreateButton(subModalContent, "LoadSol_" + t, $"+1 {Soldier.GetGermanTypeName(t)} laden", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 14f, () =>
+            {
+                if (currentShip != null && currentShip.TryLoadSoldier(captured))
+                {
+                    RefreshAll();
+                }
+                else
+                {
+                    AudioManager.Instance?.PlayErrorSound();
+                }
+            });
+            btn.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+        }
+
+        subModalRoot.SetActive(true);
+    }
+
+    private void OpenLoadMaterialModal()
+    {
+        if (currentShip == null || subModalRoot == null || Player_UI.Instance == null) return;
+        ClearSubModal();
+        subModalTitle.text = "ROHSTOFFE VERLADEN (bis 16 pro Slot)";
+
+        (string id, string name)[] resources =
+        {
+            ("holz", "Holz"),
+            ("stein", "Stein"),
+            ("eisen", "Eisen"),
+            ("gold", "Gold"),
+            ("weizen", "Weizen"),
+            ("fleisch", "Fleisch"),
+            ("wüstenfrucht", "Wüstenfrucht")
+        };
+
+        foreach (var res in resources)
+        {
+            string resId = res.id;
+            int stock = Player_UI.Instance.GetResource(resId);
+            int maxLoadable = Mathf.Min(stock, Mathf.Min(16, currentShip.GetFreeCargoSpace()));
+
+            Button btn = UITheme.CreateButton(subModalContent, "LoadMat_" + resId,
+                $"{res.name}  (Vorrat: {stock})   ->   +{Mathf.Max(0, maxLoadable)} laden",
+                maxLoadable > 0 ? UITheme.ButtonGold : UITheme.ButtonDisabled,
+                UITheme.BorderGoldSoft, 14f, () =>
+                {
+                    if (currentShip == null || ResourceManager.Instance == null) return;
+                    int curStock = Player_UI.Instance.GetResource(resId);
+                    int toLoad = Mathf.Min(curStock, Mathf.Min(16, currentShip.GetFreeCargoSpace()));
+                    if (toLoad > 0 && currentShip.TryLoadMaterial(resId, toLoad))
+                    {
+                        ResourceManager.Instance.SpendResource(resId, toLoad);
+                        OpenLoadMaterialModal(); // Refresh modal stock counts cleanly!
+                    }
+                    else
+                    {
+                        AudioManager.Instance?.PlayErrorSound();
+                    }
+                });
+            btn.interactable = maxLoadable > 0;
+            btn.gameObject.AddComponent<LayoutElement>().preferredHeight = 42f;
+        }
+
+        subModalRoot.SetActive(true);
+    }
+
+    private void ClearSubModal()
+    {
+        for (int i = subModalContent.childCount - 1; i >= 0; i--)
+        {
+            Destroy(subModalContent.GetChild(i).gameObject);
+        }
+    }
+
+    private void OnSailClicked()
+    {
+        if (currentShip == null || ShipSailingMode.Instance == null) return;
+        ShipSailingMode.Instance.EnableSailingMode(currentShip);
+    }
+
+    private void OnUnloadAllClicked()
     {
         if (currentShip == null) return;
         currentShip.UnloadAllToIsland();
-        RefreshSlots();
-        UpdateCapacityDisplay();
-    }
-
-    // ── Updates ──────────────────────────────────────────────────────────
-
-    private void UpdateCrewStatus()
-    {
-        if (currentShip == null || txtCrew == null) return;
-        txtCrew.text = currentShip.HasCrew()
-            ? "<color=#88FF88>Besatzung: ✓</color>"
-            : "<color=#FF6644>Besatzung: ✗ (benötigt Dorfbewohner!)</color>";
-    }
-
-    private void UpdateCapacityDisplay()
-    {
-        if (currentShip == null || txtCapacity == null) return;
-        int used = currentShip.GetUsedSlotCount();
-        int total = currentShip.GetSlotCount();
-        txtCapacity.text = $"Slots: {used}/{total}";
-    }
-
-    // ── Helper (identisch zu BuildingInfoPanel) ──────────────────────────
-
-    private static string GetOverlayName(string resourceId)
-    {
-        switch (resourceId)
-        {
-            case "holz": return "Wood_Overlay";
-            case "stein": return "Stone_Overlay";
-            case "eisen": return "Iron_Overlay";
-            case "gold": return "Gold_Overlay";
-            case "weizen": return "Wheat_Overlay";
-            case "fruechte": case "wüstenfrucht": return "Fruit_Overlay";
-            case "fleisch": return "Meat_Overlay";
-            default: return null;
-        }
-    }
-
-    private TMP_InputField MakeInputField(string name, Transform parent, string placeholder, float w, float h)
-    {
-        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        go.transform.SetParent(parent, false);
-        go.GetComponent<Image>().color = new Color(0.12f, 0.14f, 0.18f, 0.95f);
-        var le = go.AddComponent<LayoutElement>();
-        le.preferredWidth = w;
-        le.preferredHeight = h;
-
-        var inputField = go.AddComponent<TMP_InputField>();
-        var rt = go.GetComponent<RectTransform>();
-
-        var viewport = new GameObject("Viewport", typeof(RectTransform));
-        viewport.transform.SetParent(rt, false);
-        var vpRT = viewport.GetComponent<RectTransform>();
-        vpRT.anchorMin = Vector2.zero;
-        vpRT.anchorMax = Vector2.one;
-        vpRT.offsetMin = new Vector2(6, 4);
-        vpRT.offsetMax = new Vector2(-6, -4);
-
-        var textGO = new GameObject("Text", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        textGO.transform.SetParent(vpRT, false);
-        var textRT = textGO.GetComponent<RectTransform>();
-        textRT.anchorMin = Vector2.zero; textRT.anchorMax = Vector2.one;
-        textRT.sizeDelta = Vector2.zero;
-        var tmp = textGO.GetComponent<TextMeshProUGUI>();
-        tmp.text = "";
-        tmp.fontSize = 13f;
-        tmp.color = valueColor;
-        tmp.alignment = TextAlignmentOptions.Left;
-
-        var placeholderGO = new GameObject("Placeholder", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        placeholderGO.transform.SetParent(vpRT, false);
-        var pRT = placeholderGO.GetComponent<RectTransform>();
-        pRT.anchorMin = Vector2.zero; pRT.anchorMax = Vector2.one;
-        pRT.sizeDelta = Vector2.zero;
-        var pTMP = placeholderGO.GetComponent<TextMeshProUGUI>();
-        pTMP.text = placeholder;
-        pTMP.fontSize = 12f;
-        pTMP.color = new Color(0.68f, 0.68f, 0.68f, 1f);
-        pTMP.alignment = TextAlignmentOptions.Left;
-
-        inputField.textViewport = vpRT;
-        inputField.textComponent = tmp;
-        inputField.placeholder = pTMP;
-        inputField.characterLimit = 4;
-        inputField.contentType = TMP_InputField.ContentType.IntegerNumber;
-
-        return inputField;
-    }
-
-    private static Sprite LoadOverlaySprite(string resourceId)
-    {
-        string name = GetOverlayName(resourceId);
-        if (name == null) return null;
-        Texture2D tex = Resources.Load<Texture2D>(name);
-        if (tex != null)
-            return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f));
-        return null;
-    }
-
-    private static Sprite LoadBuilderSprite()
-    {
-        Texture2D tex = Resources.Load<Texture2D>("Textures/dorfbewohner");
-        if (tex != null)
-            return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f));
-        return null;
-    }
-
-    private static Sprite LoadSoldierSprite(SoldierType type)
-    {
-        string path = null;
-        switch (type)
-        {
-            case SoldierType.Spear: path = "Textures/speersoldat"; break;
-            case SoldierType.Shield: path = "Textures/schildsoldat"; break;
-            case SoldierType.Sword: path = "Textures/schwertkämpfer"; break;
-            case SoldierType.Bow: path = "Textures/bogensoldat"; break;
-        }
-        if (path == null) return null;
-        Texture2D tex = Resources.Load<Texture2D>(path);
-        if (tex != null)
-            return Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f));
-        return null;
-    }
-
-    private static GameObject MakeImage(string name, Transform parent, Color color)
-    {
-        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        go.transform.SetParent(parent, false);
-        go.GetComponent<Image>().color = color;
-        return go;
-    }
-
-    private static TextMeshProUGUI MakeTMP(string name, Transform parent, string text,
-        float size, FontStyles style, Color color,
-        TextAlignmentOptions align = TextAlignmentOptions.Left)
-    {
-        var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        go.transform.SetParent(parent, false);
-        var tmp = go.GetComponent<TextMeshProUGUI>();
-        tmp.text = text; tmp.fontSize = size; tmp.fontStyle = style;
-        tmp.color = color; tmp.alignment = align;
-        tmp.textWrappingMode = TextWrappingModes.Normal;
-        return tmp;
-    }
-
-    private Button MakeButton(string name, Transform parent, string label,
-        Color bg, float w, float h, float fontSize)
-    {
-        var go = MakeImage(name, parent, bg);
-        var btn = go.AddComponent<Button>();
-        var cols = btn.colors;
-        cols.highlightedColor = new Color(Mathf.Min(bg.r * 1.3f, 1f), Mathf.Min(bg.g * 1.3f, 1f), Mathf.Min(bg.b * 1.3f, 1f));
-        cols.pressedColor = new Color(bg.r * 0.7f, bg.g * 0.7f, bg.b * 0.7f);
-        btn.colors = cols;
-        btn.targetGraphic = go.GetComponent<Image>();
-        var outline = go.AddComponent<Outline>();
-        outline.effectColor = borderColor;
-        outline.effectDistance = new Vector2(2f, -2f);
-        var txt = MakeTMP("Label", go.transform, label, fontSize, FontStyles.Bold, valueColor, TextAlignmentOptions.Center);
-        var txtRT = txt.GetComponent<RectTransform>();
-        txtRT.anchorMin = Vector2.zero; txtRT.anchorMax = Vector2.one;
-        txtRT.sizeDelta = Vector2.zero;
-        txt.raycastTarget = false;
-        var le = go.AddComponent<LayoutElement>();
-        le.preferredWidth = w;
-        le.preferredHeight = h;
-        return btn;
-    }
-
-    private static GameObject MakeLayoutRow(string name, Transform parent, float spacing, float minH = 40f)
-    {
-        var row = new GameObject(name, typeof(RectTransform));
-        row.transform.SetParent(parent, false);
-        var hl = row.AddComponent<HorizontalLayoutGroup>();
-        hl.spacing = spacing;
-        hl.childAlignment = TextAnchor.MiddleLeft;
-        hl.childForceExpandWidth = false;
-        hl.childForceExpandHeight = false;
-        var le = row.AddComponent<LayoutElement>();
-        le.minHeight = minH;
-        le.flexibleWidth = 1f;
-        return row;
-    }
-
-    private static void MakeDivider(Transform parent)
-    {
-        var div = MakeImage("Divider", parent, new Color(0.72f, 0.52f, 0.18f, 0.35f));
-        div.AddComponent<LayoutElement>().minHeight = 2f;
-    }
-
-    private static void AddLE(GameObject go, float minW = -1f, float minH = -1f,
-        float flexW = -1f, float flexH = -1f)
-    {
-        var le = go.AddComponent<LayoutElement>();
-        if (minW >= 0) le.minWidth = minW;
-        if (minH >= 0) le.minHeight = minH;
-        if (flexW >= 0) le.flexibleWidth = flexW;
-        if (flexH >= 0) le.flexibleHeight = flexH;
     }
 }

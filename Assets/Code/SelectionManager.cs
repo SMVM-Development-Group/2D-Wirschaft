@@ -1,493 +1,679 @@
 using System.Collections.Generic;
 using UnityEngine;
-using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 
+/// <summary>
+/// Full RTS Selection & Command Manager.
+/// Features:
+/// - Left-click select Soldier, Building, or Ship (mutual panel exclusion!)
+/// - Drag-box select Soldiers (fixes isDraggingSelection ordering bug!)
+/// - Shift+Click / Shift+Drag additive selection
+/// - Double-click Soldier selects all visible friendly soldiers of the same type
+/// - Right-click contextual Move (ground) or Focus-Attack (enemy Soldier/Ship/Building)
+///   with drag-threshold so right-click camera pan never misfires commands!
+/// - Hotkeys: [A] Attack-Move, [H] Hold Position, [S] Stop, [Ctrl+1..4]/[1..4] Control Groups, [Esc] Cancel
+/// - Blocks all world interaction when PlacementManager, ShipSailingMode, or UI modals are active!
+/// </summary>
 public class SelectionManager : MonoBehaviour
 {
-    private const float DragThreshold = 10f;
-    private const float FormationSpacing = 1.5f;
-
     public static SelectionManager Instance { get; private set; }
 
-    [Header("Selection Settings")]
-    [SerializeField] private Color highlightColor = new Color(1f, 1f, 1f, 0.3f);
-    [SerializeField] private Color dragFillColor = new Color(0.30f, 0.85f, 1f, 0.18f);
-    [SerializeField] private Color dragBorderColor = new Color(0.30f, 0.85f, 1f, 0.95f);
+    public Color highlightColor = new Color(0.95f, 0.85f, 0.45f, 0.25f);
+    public Color dragFillColor = new Color(0.25f, 0.72f, 1f, 0.16f);
+    public Color dragBorderColor = new Color(0.92f, 0.78f, 0.36f, 0.90f);
 
     private readonly List<Soldier> selectedSoldiers = new List<Soldier>();
-
-    private GameObject highlightObj;
-    private LineRenderer observeLineRenderer;
-    private Camera cam;
-    private BuildingInfoPanel infoPanel;
-    private Texture2D dragTexture;
-    private Vector2 dragStartScreen;
-    private bool isDraggingSelection;
-    private bool startedOnUi;
-    private ArmyCommandMode pendingCommandMode;
+    private readonly Dictionary<int, List<Soldier>> controlGroups = new Dictionary<int, List<Soldier>>();
+    private ArmyCommandMode pendingCommandMode = ArmyCommandMode.None;
     private bool waitingForObserveSecondPoint;
     private Vector2 observeFirstPoint;
 
+    private Camera mainCam;
+    private GameObject hoverQuad;
+    private Material hoverMat;
+    private LineRenderer observeLineRenderer;
+    private Material observeLineMat;
+    private Texture2D dragTexture;
+
+    private bool isMouseDownLeft;
+    private bool isDraggingSelection;
+    private bool startedOnUI;
+    private Vector2 dragStartScreen;
+    private Vector2 dragCurrentScreen;
+
+    private bool isMouseDownRight;
+    private Vector2 rightDownScreen;
+
+    private float lastClickTime;
+    private Soldier lastClickedSoldier;
+
+    public IReadOnlyList<Soldier> SelectedSoldiers => selectedSoldiers;
+    public ArmyCommandMode PendingCommandMode => pendingCommandMode;
+
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
     }
 
     private void Start()
     {
-        cam = Camera.main;
-        CreateHighlightObject();
-        CreateObserveLineObject();
-        CreateDragTexture();
-        EnsureInfoPanel();
-        EnsureDayNightManager();
-        RefreshCommandUi();
-    }
+        mainCam = Camera.main;
+        CreateHoverVisual();
+        CreateObserveLine();
 
-    private void EnsureInfoPanel()
-    {
-        infoPanel = BuildingInfoPanel.Instance;
-        if (infoPanel == null)
-        {
-            GameObject panelGO = new GameObject("BuildingInfoPanel");
-            infoPanel = panelGO.AddComponent<BuildingInfoPanel>();
-            Debug.Log("[SelectionManager] BuildingInfoPanel auto-created.");
-        }
-    }
-
-    private void EnsureDayNightManager()
-    {
-        if (DayNightManager.Instance == null)
-        {
-            GameObject go = new GameObject("DayNightManager");
-            go.AddComponent<DayNightManager>();
-            Debug.Log("[SelectionManager] DayNightManager auto-created.");
-        }
-    }
-
-    private void CreateHighlightObject()
-    {
-        highlightObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        highlightObj.name = "SelectionHighlight";
-        highlightObj.transform.localScale = Vector3.one;
-        highlightObj.transform.position = new Vector3(0f, 0f, -0.19f);
-        Destroy(highlightObj.GetComponent<MeshCollider>());
-
-        Renderer rend = highlightObj.GetComponent<Renderer>();
-        rend.material = new Material(Shader.Find("Sprites/Default"));
-        rend.material.color = highlightColor;
-        highlightObj.SetActive(false);
-    }
-
-    private void CreateObserveLineObject()
-    {
-        GameObject lineObject = new GameObject("ObserveGroupLine");
-        observeLineRenderer = lineObject.AddComponent<LineRenderer>();
-        observeLineRenderer.material = new Material(Shader.Find("Sprites/Default"));
-        observeLineRenderer.positionCount = 2;
-        observeLineRenderer.startWidth = 0.16f;
-        observeLineRenderer.endWidth = 0.16f;
-        observeLineRenderer.useWorldSpace = true;
-        observeLineRenderer.startColor = new Color(0.35f, 0.85f, 1f, 0.85f);
-        observeLineRenderer.endColor = observeLineRenderer.startColor;
-        observeLineRenderer.sortingOrder = 6;
-        observeLineRenderer.enabled = false;
-    }
-
-    private void CreateDragTexture()
-    {
         dragTexture = new Texture2D(1, 1);
         dragTexture.SetPixel(0, 0, Color.white);
         dragTexture.Apply();
     }
 
+    private void OnDestroy()
+    {
+        if (hoverMat != null) Destroy(hoverMat);
+        if (observeLineMat != null) Destroy(observeLineMat);
+        if (dragTexture != null) Destroy(dragTexture);
+        if (Instance == this) Instance = null;
+    }
+
+    private void CreateHoverVisual()
+    {
+        hoverQuad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        hoverQuad.name = "SelectionHighlight";
+        hoverQuad.transform.localScale = new Vector3(1f, 1f, 1f);
+        Destroy(hoverQuad.GetComponent<MeshCollider>());
+        Renderer r = hoverQuad.GetComponent<Renderer>();
+        hoverMat = new Material(Shader.Find("Sprites/Default"));
+        hoverMat.color = highlightColor;
+        r.sharedMaterial = hoverMat;
+        r.sortingOrder = 14;
+        hoverQuad.SetActive(false);
+    }
+
+    private void CreateObserveLine()
+    {
+        GameObject lineGO = new GameObject("ObserveGroupLine");
+        lineGO.transform.SetParent(transform, false);
+        observeLineRenderer = lineGO.AddComponent<LineRenderer>();
+        observeLineMat = new Material(Shader.Find("Sprites/Default"));
+        observeLineRenderer.material = observeLineMat;
+        observeLineRenderer.useWorldSpace = true;
+        observeLineRenderer.positionCount = 2;
+        observeLineRenderer.startWidth = 0.14f;
+        observeLineRenderer.endWidth = 0.14f;
+        observeLineRenderer.sortingOrder = 25;
+        observeLineRenderer.startColor = new Color(0.32f, 0.85f, 1f, 0.85f);
+        observeLineRenderer.endColor = new Color(0.32f, 0.85f, 1f, 0.85f);
+        observeLineRenderer.enabled = false;
+    }
+
     private void Update()
     {
-        if (Mouse.current == null || cam == null)
+        if (mainCam == null) mainCam = Camera.main;
+        if (mainCam == null || Mouse.current == null) return;
+
+        PruneSelectedSoldiers();
+
+        bool blockedByMode =
+            (PlacementManager.Instance != null && PlacementManager.Instance.IsPlacing) ||
+            (ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive()) ||
+            (Player_UI.Instance != null && Player_UI.Instance.IsBlockingModalOpen);
+
+        if (blockedByMode)
         {
+            if (hoverQuad != null) hoverQuad.SetActive(false);
+            isMouseDownLeft = false;
+            isDraggingSelection = false;
             return;
         }
 
-        if (Player_UI.Instance != null && Player_UI.Instance.IsSubMenuOpen)
-        {
-            return;
-        }
+        HandleHotkeys();
 
-        UpdateHoverHighlight();
-        HandleLeftMouseFlow();
-    }
-
-    public void BeginMoveCommand()
-    {
-        pendingCommandMode = ArmyCommandMode.Move;
-        waitingForObserveSecondPoint = false;
-        RefreshCommandUi("Klicke einen Landpunkt fur den Marschbefehl.");
-    }
-
-    public void BeginAttackCommand()
-    {
-        pendingCommandMode = ArmyCommandMode.AttackMove;
-        waitingForObserveSecondPoint = false;
-        RefreshCommandUi("Klicke einen Landpunkt fur Angriff auf dem Weg.");
-    }
-
-    public void BeginObserveCommand()
-    {
-        pendingCommandMode = ArmyCommandMode.Observe;
-        waitingForObserveSecondPoint = false;
-        RefreshCommandUi("Klicke den ersten Beobachtungspunkt.");
-    }
-
-    public void NotifySoldierDestroyed(Soldier soldier)
-    {
-        if (selectedSoldiers.Remove(soldier))
-        {
-            RefreshCommandUi();
-        }
-    }
-
-    private void UpdateHoverHighlight()
-    {
+        bool overUI = UITheme.IsPointerOverUI();
         Vector2 mouseScreen = Mouse.current.position.ReadValue();
-        Vector3 worldPos = cam.ScreenToWorldPoint(new Vector3(mouseScreen.x, mouseScreen.y, -cam.transform.position.z));
+        Vector3 mouseWorld3 = mainCam.ScreenToWorldPoint(mouseScreen);
+        Vector2 mouseWorld = new Vector2(mouseWorld3.x, mouseWorld3.y);
 
-        float snappedX = Mathf.Round(worldPos.x);
-        float snappedY = Mathf.Round(worldPos.y);
-        highlightObj.transform.position = new Vector3(snappedX, snappedY, -0.19f);
-        highlightObj.SetActive(true);
+        // Update tile hover highlight cleanly
+        if (hoverQuad != null)
+        {
+            Vector2Int g = BuildingManager.ToGrid(mouseWorld);
+            bool showHover = !overUI && FogProjector.IsExplored(g) && IslandManager.IsLand(g);
+            hoverQuad.SetActive(showHover);
+            if (showHover) hoverQuad.transform.position = new Vector3(g.x, g.y, -0.18f);
+        }
+
+        HandleLeftMouse(mouseScreen, mouseWorld, overUI);
+        HandleRightMouse(mouseScreen, mouseWorld, overUI);
     }
 
-    private void HandleLeftMouseFlow()
+    private void HandleHotkeys()
+    {
+        if (Keyboard.current == null || UITheme.IsTypingInInputField()) return;
+
+        // Escape cancels pending command first, else clears selection
+        if (Keyboard.current.escapeKey.wasPressedThisFrame)
+        {
+            if (pendingCommandMode != ArmyCommandMode.None)
+            {
+                pendingCommandMode = ArmyCommandMode.None;
+                waitingForObserveSecondPoint = false;
+                UpdateCommandHUD();
+                return;
+            }
+        }
+
+        if (selectedSoldiers.Count > 0)
+        {
+            if (Keyboard.current.aKey.wasPressedThisFrame)
+            {
+                BeginAttackCommand();
+            }
+            else if (Keyboard.current.hKey.wasPressedThisFrame)
+            {
+                SetSelectedSoldiersStance(SoldierStance.HoldPosition);
+                NotificationManager.Instance?.Notify("stance_hold", "Einheiten halten Position.", 2f, NotificationType.Info);
+            }
+            else if (Keyboard.current.sKey.wasPressedThisFrame)
+            {
+                StopSelectedSoldiers();
+            }
+        }
+
+        // Control Groups 1..4 (Ctrl+Digit = Save, Digit = Recall)
+        bool ctrl = Keyboard.current.leftCtrlKey.isPressed || Keyboard.current.rightCtrlKey.isPressed;
+        Key[] groupKeys = { Key.Digit1, Key.Digit2, Key.Digit3, Key.Digit4 };
+        for (int i = 0; i < groupKeys.Length; i++)
+        {
+            if (Keyboard.current[groupKeys[i]].wasPressedThisFrame)
+            {
+                int groupIdx = i + 1;
+                if (ctrl) SaveControlGroup(groupIdx);
+                else RecallControlGroup(groupIdx);
+            }
+        }
+    }
+
+    private void HandleLeftMouse(Vector2 mouseScreen, Vector2 mouseWorld, bool overUI)
     {
         if (Mouse.current.leftButton.wasPressedThisFrame)
         {
-            dragStartScreen = Mouse.current.position.ReadValue();
-            startedOnUi = IsPointerOverUi();
-            isDraggingSelection = false;
+            startedOnUI = overUI;
+            if (!startedOnUI)
+            {
+                isMouseDownLeft = true;
+                isDraggingSelection = false;
+                dragStartScreen = mouseScreen;
+                dragCurrentScreen = mouseScreen;
+            }
         }
 
-        if (Mouse.current.leftButton.isPressed && !startedOnUi)
+        if (isMouseDownLeft && Mouse.current.leftButton.isPressed)
         {
-            Vector2 currentMouse = Mouse.current.position.ReadValue();
-            if ((currentMouse - dragStartScreen).sqrMagnitude >= DragThreshold * DragThreshold)
+            dragCurrentScreen = mouseScreen;
+            if (Vector2.Distance(dragStartScreen, dragCurrentScreen) >= 12f)
             {
                 isDraggingSelection = true;
             }
         }
 
-        if (!Mouse.current.leftButton.wasReleasedThisFrame)
+        if (isMouseDownLeft && Mouse.current.leftButton.wasReleasedThisFrame)
         {
-            return;
-        }
+            bool wasDragging = isDraggingSelection; // Capture BEFORE resetting!
+            isMouseDownLeft = false;
+            isDraggingSelection = false;
 
-        isDraggingSelection = false;
+            if (startedOnUI || overUI) return;
 
-        if (startedOnUi)
-        {
-            startedOnUi = false;
-            return;
-        }
+            bool additive = Keyboard.current != null &&
+                            (Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed);
 
-        Vector2 releaseScreen = Mouse.current.position.ReadValue();
-        Vector2 worldRelease = cam.ScreenToWorldPoint(new Vector3(releaseScreen.x, releaseScreen.y, -cam.transform.position.z));
-
-        if (pendingCommandMode != ArmyCommandMode.None && !isDraggingSelection)
-        {
-            if (TryHandlePendingCommand(worldRelease))
+            if (wasDragging)
             {
-                startedOnUi = false;
+                SelectSoldiersInBox(dragStartScreen, dragCurrentScreen, additive);
+                return;
+            }
+
+            if (pendingCommandMode != ArmyCommandMode.None && selectedSoldiers.Count > 0)
+            {
+                ExecutePendingCommandAt(mouseWorld);
+                return;
+            }
+
+            HandleSingleLeftClick(mouseWorld, additive);
+        }
+    }
+
+    private void HandleRightMouse(Vector2 mouseScreen, Vector2 mouseWorld, bool overUI)
+    {
+        if (Mouse.current.rightButton.wasPressedThisFrame)
+        {
+            if (!overUI)
+            {
+                isMouseDownRight = true;
+                rightDownScreen = mouseScreen;
+            }
+        }
+
+        if (isMouseDownRight && Mouse.current.rightButton.wasReleasedThisFrame)
+        {
+            isMouseDownRight = false;
+            // Ignore if user dragged camera (> 8px)
+            if (overUI || Vector2.Distance(rightDownScreen, mouseScreen) > 8f) return;
+
+            if (pendingCommandMode != ArmyCommandMode.None)
+            {
+                pendingCommandMode = ArmyCommandMode.None;
+                waitingForObserveSecondPoint = false;
+                UpdateCommandHUD();
+                return;
+            }
+
+            if (selectedSoldiers.Count > 0)
+            {
+                IssueContextualRightClickOrder(mouseWorld);
+            }
+        }
+    }
+
+    private void HandleSingleLeftClick(Vector2 worldPos, bool additive)
+    {
+        Collider2D[] hits = Physics2D.OverlapPointAll(worldPos);
+
+        // 1. Check for local Soldier
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Soldier s = hits[i].GetComponentInParent<Soldier>();
+            if (s != null && s.IsOwnedByLocalPlayer && !s.IsDead)
+            {
+                BuildingInfoPanel.Instance?.Hide();
+                ShipCargoUI.Instance?.HideShipUI();
+
+                // Double-click selects all visible friendly soldiers of the same type!
+                if (s == lastClickedSoldier && Time.unscaledTime - lastClickTime < 0.35f)
+                {
+                    SelectAllVisibleOfType(s.soldierType);
+                    lastClickedSoldier = null;
+                    return;
+                }
+
+                lastClickedSoldier = s;
+                lastClickTime = Time.unscaledTime;
+
+                if (!additive) ClearSoldierSelection();
+                AddSoldierToSelection(s);
+                AudioManager.Instance?.PlaySelectSound();
+                UpdateCommandHUD();
                 return;
             }
         }
 
-        if ((releaseScreen - dragStartScreen).sqrMagnitude >= DragThreshold * DragThreshold)
+        // 2. Check for local Ship (must be constructed!)
+        for (int i = 0; i < hits.Length; i++)
         {
-            SelectSoldiersInRectangle(dragStartScreen, releaseScreen);
-            startedOnUi = false;
-            return;
+            Ship ship = hits[i].GetComponentInParent<Ship>();
+            if (ship != null && ship.isLocal)
+            {
+                if (!ship.IsConstructed())
+                {
+                    BuildingInstance bi = ship.GetComponent<BuildingInstance>();
+                    if (bi != null)
+                    {
+                        ClearSoldierSelection();
+                        ShipCargoUI.Instance?.HideShipUI();
+                        BuildingInfoPanel.Instance?.Show(bi);
+                        AudioManager.Instance?.PlaySelectSound();
+                    }
+                    return;
+                }
+
+                ClearSoldierSelection();
+                BuildingInfoPanel.Instance?.Hide();
+                ShipCargoUI.Instance?.ShowShipUI(ship);
+                AudioManager.Instance?.PlaySelectSound();
+                return;
+            }
         }
 
-        HandleSingleClick(worldRelease);
-        startedOnUi = false;
+        // 3. Check for local Building
+        for (int i = 0; i < hits.Length; i++)
+        {
+            BuildingInstance b = hits[i].GetComponentInParent<BuildingInstance>();
+            if (b != null && b.isLocal && b.GetComponent<Ship>() == null)
+            {
+                ClearSoldierSelection();
+                ShipCargoUI.Instance?.HideShipUI();
+                BuildingInfoPanel.Instance?.Show(b);
+                AudioManager.Instance?.PlaySelectSound();
+                return;
+            }
+        }
+
+        // 4. Clicked empty ground -> clear selection & hide side panels
+        if (!additive) ClearSoldierSelection();
+        BuildingInfoPanel.Instance?.Hide();
+        ShipCargoUI.Instance?.HideShipUI();
     }
 
-    private bool TryHandlePendingCommand(Vector2 clickedWorld)
+    private void SelectSoldiersInBox(Vector2 screenA, Vector2 screenB, bool additive)
     {
-        if (selectedSoldiers.Count == 0)
-        {
-            pendingCommandMode = ArmyCommandMode.None;
-            waitingForObserveSecondPoint = false;
-            RefreshCommandUi();
-            return false;
-        }
+        if (!additive) ClearSoldierSelection();
 
-        if (pendingCommandMode == ArmyCommandMode.Observe)
+        Vector3 wA = mainCam.ScreenToWorldPoint(screenA);
+        Vector3 wB = mainCam.ScreenToWorldPoint(screenB);
+        float minX = Mathf.Min(wA.x, wB.x);
+        float maxX = Mathf.Max(wA.x, wB.x);
+        float minY = Mathf.Min(wA.y, wB.y);
+        float maxY = Mathf.Max(wA.y, wB.y);
+
+        int count = 0;
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
-            if (!waitingForObserveSecondPoint)
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || !s.gameObject.activeInHierarchy) continue;
+            Vector2 p = s.Position2D;
+            if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY)
             {
-                observeFirstPoint = clickedWorld;
-                waitingForObserveSecondPoint = true;
-                RefreshCommandUi("Klicke jetzt den zweiten Beobachtungspunkt.");
-                return true;
+                AddSoldierToSelection(s);
+                count++;
             }
-
-            IssueObserveCommand(observeFirstPoint, clickedWorld);
-            pendingCommandMode = ArmyCommandMode.None;
-            waitingForObserveSecondPoint = false;
-            RefreshCommandUi();
-            return true;
         }
 
+        if (count > 0)
+        {
+            BuildingInfoPanel.Instance?.Hide();
+            ShipCargoUI.Instance?.HideShipUI();
+            AudioManager.Instance?.PlaySelectSound();
+        }
+        UpdateCommandHUD();
+    }
+
+    private void SelectAllVisibleOfType(SoldierType type)
+    {
+        ClearSoldierSelection();
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || s.soldierType != type || !s.gameObject.activeInHierarchy) continue;
+            Vector3 vp = mainCam.WorldToViewportPoint(s.transform.position);
+            if (vp.x >= 0f && vp.x <= 1f && vp.y >= 0f && vp.y <= 1f)
+            {
+                AddSoldierToSelection(s);
+            }
+        }
+        AudioManager.Instance?.PlaySelectSound();
+        UpdateCommandHUD();
+    }
+
+    // ── Contextual Right-Click & Command Execution ───────────────────────────
+
+    private void IssueContextualRightClickOrder(Vector2 worldPos)
+    {
+        Collider2D[] hits = Physics2D.OverlapPointAll(worldPos);
+        int localActor = NetEvents.LocalActorNumber;
+
+        // Check enemy soldier
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Soldier enemy = hits[i].GetComponentInParent<Soldier>();
+            if (enemy != null && !enemy.IsDead && enemy.ownerActorNumber != localActor)
+            {
+                foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackSoldier(enemy);
+                FloatingCombatText.Spawn(enemy.transform.position + Vector3.up * 0.5f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
+                AudioManager.Instance?.PlaySelectSound();
+                return;
+            }
+        }
+
+        // Check enemy ship
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Ship enemyShip = hits[i].GetComponentInParent<Ship>();
+            if (enemyShip != null && enemyShip.ownerActorNumber != localActor)
+            {
+                foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackShip(enemyShip);
+                FloatingCombatText.Spawn(enemyShip.transform.position + Vector3.up * 0.5f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
+                AudioManager.Instance?.PlaySelectSound();
+                return;
+            }
+        }
+
+        // Check enemy building
+        for (int i = 0; i < hits.Length; i++)
+        {
+            BuildingInstance enemyBld = hits[i].GetComponentInParent<BuildingInstance>();
+            if (enemyBld != null && enemyBld.ownerActorNumber != localActor)
+            {
+                foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackBuilding(enemyBld);
+                FloatingCombatText.Spawn(enemyBld.transform.position + Vector3.up * 0.6f, "BELAGERN!", UITheme.AccentRedHi, 0.10f);
+                AudioManager.Instance?.PlaySelectSound();
+                return;
+            }
+        }
+
+        // Otherwise move in neat grid formation
+        IssueFormationMove(worldPos, attackMove: false);
+        FloatingCombatText.Spawn(new Vector3(worldPos.x, worldPos.y, 0f), ">>", UITheme.AccentGold, 0.10f);
+        AudioManager.Instance?.PlaySelectSound();
+    }
+
+    private void ExecutePendingCommandAt(Vector2 worldPos)
+    {
         if (pendingCommandMode == ArmyCommandMode.Move)
         {
-            IssueFormationCommand(clickedWorld, false);
+            IssueFormationMove(worldPos, attackMove: false);
+            pendingCommandMode = ArmyCommandMode.None;
+            AudioManager.Instance?.PlaySelectSound();
         }
         else if (pendingCommandMode == ArmyCommandMode.AttackMove)
         {
-            IssueFormationCommand(clickedWorld, true);
+            IssueFormationMove(worldPos, attackMove: true);
+            FloatingCombatText.Spawn(new Vector3(worldPos.x, worldPos.y, 0f), "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
+            pendingCommandMode = ArmyCommandMode.None;
+            AudioManager.Instance?.PlaySelectSound();
         }
+        else if (pendingCommandMode == ArmyCommandMode.Observe)
+        {
+            if (!waitingForObserveSecondPoint)
+            {
+                observeFirstPoint = worldPos;
+                waitingForObserveSecondPoint = true;
+            }
+            else
+            {
+                IssueFormationObserve(observeFirstPoint, worldPos);
+                if (observeLineRenderer != null)
+                {
+                    observeLineRenderer.SetPosition(0, new Vector3(observeFirstPoint.x, observeFirstPoint.y, -0.15f));
+                    observeLineRenderer.SetPosition(1, new Vector3(worldPos.x, worldPos.y, -0.15f));
+                    observeLineRenderer.enabled = true;
+                }
+                waitingForObserveSecondPoint = false;
+                pendingCommandMode = ArmyCommandMode.None;
+                AudioManager.Instance?.PlaySelectSound();
+            }
+        }
+        UpdateCommandHUD();
+    }
 
+    private void IssueFormationMove(Vector2 center, bool attackMove)
+    {
+        int count = selectedSoldiers.Count;
+        int cols = Mathf.CeilToInt(Mathf.Sqrt(count));
+        const float spacing = 1.35f;
+
+        for (int i = 0; i < count; i++)
+        {
+            int r = i / cols;
+            int c = i % cols;
+            float ox = (c - (cols - 1) * 0.5f) * spacing;
+            float oy = (r - ((count - 1) / cols) * 0.5f) * spacing;
+            Vector2 slot = center + new Vector2(ox, oy);
+            if (!BuildingManager.IsWalkable(slot)) slot = center;
+
+            if (attackMove) selectedSoldiers[i].IssueAttackMoveOrder(slot);
+            else selectedSoldiers[i].IssueMoveOrder(slot);
+        }
+    }
+
+    private void IssueFormationObserve(Vector2 pA, Vector2 pB)
+    {
+        int count = selectedSoldiers.Count;
+        int cols = Mathf.CeilToInt(Mathf.Sqrt(count));
+        const float spacing = 1.25f;
+
+        for (int i = 0; i < count; i++)
+        {
+            int r = i / cols;
+            int c = i % cols;
+            Vector2 offset = new Vector2((c - (cols - 1) * 0.5f) * spacing, (r - ((count - 1) / cols) * 0.5f) * spacing);
+            Vector2 a = BuildingManager.IsWalkable(pA + offset) ? (pA + offset) : pA;
+            Vector2 b = BuildingManager.IsWalkable(pB + offset) ? (pB + offset) : pB;
+            selectedSoldiers[i].IssueObserveOrder(a, b);
+        }
+    }
+
+    // ── Public Command API (Called by Player_UI Buttons) ─────────────────────
+
+    public void BeginMoveCommand()
+    {
+        if (selectedSoldiers.Count == 0) return;
+        pendingCommandMode = ArmyCommandMode.Move;
+        waitingForObserveSecondPoint = false;
+        UpdateCommandHUD();
+    }
+
+    public void BeginAttackCommand()
+    {
+        if (selectedSoldiers.Count == 0) return;
+        pendingCommandMode = ArmyCommandMode.AttackMove;
+        waitingForObserveSecondPoint = false;
+        UpdateCommandHUD();
+    }
+
+    public void BeginObserveCommand()
+    {
+        if (selectedSoldiers.Count == 0) return;
+        pendingCommandMode = ArmyCommandMode.Observe;
+        waitingForObserveSecondPoint = false;
+        UpdateCommandHUD();
+    }
+
+    public void SetSelectedSoldiersStance(SoldierStance stance)
+    {
+        foreach (Soldier s in selectedSoldiers)
+        {
+            if (s != null) s.SetStance(stance);
+        }
+        UpdateCommandHUD();
+    }
+
+    public void StopSelectedSoldiers()
+    {
+        foreach (Soldier s in selectedSoldiers)
+        {
+            if (s != null) s.StopOrders();
+        }
         pendingCommandMode = ArmyCommandMode.None;
         waitingForObserveSecondPoint = false;
-        RefreshCommandUi();
-        return true;
+        UpdateCommandHUD();
     }
 
-    private void HandleSingleClick(Vector2 worldPos2D)
+    public void NotifySoldierDestroyed(Soldier s)
     {
-        Collider2D[] hits = Physics2D.OverlapPointAll(worldPos2D);
-
-        Soldier clickedSoldier = null;
-        BuildingInstance clickedBuilding = null;
-
-        for (int i = 0; i < hits.Length; i++)
+        if (selectedSoldiers.Remove(s))
         {
-            Collider2D hit = hits[i];
-            Soldier soldier = hit.GetComponent<Soldier>();
-            if (soldier != null && soldier.IsOwnedByLocalPlayer)
-            {
-                clickedSoldier = soldier;
-                break;
-            }
-
-            if (clickedBuilding == null)
-            {
-                clickedBuilding = hit.GetComponent<BuildingInstance>();
-            }
-        }
-
-        if (clickedSoldier != null)
-        {
-            AudioManager.Instance?.PlaySelectSound();
-            SelectSingleSoldier(clickedSoldier);
-            if (infoPanel != null && infoPanel.IsVisible)
-            {
-                infoPanel.Hide();
-            }
-            return;
-        }
-
-        if (clickedBuilding != null)
-        {
-            if (!clickedBuilding.isLocal) return;
-
-            // Schiffe haben ihre eigene UI (ShipCargoUI), kein BuildingInfoPanel öffnen
-            if (clickedBuilding.GetComponent<Ship>() != null)
-            {
-                if (infoPanel != null && infoPanel.IsVisible) infoPanel.Hide();
-                return;
-            }
-
-            AudioManager.Instance?.PlaySelectSound();
-            ClearSoldierSelection();
-            infoPanel?.Show(clickedBuilding);
-            return;
-        }
-
-        ClearSoldierSelection();
-        if (infoPanel != null && infoPanel.IsVisible)
-        {
-            infoPanel.Hide();
+            UpdateCommandHUD();
         }
     }
 
-    private void SelectSingleSoldier(Soldier soldier)
+    private void SaveControlGroup(int groupIdx)
     {
-        ClearSoldierSelection();
-        selectedSoldiers.Add(soldier);
-        soldier.SetSelected(true);
-        RefreshCommandUi();
+        if (selectedSoldiers.Count == 0) return;
+        controlGroups[groupIdx] = new List<Soldier>(selectedSoldiers);
+        NotificationManager.Instance?.Notify($"cg_{groupIdx}", $"Gruppe {groupIdx} gespeichert ({selectedSoldiers.Count} Soldaten).", 2f, NotificationType.Info);
     }
 
-    private void SelectSoldiersInRectangle(Vector2 screenStart, Vector2 screenEnd)
+    private void RecallControlGroup(int groupIdx)
     {
+        if (!controlGroups.TryGetValue(groupIdx, out List<Soldier> list) || list == null) return;
+        list.RemoveAll(s => s == null || s.IsDead);
+        if (list.Count == 0) return;
+
         ClearSoldierSelection();
+        foreach (Soldier s in list) AddSoldierToSelection(s);
+        AudioManager.Instance?.PlaySelectSound();
+        UpdateCommandHUD();
+    }
 
-        Rect rect = GetScreenRect(screenStart, screenEnd);
-        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
-        {
-            Soldier soldier = Soldier.ActiveSoldiers[i];
-            if (soldier == null || !soldier.IsOwnedByLocalPlayer)
-            {
-                continue;
-            }
-
-            Vector3 screenPos = cam.WorldToScreenPoint(soldier.transform.position);
-            if (screenPos.z < 0f)
-            {
-                continue;
-            }
-
-            if (rect.Contains(new Vector2(screenPos.x, screenPos.y)))
-            {
-                selectedSoldiers.Add(soldier);
-                soldier.SetSelected(true);
-            }
-        }
-
-        RefreshCommandUi();
+    private void AddSoldierToSelection(Soldier s)
+    {
+        if (s == null || selectedSoldiers.Contains(s)) return;
+        selectedSoldiers.Add(s);
+        s.SetSelected(true);
     }
 
     private void ClearSoldierSelection()
     {
         for (int i = 0; i < selectedSoldiers.Count; i++)
         {
-            if (selectedSoldiers[i] != null)
-            {
-                selectedSoldiers[i].SetSelected(false);
-            }
+            if (selectedSoldiers[i] != null) selectedSoldiers[i].SetSelected(false);
         }
-
         selectedSoldiers.Clear();
         pendingCommandMode = ArmyCommandMode.None;
         waitingForObserveSecondPoint = false;
-        if (observeLineRenderer != null)
-        {
-            observeLineRenderer.enabled = false;
-        }
-        RefreshCommandUi();
+        if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+        UpdateCommandHUD();
     }
 
-    private void IssueFormationCommand(Vector2 targetPoint, bool attackMove)
+    private void PruneSelectedSoldiers()
     {
-        List<Vector2> formationOffsets = BuildFormationOffsets(selectedSoldiers.Count);
-        for (int i = 0; i < selectedSoldiers.Count; i++)
-        {
-            Soldier soldier = selectedSoldiers[i];
-            if (soldier == null)
-            {
-                continue;
-            }
-
-            Vector2 destination = targetPoint + formationOffsets[i];
-            if (attackMove)
-            {
-                soldier.IssueAttackMoveOrder(destination);
-            }
-            else
-            {
-                soldier.IssueMoveOrder(destination);
-            }
-        }
+        int before = selectedSoldiers.Count;
+        selectedSoldiers.RemoveAll(s => s == null || s.IsDead || !s.gameObject.activeInHierarchy);
+        if (before != selectedSoldiers.Count) UpdateCommandHUD();
     }
 
-    private void IssueObserveCommand(Vector2 pointA, Vector2 pointB)
+    private void UpdateCommandHUD()
     {
-        List<Vector2> formationOffsets = BuildFormationOffsets(selectedSoldiers.Count);
-        for (int i = 0; i < selectedSoldiers.Count; i++)
-        {
-            Soldier soldier = selectedSoldiers[i];
-            if (soldier == null)
-            {
-                continue;
-            }
+        if (Player_UI.Instance == null) return;
+        string hint = "";
+        if (pendingCommandMode == ArmyCommandMode.Move) hint = "Linksklick auf Zielposition (Bewegen)";
+        else if (pendingCommandMode == ArmyCommandMode.AttackMove) hint = "Linksklick auf Zielgebiet (Angriffsmarsch)";
+        else if (pendingCommandMode == ArmyCommandMode.Observe) hint = waitingForObserveSecondPoint ? "Linksklick für 2. Patrouillenpunkt" : "Linksklick für 1. Patrouillenpunkt";
+        else if (selectedSoldiers.Count > 0) hint = $"{selectedSoldiers.Count} Einheiten gewählt  |  Rechtsklick: Bewegen / Angreifen";
 
-            Vector2 offset = formationOffsets[i] * 0.45f;
-            soldier.IssueObserveOrder(pointA + offset, pointB + offset);
-        }
-
-        if (observeLineRenderer != null)
-        {
-            observeLineRenderer.enabled = true;
-            observeLineRenderer.SetPosition(0, new Vector3(pointA.x, pointA.y, -0.06f));
-            observeLineRenderer.SetPosition(1, new Vector3(pointB.x, pointB.y, -0.06f));
-        }
+        Player_UI.Instance.SetSoldierCommandState(selectedSoldiers.Count > 0, pendingCommandMode, waitingForObserveSecondPoint, hint);
     }
 
-    private static List<Vector2> BuildFormationOffsets(int count)
-    {
-        List<Vector2> offsets = new List<Vector2>(count);
-        if (count <= 0)
-        {
-            return offsets;
-        }
-
-        int columns = Mathf.CeilToInt(Mathf.Sqrt(count));
-        int rows = Mathf.CeilToInt(count / (float)columns);
-
-        for (int i = 0; i < count; i++)
-        {
-            int row = i / columns;
-            int column = i % columns;
-            float offsetX = (column - (columns - 1) * 0.5f) * FormationSpacing;
-            float offsetY = ((rows - 1) * 0.5f - row) * FormationSpacing;
-            offsets.Add(new Vector2(offsetX, offsetY));
-        }
-
-        return offsets;
-    }
-
-    private void RefreshCommandUi(string overrideHint = null)
-    {
-        Player_UI.Instance?.SetSoldierCommandState(
-            selectedSoldiers.Count > 0,
-            pendingCommandMode,
-            waitingForObserveSecondPoint,
-            overrideHint);
-    }
-
-    private bool IsPointerOverUi()
-    {
-        return EventSystem.current != null && EventSystem.current.IsPointerOverGameObject();
-    }
-
-    private static Rect GetScreenRect(Vector2 screenStart, Vector2 screenEnd)
-    {
-        Vector2 min = Vector2.Min(screenStart, screenEnd);
-        Vector2 max = Vector2.Max(screenStart, screenEnd);
-        return Rect.MinMaxRect(min.x, min.y, max.x, max.y);
-    }
+    // ── Selection Box Visual ─────────────────────────────────────────────────
 
     private void OnGUI()
     {
-        if (!isDraggingSelection || dragTexture == null)
-        {
-            return;
-        }
+        if (!isDraggingSelection || dragTexture == null) return;
 
-        Rect rect = GetScreenRect(
-            new Vector2(dragStartScreen.x, Screen.height - dragStartScreen.y),
-            new Vector2(Mouse.current.position.ReadValue().x, Screen.height - Mouse.current.position.ReadValue().y));
+        float x = Mathf.Min(dragStartScreen.x, dragCurrentScreen.x);
+        float y = Mathf.Min(Screen.height - dragStartScreen.y, Screen.height - dragCurrentScreen.y);
+        float w = Mathf.Abs(dragCurrentScreen.x - dragStartScreen.x);
+        float h = Mathf.Abs(dragCurrentScreen.y - dragStartScreen.y);
 
-        DrawScreenRect(rect, dragFillColor);
-        DrawScreenRectBorder(rect, 2f, dragBorderColor);
-    }
+        Rect rect = new Rect(x, y, w, h);
+        Color prev = GUI.color;
 
-    private void DrawScreenRect(Rect rect, Color color)
-    {
-        Color previous = GUI.color;
-        GUI.color = color;
+        GUI.color = dragFillColor;
         GUI.DrawTexture(rect, dragTexture);
-        GUI.color = previous;
-    }
 
-    private void DrawScreenRectBorder(Rect rect, float thickness, Color color)
-    {
-        DrawScreenRect(new Rect(rect.xMin, rect.yMin, rect.width, thickness), color);
-        DrawScreenRect(new Rect(rect.xMin, rect.yMax - thickness, rect.width, thickness), color);
-        DrawScreenRect(new Rect(rect.xMin, rect.yMin, thickness, rect.height), color);
-        DrawScreenRect(new Rect(rect.xMax - thickness, rect.yMin, thickness, rect.height), color);
+        GUI.color = dragBorderColor;
+        GUI.DrawTexture(new Rect(rect.x, rect.y, rect.width, 2f), dragTexture);
+        GUI.DrawTexture(new Rect(rect.x, rect.yMax - 2f, rect.width, 2f), dragTexture);
+        GUI.DrawTexture(new Rect(rect.x, rect.y, 2f, rect.height), dragTexture);
+        GUI.DrawTexture(new Rect(rect.xMax - 2f, rect.y, 2f, rect.height), dragTexture);
+
+        GUI.color = prev;
     }
 }

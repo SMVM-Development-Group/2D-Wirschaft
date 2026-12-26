@@ -1,167 +1,129 @@
 using UnityEngine;
-using System.Collections;
+using UnityEngine.InputSystem;
 
 /// <summary>
-/// Enables sailing mode when a ship is selected.
-/// Click anywhere on water to sail there. Ship rotates to face destination.
+/// Clean water-destination selector for sailing ships.
+/// Fixes:
+/// - Blocks clicks over UI (UITheme.IsPointerOverUI())
+/// - Null-checks Camera.main & Mouse.current
+/// - Disables immediately after valid click (no 0.5s double-click window!)
 /// </summary>
 public class ShipSailingMode : MonoBehaviour
 {
     public static ShipSailingMode Instance { get; private set; }
 
-    [Header("Visual Feedback")]
-    public Color sailIndicatorColor = new Color(0.3f, 0.8f, 1f, 0.8f);
-    public float indicatorSize = 1f;
-
-    [Header("Movement Settings")]
-    public float maxClickDistance = 100f;
+    public Color sailIndicatorColor = new Color(0.25f, 0.78f, 1f, 0.7f);
+    public float indicatorSize = 1.15f;
+    public float maxClickDistance = 200f;
 
     private Ship targetShip;
-    private bool isActive = false;
-    private GameObject currentIndicator;
-    private Vector3 destination;
-    private bool hasDestination = false;
+    private bool isActive;
+    private GameObject indicatorObj;
+    private Renderer indicatorRenderer;
+    private Material indicatorMat;
 
     private void Awake()
     {
-        Instance = this;
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
     }
 
-    private void Update()
+    private void OnDestroy()
     {
-        if (!isActive || targetShip == null) return;
-
-        HandleMouseInput();
-        UpdateIndicator();
+        if (indicatorMat != null) Destroy(indicatorMat);
+        if (Instance == this) Instance = null;
     }
+
+    public bool IsActive() => isActive;
+    public Ship GetTargetShip() => targetShip;
 
     public void EnableSailingMode(Ship ship)
     {
-        if (ship == null) return;
+        if (ship == null || !ship.isLocal || !ship.IsConstructed()) return;
+        PlacementManager.Instance?.CancelPlacement(silent: true);
 
         targetShip = ship;
         isActive = true;
-        hasDestination = false;
+        EnsureIndicator();
+        if (indicatorObj != null) indicatorObj.SetActive(true);
 
-        // Create destination indicator
-        if (currentIndicator != null)
-            Destroy(currentIndicator);
-
-        currentIndicator = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        currentIndicator.name = "SailIndicator";
-        currentIndicator.transform.localScale = Vector3.one * indicatorSize;
-        
-        var sr = currentIndicator.GetComponent<Renderer>();
-        if (sr != null)
-        {
-            var mat = new Material(Shader.Find("Sprites/Default"));
-            mat.color = sailIndicatorColor;
-            sr.material = mat;
-        }
-
-        var collider = currentIndicator.GetComponent<Collider>();
-        if (collider != null) Destroy(collider);
-
-        currentIndicator.SetActive(false);
-
-        Debug.Log($"[ShipSailingMode] Sailing mode enabled for {ship.GetShipName()}");
+        NotificationManager.Instance?.Notify("sail_mode", "Segel-Modus: Linksklick auf Wasser zum Losfahren (Rechtsklick = Abbrechen).", 3f, NotificationType.Info);
     }
 
     public void DisableSailingMode()
     {
         isActive = false;
         targetShip = null;
-        hasDestination = false;
-
-        if (currentIndicator != null)
-        {
-            Destroy(currentIndicator);
-            currentIndicator = null;
-        }
-
-        Debug.Log("[ShipSailingMode] Sailing mode disabled");
+        if (indicatorObj != null) indicatorObj.SetActive(false);
     }
 
-    private void HandleMouseInput()
+    private void EnsureIndicator()
     {
-        // Right click to cancel
-        if (UnityEngine.InputSystem.Mouse.current.rightButton.wasPressedThisFrame)
+        if (indicatorObj != null) return;
+        indicatorObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        indicatorObj.name = "SailTargetIndicator";
+        indicatorObj.transform.localScale = new Vector3(indicatorSize, indicatorSize, 1f);
+        Destroy(indicatorObj.GetComponent<MeshCollider>());
+        indicatorRenderer = indicatorObj.GetComponent<Renderer>();
+        indicatorMat = new Material(Shader.Find("Sprites/Default"));
+        indicatorMat.color = sailIndicatorColor;
+        indicatorRenderer.sharedMaterial = indicatorMat;
+        indicatorRenderer.sortingOrder = 36;
+    }
+
+    private void Update()
+    {
+        if (!isActive) return;
+
+        if (targetShip == null || !targetShip.gameObject.activeInHierarchy)
         {
             DisableSailingMode();
             return;
         }
 
-        // Left click to set destination
-        if (UnityEngine.InputSystem.Mouse.current.leftButton.wasPressedThisFrame)
+        if (Mouse.current == null || Camera.main == null) return;
+
+        if (Mouse.current.rightButton.wasPressedThisFrame ||
+            (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame))
         {
-            Vector3 mousePos = Camera.main.ScreenToWorldPoint(UnityEngine.InputSystem.Mouse.current.position.ReadValue());
-            mousePos.z = 0;
+            DisableSailingMode();
+            return;
+        }
 
-            // Check if on water
-            Vector2Int gridPos = new Vector2Int(Mathf.RoundToInt(mousePos.x), Mathf.RoundToInt(mousePos.y));
+        bool overUI = UITheme.IsPointerOverUI();
+        if (indicatorObj != null) indicatorObj.SetActive(!overUI);
+        if (overUI) return;
 
-            if (IslandManager.IsLand(gridPos))
+        Vector3 mouseWorld = Camera.main.ScreenToWorldPoint(Mouse.current.position.ReadValue());
+        mouseWorld.z = -0.3f;
+        Vector2Int grid = BuildingManager.ToGrid(mouseWorld);
+
+        bool validWater = !IslandManager.IsLand(grid) && Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
+        if (indicatorObj != null)
+        {
+            indicatorObj.transform.position = new Vector3(grid.x, grid.y, -0.3f);
+            indicatorMat.color = validWater ? sailIndicatorColor : new Color(0.95f, 0.25f, 0.25f, 0.65f);
+        }
+
+        if (Mouse.current.leftButton.wasPressedThisFrame)
+        {
+            if (validWater)
             {
-                NotificationManager.Instance?.Notify("sail_land", "Schiffe können nur auf Wasser fahren!", 3f);
-                return;
+                targetShip.MoveTo(new Vector3(grid.x, grid.y, targetShip.transform.position.z));
+                AudioManager.Instance?.PlaySelectSound();
+                DisableSailingMode();
             }
-
-            // Check distance
-            if (targetShip != null)
+            else
             {
-                float distance = Vector3.Distance(mousePos, targetShip.transform.position);
-                if (distance > maxClickDistance)
-                {
-                    NotificationManager.Instance?.Notify("sail_too_far", "Ziel zu weit entfernt!", 3f);
-                    return;
-                }
-            }
-
-            // Set destination
-            destination = mousePos;
-            hasDestination = true;
-
-            // Move ship
-            if (targetShip != null)
-            {
-                targetShip.MoveTo(destination);
-
-                // Hide indicator and disable sailing mode
-                if (currentIndicator != null)
-                    currentIndicator.SetActive(false);
-
-                // Disable sailing mode after setting destination
-                // Ship will continue moving automatically
-                StartCoroutine(DelayedDisable());
+                AudioManager.Instance?.PlayErrorSound();
             }
         }
-    }
-
-    private System.Collections.IEnumerator DelayedDisable()
-    {
-        yield return new WaitForSeconds(0.5f);
-        DisableSailingMode();
-    }
-
-    private void UpdateIndicator()
-    {
-        if (currentIndicator == null || !hasDestination) return;
-
-        currentIndicator.transform.position = new Vector3(destination.x, destination.y, -0.3f);
-        currentIndicator.SetActive(true);
-
-        // Pulse animation
-        float scale = indicatorSize * (1f + 0.2f * Mathf.Sin(Time.time * 4f));
-        currentIndicator.transform.localScale = Vector3.one * scale;
-    }
-
-    public bool IsActive()
-    {
-        return isActive;
-    }
-
-    public Ship GetTargetShip()
-    {
-        return targetShip;
     }
 }

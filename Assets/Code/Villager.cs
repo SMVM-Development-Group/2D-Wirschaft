@@ -1,812 +1,577 @@
 using UnityEngine;
-using System.Collections;
 using System.Collections.Generic;
+using Photon.Pun;
 
+/// <summary>
+/// Overhauled Citizen / Builder AI.
+/// Fixes & Improvements:
+/// - Villagers NEVER walk across deep water when pathfinding fails!
+/// - Remote villagers (!isLocal) never run local starvation/mood/death logic or fire local notifications!
+/// - ALL local villagers (unemployed, operating workers, builders) reserve and sleep in local beds on the
+///   same island at night, recovering stamina & mood; homelessness applies a real mood penalty!
+/// - IsBusy() checks ship assignment & activeSelf (prevents barracks/buildings stealing ship crew/cargo!)
+/// - Full cleanup on death (unregisters from construction, operating work, ship crew, house bed + net sync!)
+/// - Removes free-soldier OnMouseDown exploit.
+/// </summary>
 public class Villager : MonoBehaviour
 {
     public enum Role { Villager, Worker }
+
+    public int netId;
+    public int ownerActorNumber = 1;
     public Role role = Role.Villager;
-    
-    public float moveSpeed = 1.5f;
-    private Vector2 targetPosition;
-    private bool isMoving = false;
-    private readonly List<Vector2> currentPath = new List<Vector2>();
-    private int currentPathIndex = 0;
+    public float moveSpeed = 2.6f;
+
+    public bool isLocal = true;
+    public bool isOperatingWorker = false;
+    public float stamina = 100f;
+    public float mood = 65f;
+
     private BuildingInstance assignedBuilding;
     public BuildingInstance AssignedBuilding => assignedBuilding;
-    private BuildingInstance assignedSleepHouse;
-    
-    [Header("Ship Assignment")]
-    public Ship assignedShip;  // Reference to ship if assigned as crew
-    
-    [HideInInspector]
-    public bool isLocal = true;
-    [HideInInspector]
-    public bool isOperatingWorker = false;
-    [HideInInspector]
-    public float stamina = 100f;
-    [HideInInspector]
-    public float mood = 80f; // Villager Mood: starts at 80%
-    private float workActionCooldown = 0f;
+    public Ship assignedShip;
 
-    private SpriteRenderer sr;
-    private Renderer rend;
+    private BuildingInstance assignedSleepHouse;
+    private bool isSleepingInBed;
+    private bool isHomelessAtNight;
+
+    private readonly List<Vector2> currentPath = new List<Vector2>();
+    private int currentWaypointIndex;
+    private bool isMoving;
+    private bool hasArrivedAtBuildSite;
+    private float wanderTimer;
+    private float nextSleepSearchTime;
+    private float deathCheckTimer;
+    private Vector2 homeAnchor;
+
+    private SpriteRenderer spriteRenderer;
+
+    public struct MoodRateSnapshot
+    {
+        public float totalPerSec;
+        public float workPerSec;
+        public float sleepPerSec;
+        public float foodPerSec;
+        public float driftPerSec;
+        public bool isHomeless;
+    }
+
+    private void Awake()
+    {
+        spriteRenderer = GetComponentInChildren<SpriteRenderer>();
+        if (spriteRenderer != null) spriteRenderer.sortingOrder = 20;
+    }
 
     private void Start()
     {
-        sr = GetComponent<SpriteRenderer>();
-        rend = GetComponent<Renderer>();
-        
-        // Ensure they are visible and on top
-        if (sr != null) sr.sortingOrder = 20;
-        
-        Wander();
+        homeAnchor = transform.position;
+        if (netId <= 0) netId = NetEvents.AllocateNetId();
+        isLocal = ownerActorNumber == NetEvents.LocalActorNumber;
+
+        ApplyRoleVisual();
+        wanderTimer = Random.Range(1f, 4f);
+    }
+
+    private void OnDestroy()
+    {
+        CleanupAllAssignments(notifyNetwork: false);
+    }
+
+    private void ApplyRoleVisual()
+    {
+        if (spriteRenderer == null) return;
+        if (!isLocal)
+        {
+            Color teamCol = PlayerColorUtility.GetColorForActor(ownerActorNumber, false);
+            spriteRenderer.color = Color.Lerp(Color.white, teamCol, 0.45f);
+        }
+        else if (role == Role.Worker)
+        {
+            spriteRenderer.color = new Color(1f, 0.92f, 0.72f, 1f);
+        }
+        else
+        {
+            spriteRenderer.color = Color.white;
+        }
     }
 
     private void Update()
     {
-        // Erhöhte Sterberate für alle bei schlechtem Mood
-        if (VillagerManager.Instance != null)
+        // Remote villagers only do lightweight ambient idling on their own land (never affect local economy/alerts!)
+        if (!isLocal)
         {
-            float gMood = VillagerManager.Instance.globalMood;
-            if (gMood < 45f)
+            UpdateMovement(1.0f);
+            if (!isMoving)
             {
-                // Sickness chance: higher when mood is closer to 0 (balanced to not be too extreme)
-                float sicknessIntensity = 1f - (gMood / 45f); // 0.0 to 1.0
-                if (Random.value < Time.deltaTime * 0.00012f * sicknessIntensity)
+                wanderTimer -= Time.deltaTime;
+                if (wanderTimer <= 0f)
                 {
-                    DieOfSickness();
-                    return;
+                    wanderTimer = Random.Range(4f, 8f);
+                    TryWanderLocally(homeAnchor, 5f);
                 }
             }
-
-            // Food availability mood scaling
-            float foodEffect = VillagerManager.Instance.GetFoodMoodEffect();
-            if (foodEffect > 0f)
-                mood = Mathf.Min(100f, mood + foodEffect * Time.deltaTime);
-            else if (foodEffect < 0f)
-                mood = Mathf.Max(0f, mood + foodEffect * Time.deltaTime);
+            return;
         }
 
-        if (isMoving)
+        ApplyRoleVisual();
+
+        bool isNight = DayNightManager.Instance != null && DayNightManager.Instance.IsNight();
+        float moodSpeedFactor = Mathf.Lerp(0.65f, 1.15f, Mathf.Clamp01(mood / 100f));
+
+        // 1. Construction worker actively building
+        if (assignedBuilding != null && !isOperatingWorker)
         {
-            // Apply mood visual modifier to move speed: happy runs fast, sad walks slowly!
-            float speedMod = 1.0f;
-            if (mood > 80f) speedMod = 1.25f;
-            else if (mood < 30f) speedMod = 0.7f;
-
-            if (currentPath.Count > 0 && currentPathIndex < currentPath.Count)
+            if (assignedBuilding.IsConstructed())
             {
-                Vector2 waypoint = currentPath[currentPathIndex];
-                Vector2 next = Vector2.MoveTowards(transform.position, waypoint, moveSpeed * speedMod * Time.deltaTime);
-                transform.position = new Vector3(next.x, next.y, transform.position.z);
-
-                if (Vector2.Distance(transform.position, waypoint) < 0.1f)
-                {
-                    currentPathIndex++;
-                }
+                Release();
             }
             else
             {
-                Vector2 next = Vector2.MoveTowards(transform.position, targetPosition, moveSpeed * speedMod * Time.deltaTime);
-                transform.position = new Vector3(next.x, next.y, transform.position.z);
-            }
-
-            if (currentPath.Count == 0 || currentPathIndex >= currentPath.Count)
-            {
-                if (Vector2.Distance(transform.position, targetPosition) < 0.1f)
+                UpdateMovement(moodSpeedFactor);
+                if (!hasArrivedAtBuildSite && assignedBuilding.DistanceToFootprint(transform.position) <= 1.6f)
                 {
-                    OnReachedTarget();
-                }
-            }
-        }
-        else
-        {
-            if (isOperatingWorker && assignedBuilding != null)
-            {
-                float hour = DayNightManager.Instance != null ? DayNightManager.Instance.currentHour : 12f;
-                bool isWorkTime = assignedBuilding.IsCurrentlyWorkTime();
-
-                if (isWorkTime)
-                {
-                    ReleaseSleepSlot();
-                    // WORK TIME: stay close, work, consume stamina if night
-                    SetVisibility(true);
-
-                    // Restore color tint
-                    if (sr != null) sr.color = new Color(0.7f, 1f, 0.7f, 1f);
-
-                    // Stamina drain if forced to work at night
-                    if (hour >= 18f || hour < 6f)
-                    {
-                        stamina = Mathf.Max(0f, stamina - Time.deltaTime * 2.0f);
-                        if (stamina <= 0f && Random.value < Time.deltaTime * 0.02f)
-                        {
-                            DieOfExhaustion();
-                            return;
-                        }
-                    }
-
-                    // VERY SLOW Mood changes during active work hours (adjusted to be more challenging):
-                    if (assignedBuilding.currentSchedule == BuildingInstance.ScheduleMode.Leisure)
-                    {
-                        // Leisure shift slowly increases mood
-                        mood = Mathf.Min(100f, mood + Time.deltaTime * 0.07f);
-                    }
-                    else if (assignedBuilding.currentSchedule == BuildingInstance.ScheduleMode.DayOnly)
-                    {
-                        // Regular day shift is mildly tiring: decays slowly to a baseline of 25%
-                        mood = Mathf.Max(25f, mood - Time.deltaTime * 0.04f);
-                    }
-                    else if (assignedBuilding.currentSchedule == BuildingInstance.ScheduleMode.Continuous)
-                    {
-                        // 24/7 night-shift work decays mood slowly but surely to 0%
-                        mood = Mathf.Max(0f, mood - Time.deltaTime * 0.22f);
-                    }
-
-                    // Active working actions
-                    if (workActionCooldown > 0f)
-                    {
-                        workActionCooldown -= Time.deltaTime;
-                    }
-                    else
-                    {
-                        PerformWorkAction(0.25f); // Tight work inside
-                    }
-
-                    // Occasionally work animation
-                    if (Random.value < 0.005f)
-                    {
-                        StartCoroutine(WorkAnimationRoutine());
-                    }
-                }
-                else
-                {
-                    // NOT WORK TIME: Either sleep or leisure
-                    bool isLeisureTime = hour >= 12f && hour < 15f && assignedBuilding.currentSchedule == BuildingInstance.ScheduleMode.Leisure;
-
-                    if (isLeisureTime)
-                    {
-                        ReleaseSleepSlot();
-                        // LEISURE TIME: wander freely and recover stamina & mood slowly
-                        SetVisibility(true);
-                        
-                        // Restore color tint
-                        if (sr != null) sr.color = new Color(0.7f, 1f, 0.7f, 1f);
-
-                        stamina = Mathf.Min(100f, stamina + Time.deltaTime * 3.0f);
-                        mood = Mathf.Min(100f, mood + Time.deltaTime * 0.16f); // Slow leisure recovery (was 0.22f)
-
-                        if (workActionCooldown > 0f)
-                        {
-                            workActionCooldown -= Time.deltaTime;
-                        }
-                        else
-                        {
-                            PerformWorkAction(4.5f); // Wide stroll around building
-                        }
-                    }
-                    else
-                    {
-                        // SLEEP TIME: go to nearest house with a free bed
-                        BuildingInstance sleepHouse = FindSleepHouse();
-
-                        if (sleepHouse != null)
-                        {
-                            float dist = Vector2.Distance(transform.position, sleepHouse.transform.position);
-                            if (dist < 0.4f)
-                            {
-                                if (!sleepHouse.TryRegisterSleeper(this))
-                                {
-                                    ReleaseSleepSlot();
-                                    return;
-                                }
-
-                                assignedSleepHouse = sleepHouse;
-                                SetVisibility(false);
-                                stamina = Mathf.Min(100f, stamina + Time.deltaTime * 5.0f);
-
-                                float sleepMoodRecovery = GetSleepMoodRecovery(sleepHouse);
-                                mood = Mathf.Min(100f, mood + Time.deltaTime * sleepMoodRecovery);
-                            }
-                            else
-                            {
-                                SetVisibility(true);
-                                targetPosition = sleepHouse.transform.position;
-                                SetPathTo(targetPosition);
-                                isMoving = true;
-                            }
-                        }
-                        else
-                        {
-                            ReleaseSleepSlot();
-                            // Sleep outside when all houses are full
-                            SetVisibility(true);
-                            if (sr != null) sr.color = new Color(0.7f, 1f, 0.7f, 0.4f);
-                            stamina = Mathf.Min(100f, stamina + Time.deltaTime * 3.5f);
-                            mood = Mathf.Min(100f, mood + Time.deltaTime * 0.08f);
-                        }
-                    }
-                }
-            }
-            else if (assignedBuilding == null)
-            {
-                // Unemployed: ensure visible and recover stamina & mood slowly
-                SetVisibility(true);
-                stamina = Mathf.Min(100f, stamina + Time.deltaTime * 1.5f);
-                mood = Mathf.Min(100f, mood + Time.deltaTime * 0.04f); // happy just wandering slowly (was 0.06f)
-
-                // Just idle wander, much less frequent
-                if (Random.value < 0.002f) Wander();
-            }
-        }
-
-        // Linear mood stabilizer (regression to 50% baseline):
-        // The higher the mood, the easier it sinks (negative force).
-        // The lower the mood, the easier it rises (positive force).
-        float moodStabilizerForce = (50f - mood) * 0.003f;
-        mood = Mathf.Clamp(mood + moodStabilizerForce * Time.deltaTime, 0f, 100f);
-    }
-
-    public void AssignToBuild(BuildingInstance building, Vector2 offset)
-    {
-        assignedBuilding = building;
-        targetPosition = (Vector2)building.transform.position + offset;
-        SetPathTo(targetPosition);
-        isMoving = true;
-        Debug.Log($"[Villager] Assigned to {building.data.buildingName}. New Target: {targetPosition}");
-    }
-
-    public bool IsBusy() => assignedBuilding != null || isOperatingWorker;
-
-    public void AssignAsOperatingWorker(BuildingInstance building)
-    {
-        isOperatingWorker = true;
-        assignedBuilding = building;
-        // Keep them strictly inside the building's visual boundaries (radius 0.25f)
-        targetPosition = (Vector2)building.transform.position + Random.insideUnitCircle * 0.25f;
-        isMoving = true;
-        workActionCooldown = Random.Range(3f, 7f);
-        
-        if (sr != null) sr.color = new Color(0.7f, 1f, 0.7f); // Light green tint for active workers
-        else if (rend != null) rend.material.color = new Color(0.7f, 1f, 0.7f);
-        
-        Debug.Log($"[Villager] Assigned as operating worker to {building.data.buildingName}. New Target: {targetPosition}");
-    }
-
-    private void PerformWorkAction()
-    {
-        PerformWorkAction(0.25f);
-    }
-
-    private void PerformWorkAction(float radius)
-    {
-        if (assignedBuilding == null) return;
-        
-        targetPosition = (Vector2)assignedBuilding.transform.position + Random.insideUnitCircle * radius;
-        isMoving = true;
-        
-        // Random cooldown before moving/working again
-        workActionCooldown = Random.Range(3f, 7f);
-    }
-
-    private IEnumerator WorkAnimationRoutine()
-    {
-        float elapsed = 0f;
-        float duration = 1.0f; // 1 second of active working action
-        Vector3 basePos = transform.position;
-        
-        while (elapsed < duration)
-        {
-            if (isMoving) 
-            {
-                transform.rotation = Quaternion.identity;
-                yield break;
-            }
-            elapsed += Time.deltaTime;
-            
-            // 1. Shaking left and right (tilting)
-            float tiltAngle = Mathf.Sin(elapsed * 25f) * 12f; // Fast tilt
-            transform.rotation = Quaternion.Euler(0, 0, tiltAngle);
-            
-            // 2. Tiny bounce up and down
-            float yOffset = Mathf.Abs(Mathf.Sin(elapsed * 12f)) * 0.15f;
-            transform.position = new Vector3(basePos.x, basePos.y + yOffset, basePos.z);
-            
-            yield return null;
-        }
-        
-        // Reset to normal state
-        if (!isMoving)
-        {
-            transform.position = basePos;
-            transform.rotation = Quaternion.identity;
-        }
-    }
-
-    private void Wander()
-    {
-        // Try to find a nearby land cell so villagers never walk into the ocean
-        Vector2 currentPos = transform.position;
-        for (int attempt = 0; attempt < 15; attempt++)
-        {
-            Vector2 candidate = currentPos + Random.insideUnitCircle * 5f;
-            candidate = new Vector2(Mathf.Round(candidate.x), Mathf.Round(candidate.y));
-            if (IslandManager.IsLand(candidate))
-            {
-                targetPosition = candidate;
-                SetPathTo(targetPosition);
-                isMoving = true;
-                return;
-            }
-        }
-        // No valid land cell found nearby – stay in place
-        currentPath.Clear();
-        isMoving = false;
-    }
-
-    public void FindWork()
-    {
-        BuildingInstance target = FindNearestOpportunity();
-        if (target != null)
-        {
-            targetPosition = target.transform.position;
-            SetPathTo(targetPosition);
-            isMoving = true;
-            assignedBuilding = target;
-        }
-        else
-        {
-            Debug.Log("Kein Job oder Kaserne gefunden!");
-        }
-    }
-
-    private void SetPathTo(Vector2 destination)
-    {
-        Vector2 startGrid = new Vector2(Mathf.Round(transform.position.x), Mathf.Round(transform.position.y));
-        Vector2 destGrid = new Vector2(Mathf.Round(destination.x), Mathf.Round(destination.y));
-        
-        // Snap destination to nearest passable point
-        Vector2 snappedDest = SnapToNearestPassable(destGrid);
-        
-        List<Vector2> path = BuildingManager.FindPath(startGrid, snappedDest);
-
-        currentPath.Clear();
-        currentPathIndex = 0;
-
-        if (path.Count > 0)
-        {
-            currentPath.AddRange(path);
-            targetPosition = snappedDest;
-            isMoving = true;
-        }
-        else
-        {
-            currentPath.Clear();
-            isMoving = false;
-            NotificationManager.Instance?.Notify("no_path_villager",
-                "Kein Weg! Der Dorfbewohner kann nur auf Land gehen.", 4f);
-        }
-    }
-
-    private Vector2 SnapToNearestPassable(Vector2 target)
-    {
-        Vector2 snapped = new Vector2(Mathf.Round(target.x), Mathf.Round(target.y));
-        if (BuildingManager.IsWalkable(snapped))
-        {
-            return snapped;
-        }
-
-        Queue<Vector2> queue = new Queue<Vector2>();
-        HashSet<Vector2> visited = new HashSet<Vector2>();
-        queue.Enqueue(snapped);
-        visited.Add(snapped);
-
-        Vector2[] directions = { Vector2.up, Vector2.down, Vector2.left, Vector2.right };
-        while (queue.Count > 0 && visited.Count < 2500)
-        {
-            Vector2 current = queue.Dequeue();
-            for (int i = 0; i < directions.Length; i++)
-            {
-                Vector2 next = current + directions[i];
-                if (!visited.Add(next))
-                {
-                    continue;
-                }
-
-                if (BuildingManager.IsWalkable(next))
-                {
-                    return next;
-                }
-
-                queue.Enqueue(next);
-            }
-        }
-
-        return snapped;
-    }
-
-    private BuildingInstance FindNearestOpportunity()
-    {
-        BuildingInstance[] hubs = FindObjectsByType<BuildingInstance>();
-        BuildingInstance nearest = null;
-        float minDist = float.MaxValue;
-
-        foreach (var h in hubs)
-        {
-            if (h.IsConstructed() && (h.data.isWorkerHub || h.data.isBarracks))
-            {
-                float d = Vector2.Distance(transform.position, h.transform.position);
-                if (d < minDist)
-                {
-                    minDist = d;
-                    nearest = h;
-                }
-            }
-        }
-        return nearest;
-    }
-
-    private void OnReachedTarget()
-    {
-        isMoving = false;
-        if (assignedBuilding != null)
-        {
-            if (isOperatingWorker)
-            {
-                // Operating workers just stay at the building
-                return;
-            }
-            
-            if (assignedBuilding.data.isWorkerHub)
-            {
-                PromoteToWorker();
-            }
-            else if (assignedBuilding.data.isBarracks)
-            {
-                if (assignedBuilding.IsConstructed())
-                {
-                    PromoteToSoldier();
-                }
-                else
-                {
+                    hasArrivedAtBuildSite = true;
+                    isMoving = false;
+                    currentPath.Clear();
                     assignedBuilding.NotifyWorkerArrived(this);
                 }
-            }
-            else
-            {
-                assignedBuilding.NotifyWorkerArrived(this);
+                else if (!hasArrivedAtBuildSite && !isMoving)
+                {
+                    // Retry path if stalled
+                    if (!SetPathTo(assignedBuilding.GetClosestPointOnFootprint(transform.position)))
+                    {
+                        // Can't reach build site (e.g. different island) -> release cleanly so another builder can take it
+                        Release();
+                    }
+                }
+                UpdateMoodAndStamina(working: hasArrivedAtBuildSite, sleeping: false, night: isNight);
+                return;
             }
         }
-    }
 
-    private void PromoteToWorker()
-    {
-        role = Role.Worker;
-        assignedBuilding = null;
-        if (sr != null) sr.color = Color.orange;
-        else if (rend != null) rend.material.color = Color.orange;
-        Wander();
-    }
+        // 2. Nighttime sleep behavior for ALL local citizens (unless working Continuous 24/7 shift!)
+        bool worksAtNight = isOperatingWorker && assignedBuilding != null &&
+                            !assignedBuilding.IsProductionPaused &&
+                            assignedBuilding.currentSchedule == BuildingInstance.ScheduleMode.Continuous;
 
-    private void PromoteToSoldier()
-    {
-        if (Player_UI.Instance == null) return;
-        
-        int current = Player_UI.Instance.GetResource("soldaten");
-        int max = Player_UI.Instance.GetMaxResource("soldaten");
-        
-        if (current < max)
+        if (isNight && !worksAtNight && assignedShip == null)
         {
-            Debug.Log($"[Villager] Promoting to Soldier. Type: {(SoldierType)Random.Range(0, 4)}");
-            Player_UI.Instance.AddResource("soldaten", 1);
-            Player_UI.Instance.AddResource("dorfbewohner", -1);
-            
-            if (VillagerManager.Instance != null)
-            {
-                VillagerManager.Instance.NotifyVillagerConverted(this);
-            }
-
-            // Transform into Soldier
-            transform.rotation = Quaternion.identity; // Reset rotation!
-            SetVisibility(true); // Ensure visible!
-            Soldier s = gameObject.AddComponent<Soldier>();
-            s.soldierType = (SoldierType)Random.Range(0, 4);
-            s.team = Team.Player;
-            if (Photon.Pun.PhotonNetwork.LocalPlayer != null)
-            {
-                s.ownerActorNumber = Photon.Pun.PhotonNetwork.LocalPlayer.ActorNumber;
-            }
-            
-            Destroy(this); // Remove Villager script
+            HandleNightSleep(moodSpeedFactor);
+            return;
         }
         else
         {
-            Debug.Log("Soldaten-Limit erreicht!");
-            assignedBuilding = null;
-            Wander();
-        }
-    }
-
-    private void OnMouseDown()
-    {
-        if (!isLocal) return;
-
-        // Simple selection: Click to tell them to find work (only free villagers)
-        if (role == Role.Villager && !isOperatingWorker)
-        {
-            AudioManager.Instance?.PlaySelectSound();
-            FindWork();
-        }
-    }
-
-    public void Release()
-    {
-        isOperatingWorker = false;
-        assignedBuilding = null;
-        isMoving = false;
-        
-        // ONLY reset to Villager if they are NOT a Worker!
-        // A construction worker should stay a construction worker so they can build more things.
-        if (role != Role.Worker)
-        {
-            role = Role.Villager;
+            LeaveBedIfSleeping();
+            isHomelessAtNight = false;
         }
 
-        transform.rotation = Quaternion.identity; // Reset rotation!
-        SetVisibility(true); // Ensure visible!
-        
-        // Keep orange color for workers, white for normal villagers
-        if (sr != null) sr.color = (role == Role.Worker) ? Color.orange : Color.white;
-        else if (rend != null) rend.material.color = (role == Role.Worker) ? Color.orange : Color.white;
-        
-        Wander();
-    }
-
-    private void SetVisibility(bool visible)
-    {
-        if (sr != null) sr.enabled = visible;
-        else if (rend != null) rend.enabled = visible;
-    }
-
-    public struct MoodRateSnapshot
-    {
-        public float workRatePerSecond;
-        public float housingRatePerSecond;
-        public bool isSleepingInHouse;
-        public bool isSleepingHomeless;
-    }
-
-    /// <summary>Aktuelle Stimmungsänderung durch Arbeit/Schlaf (Punkte pro Sekunde, 0–100-Skala).</summary>
-    public MoodRateSnapshot GetMoodRateSnapshot()
-    {
-        MoodRateSnapshot snapshot = new MoodRateSnapshot();
-        float hour = DayNightManager.Instance != null ? DayNightManager.Instance.currentHour : 12f;
-
+        // 3. Operating worker daytime behavior
         if (isOperatingWorker && assignedBuilding != null)
         {
-            if (assignedBuilding.IsCurrentlyWorkTime())
+            if (assignedBuilding.IsProductionPaused)
             {
-                switch (assignedBuilding.currentSchedule)
+                Release();
+                return;
+            }
+
+            bool isWorkTime = assignedBuilding.IsCurrentlyWorkTime();
+            UpdateMovement(moodSpeedFactor);
+
+            if (isWorkTime)
+            {
+                if (assignedBuilding.DistanceToFootprint(transform.position) > 1.8f && !isMoving)
                 {
-                    case BuildingInstance.ScheduleMode.Leisure:
-                        snapshot.workRatePerSecond = 0.07f;
-                        break;
-                    case BuildingInstance.ScheduleMode.DayOnly:
-                        snapshot.workRatePerSecond = -0.04f;
-                        break;
-                    case BuildingInstance.ScheduleMode.Continuous:
-                        snapshot.workRatePerSecond = -0.22f;
-                        break;
+                    SetPathTo(assignedBuilding.GetClosestPointOnFootprint(transform.position));
                 }
+                UpdateMoodAndStamina(working: true, sleeping: false, night: isNight);
             }
             else
             {
-                bool isLeisureTime = hour >= 12f && hour < 15f &&
-                    assignedBuilding.currentSchedule == BuildingInstance.ScheduleMode.Leisure;
-
-                if (isLeisureTime)
+                // Leisure break: stroll near workplace on valid land
+                if (!isMoving)
                 {
-                    snapshot.workRatePerSecond = 0.16f;
+                    wanderTimer -= Time.deltaTime;
+                    if (wanderTimer <= 0f)
+                    {
+                        wanderTimer = Random.Range(3f, 6f);
+                        TryWanderLocally(assignedBuilding.transform.position, 4.5f);
+                    }
+                }
+                UpdateMoodAndStamina(working: false, sleeping: false, night: isNight);
+            }
+            return;
+        }
+
+        // 4. Free villager / worker idle wander
+        UpdateMovement(moodSpeedFactor);
+        if (!isMoving)
+        {
+            wanderTimer -= Time.deltaTime;
+            if (wanderTimer <= 0f)
+            {
+                wanderTimer = Random.Range(3f, 7f);
+                Vector2 anchor = GetNearestLocalAnchor();
+                TryWanderLocally(anchor, 8f);
+            }
+        }
+        UpdateMoodAndStamina(working: false, sleeping: false, night: isNight);
+    }
+
+    // ── Nighttime Housing & Bed Reservation ──────────────────────────────────
+
+    private void HandleNightSleep(float speedMult)
+    {
+        if (assignedSleepHouse == null || !assignedSleepHouse.isLocal || !assignedSleepHouse.IsConstructed())
+        {
+            assignedSleepHouse = null;
+            isSleepingInBed = false;
+
+            if (Time.time >= nextSleepSearchTime)
+            {
+                nextSleepSearchTime = Time.time + Random.Range(2f, 4f);
+                assignedSleepHouse = FindAndReserveSameIslandHouse();
+                if (assignedSleepHouse != null)
+                {
+                    isHomelessAtNight = false;
+                    SetPathTo(assignedSleepHouse.GetClosestPointOnFootprint(transform.position));
                 }
                 else
                 {
-                    BuildingInstance sleepHouse = assignedSleepHouse != null ? assignedSleepHouse : FindSleepHouse();
-                    if (sleepHouse != null)
-                    {
-                        float dist = Vector2.Distance(transform.position, sleepHouse.transform.position);
-                        if (dist < 0.4f && sleepHouse.HasFreeSleepSlot(this))
-                        {
-                            snapshot.isSleepingInHouse = true;
-                            snapshot.housingRatePerSecond = GetSleepMoodRecovery(sleepHouse);
-                        }
-                    }
-                    else
-                    {
-                        snapshot.isSleepingHomeless = true;
-                        snapshot.housingRatePerSecond = 0.08f;
-                    }
+                    isHomelessAtNight = true;
                 }
             }
         }
 
-        return snapshot;
+        if (assignedSleepHouse != null)
+        {
+            isHomelessAtNight = false;
+            if (!isSleepingInBed)
+            {
+                UpdateMovement(speedMult);
+                if (assignedSleepHouse.DistanceToFootprint(transform.position) <= 1.8f)
+                {
+                    if (assignedSleepHouse.TryRegisterSleeper(this))
+                    {
+                        isSleepingInBed = true;
+                        isMoving = false;
+                        currentPath.Clear();
+                        if (spriteRenderer != null) spriteRenderer.enabled = false;
+                    }
+                    else
+                    {
+                        assignedSleepHouse = null;
+                    }
+                }
+            }
+            UpdateMoodAndStamina(working: false, sleeping: isSleepingInBed, night: true);
+        }
+        else
+        {
+            // Homeless at night: stay still and take a real mood penalty!
+            isMoving = false;
+            currentPath.Clear();
+            UpdateMoodAndStamina(working: false, sleeping: false, night: true);
+        }
     }
 
-    private float GetSleepMoodRecovery(BuildingInstance sleepHouse)
-    {
-        if (sleepHouse == null) return 0.08f;
-        if (sleepHouse.GetSleepCapacity() >= 5) return 0.14f;
-        if (sleepHouse.data != null && sleepHouse.data.buildingName.Contains("Groß")) return 0.22f;
-        return 0.12f;
-    }
-
-    private void ReleaseSleepSlot()
+    private void LeaveBedIfSleeping()
     {
         if (assignedSleepHouse != null)
         {
             assignedSleepHouse.UnregisterSleeper(this);
             assignedSleepHouse = null;
         }
+        isSleepingInBed = false;
+        if (spriteRenderer != null && gameObject.activeSelf) spriteRenderer.enabled = true;
+    }
+
+    private BuildingInstance FindAndReserveSameIslandHouse()
+    {
+        int myIsland = IslandManager.GetIslandIdAt(transform.position);
+        BuildingInstance best = null;
+        float bestScore = float.MaxValue;
+
+        for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
+        {
+            BuildingInstance b = BuildingInstance.AllBuildings[i];
+            if (b == null || !b.isLocal || !b.IsConstructed() || !b.ProvidesSleep) continue;
+            if (!b.HasFreeSleepSlot(this)) continue;
+
+            if (myIsland >= 0 && IslandManager.GetIslandIdAt(b.transform.position) != myIsland) continue;
+
+            float dist = Vector2.Distance(transform.position, b.transform.position);
+            // Slightly prefer higher comfort houses
+            float score = dist - b.houseLevel * 3f;
+            if (score < bestScore)
+            {
+                bestScore = score;
+                best = b;
+            }
+        }
+
+        if (best != null && best.TryReserveBed(this)) return best;
+        return null;
     }
 
     public void ClearSleepHouseReference()
     {
         assignedSleepHouse = null;
+        isSleepingInBed = false;
+        if (spriteRenderer != null && gameObject.activeSelf) spriteRenderer.enabled = true;
     }
-    
-    // ── Ship Assignment (for Crew) ─────────────────────────────────────────────
-    
+
+    // ── Mood, Stamina & Mortality ────────────────────────────────────────────
+
+    private void UpdateMoodAndStamina(bool working, bool sleeping, bool night)
+    {
+        MoodRateSnapshot snap = ComputeMoodRates(working, sleeping, night);
+        mood = Mathf.Clamp(mood + snap.totalPerSec * Time.deltaTime, 0f, 100f);
+
+        if (sleeping)
+        {
+            stamina = Mathf.Clamp(stamina + 9f * Time.deltaTime, 0f, 100f);
+        }
+        else if (working)
+        {
+            float drain = night ? 4.2f : 1.4f;
+            stamina = Mathf.Clamp(stamina - drain * Time.deltaTime, 0f, 100f);
+        }
+        else
+        {
+            stamina = Mathf.Clamp(stamina + (isHomelessAtNight ? 1.5f : 4.5f) * Time.deltaTime, 0f, 100f);
+        }
+
+        deathCheckTimer += Time.deltaTime;
+        if (deathCheckTimer >= 5f)
+        {
+            deathCheckTimer = 0f;
+            CheckMortality(working, night);
+        }
+    }
+
+    private void CheckMortality(bool working, bool night)
+    {
+        // Only risk death under severe neglect (exhaustion during 24/7 night shift or extreme starvation/misery)
+        if (working && night && stamina <= 0.5f && Random.value < 0.08f)
+        {
+            Die("Erschöpfung (Nachtschicht)");
+            return;
+        }
+
+        if (VillagerManager.Instance != null && VillagerManager.Instance.globalMood < 20f && Random.value < 0.03f)
+        {
+            Die("schlechte Lebensbedingungen");
+        }
+    }
+
+    private void Die(string cause)
+    {
+        NotificationManager.Instance?.Notify("villager_died", $"Ein Bewohner ist gestorben ({cause}).", 8f, NotificationType.Warning);
+        CleanupAllAssignments(notifyNetwork: true);
+        Destroy(gameObject);
+    }
+
+    private void CleanupAllAssignments(bool notifyNetwork)
+    {
+        LeaveBedIfSleeping();
+
+        if (assignedBuilding != null)
+        {
+            if (isOperatingWorker) assignedBuilding.RemoveOperatingWorker(this);
+            else assignedBuilding.UnregisterWorker(this);
+            assignedBuilding = null;
+        }
+        isOperatingWorker = false;
+
+        if (assignedShip != null)
+        {
+            Ship s = assignedShip;
+            assignedShip = null;
+            if (s.assignedCrew == this) s.ReleaseCrew();
+        }
+
+        if (notifyNetwork && isLocal && PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.VillagerDestroy, new object[] { netId });
+        }
+    }
+
+    public MoodRateSnapshot GetMoodRateSnapshot()
+    {
+        bool night = DayNightManager.Instance != null && DayNightManager.Instance.IsNight();
+        bool working = isOperatingWorker && assignedBuilding != null && assignedBuilding.IsCurrentlyWorkTime();
+        return ComputeMoodRates(working, isSleepingInBed, night);
+    }
+
+    private MoodRateSnapshot ComputeMoodRates(bool working, bool sleeping, bool night)
+    {
+        MoodRateSnapshot snap = new MoodRateSnapshot { isHomeless = isHomelessAtNight };
+
+        if (working && assignedBuilding != null)
+        {
+            switch (assignedBuilding.currentSchedule)
+            {
+                case BuildingInstance.ScheduleMode.Continuous: snap.workPerSec = night ? -0.14f : -0.06f; break;
+                case BuildingInstance.ScheduleMode.DayOnly:    snap.workPerSec = -0.02f; break;
+                case BuildingInstance.ScheduleMode.Leisure:    snap.workPerSec = +0.02f; break;
+            }
+        }
+
+        if (sleeping && assignedSleepHouse != null)
+        {
+            snap.sleepPerSec = assignedSleepHouse.GetSleepMoodRecovery();
+        }
+        else if (isHomelessAtNight)
+        {
+            snap.sleepPerSec = -0.07f;
+        }
+
+        snap.foodPerSec = VillagerManager.Instance != null ? VillagerManager.Instance.GetFoodMoodEffect() : 0f;
+        snap.driftPerSec = (55f - mood) * 0.004f;
+        snap.totalPerSec = snap.workPerSec + snap.sleepPerSec + snap.foodPerSec + snap.driftPerSec;
+        return snap;
+    }
+
+    // ── Safe Land-Only Movement & Pathfinding ────────────────────────────────
+
+    private bool SetPathTo(Vector2 destination)
+    {
+        List<Vector2> path = BuildingManager.FindPath(transform.position, destination, 3500);
+        if (path == null || path.Count == 0)
+        {
+            isMoving = false;
+            currentPath.Clear();
+            return false;
+        }
+
+        currentPath.Clear();
+        currentPath.AddRange(path);
+        currentWaypointIndex = 0;
+        isMoving = true;
+        return true;
+    }
+
+    private void UpdateMovement(float speedMultiplier)
+    {
+        if (!isMoving || currentPath.Count == 0 || currentWaypointIndex >= currentPath.Count)
+        {
+            isMoving = false;
+            return;
+        }
+
+        Vector2 target = currentPath[currentWaypointIndex];
+        Vector2 pos = transform.position;
+        Vector2 nextPos = Vector2.MoveTowards(pos, target, moveSpeed * speedMultiplier * Time.deltaTime);
+
+        if (spriteRenderer != null && Mathf.Abs(target.x - pos.x) > 0.02f)
+        {
+            spriteRenderer.flipX = target.x < pos.x;
+        }
+
+        transform.position = new Vector3(nextPos.x, nextPos.y, -0.22f);
+
+        if (Vector2.Distance(nextPos, target) <= 0.08f)
+        {
+            currentWaypointIndex++;
+            if (currentWaypointIndex >= currentPath.Count)
+            {
+                isMoving = false;
+                currentPath.Clear();
+            }
+        }
+    }
+
+    private void TryWanderLocally(Vector2 center, float radius)
+    {
+        int myIsland = IslandManager.GetIslandIdAt(transform.position);
+        for (int attempt = 0; attempt < 8; attempt++)
+        {
+            Vector2 offset = Random.insideUnitCircle * radius;
+            Vector2 candidate = new Vector2(Mathf.Round(center.x + offset.x), Mathf.Round(center.y + offset.y));
+            if (!IslandManager.IsLand(candidate) || BuildingManager.IsOccupied(candidate)) continue;
+            if (myIsland >= 0 && IslandManager.GetIslandIdAt(candidate) != myIsland) continue;
+
+            if (SetPathTo(candidate)) return;
+        }
+    }
+
+    private Vector2 GetNearestLocalAnchor()
+    {
+        if (WarehouseManager.Instance != null)
+        {
+            Warehouse wh = WarehouseManager.Instance.GetNearestLocalWarehouse(transform.position);
+            if (wh != null && IslandManager.AreOnSameIsland(wh.transform.position, transform.position))
+                return wh.transform.position;
+        }
+        return homeAnchor;
+    }
+
+    // ── Public Assignment API ────────────────────────────────────────────────
+
+    public bool IsBusy()
+    {
+        return assignedBuilding != null || isOperatingWorker || assignedShip != null || !gameObject.activeSelf;
+    }
+
+    public bool AssignToBuild(BuildingInstance building)
+    {
+        if (building == null || IsBusy()) return false;
+        LeaveBedIfSleeping();
+
+        Vector2 dest = building.GetClosestPointOnFootprint(transform.position);
+        if (Vector2.Distance(transform.position, dest) > 1.8f && !SetPathTo(dest))
+        {
+            return false;
+        }
+
+        assignedBuilding = building;
+        isOperatingWorker = false;
+        hasArrivedAtBuildSite = false;
+        building.RegisterWorker(this);
+        return true;
+    }
+
+    public void AssignAsOperatingWorker(BuildingInstance building)
+    {
+        if (building == null) return;
+        LeaveBedIfSleeping();
+        assignedBuilding = building;
+        isOperatingWorker = true;
+        SetPathTo(building.GetClosestPointOnFootprint(transform.position));
+    }
+
+    public void Release()
+    {
+        if (assignedBuilding != null)
+        {
+            if (isOperatingWorker) assignedBuilding.RemoveOperatingWorker(this);
+            else assignedBuilding.UnregisterWorker(this);
+        }
+        assignedBuilding = null;
+        isOperatingWorker = false;
+        hasArrivedAtBuildSite = false;
+        isMoving = false;
+        currentPath.Clear();
+    }
+
+    public void FindWork()
+    {
+        if (!IsBusy()) TryWanderLocally(GetNearestLocalAnchor(), 6f);
+    }
+
     public void AssignToShip(Ship ship)
     {
         if (ship == null) return;
-        
-        // Release from any current assignment
         Release();
-        
+        LeaveBedIfSleeping();
         assignedShip = ship;
-        
-        // Visual feedback - different color for ship crew
-        if (sr != null) sr.color = new Color(0.6f, 0.8f, 1f, 1f); // Light blue for ship crew
-        else if (rend != null) rend.material.color = new Color(0.6f, 0.8f, 1f, 1f);
-        
-        Debug.Log($"[Villager] Assigned as crew to ship {ship.GetShipName()}");
     }
-    
+
     public void ReleaseFromShip()
     {
-        if (assignedShip != null)
-        {
-            Debug.Log($"[Villager] Released from ship {assignedShip.GetShipName()}");
-            assignedShip = null;
-        }
-        
-        // Reset to normal color
-        if (sr != null) sr.color = (role == Role.Worker) ? Color.orange : Color.white;
-        else if (rend != null) rend.material.color = (role == Role.Worker) ? Color.orange : Color.white;
-    }
-    
-    public bool IsOnShip()
-    {
-        return assignedShip != null;
-    }
-    
-    public Ship GetAssignedShip()
-    {
-        return assignedShip;
+        assignedShip = null;
     }
 
-    private BuildingInstance FindSleepHouse()
-    {
-        if (assignedSleepHouse != null && assignedSleepHouse.IsConstructed() && assignedSleepHouse.HasFreeSleepSlot(this))
-        {
-            return assignedSleepHouse;
-        }
-
-        BuildingInstance[] buildings = FindObjectsByType<BuildingInstance>();
-        BuildingInstance nearestHouse = null;
-        float minDist = float.MaxValue;
-
-        foreach (var b in buildings)
-        {
-            if (!b.ProvidesSleep || !b.IsConstructed() || !b.HasFreeSleepSlot(this))
-            {
-                continue;
-            }
-
-            float dist = Vector2.Distance(transform.position, b.transform.position);
-            if (dist < minDist)
-            {
-                minDist = dist;
-                nearestHouse = b;
-            }
-        }
-
-        return nearestHouse;
-    }
-
-    private void DieOfExhaustion()
-    {
-        Debug.LogWarning($"[Villager] Ein Dorfbewohner ist vor Erschöpfung gestorben!");
-        
-        // Spawn a cute floating warning text above them!
-        GameObject textGO = new GameObject("ExhaustionText");
-        textGO.transform.position = transform.position + Vector3.up * 0.5f;
-        var textMesh = textGO.AddComponent<TextMesh>();
-        textMesh.text = "☠ Erschöpft gestorben!";
-        textMesh.fontSize = 18;
-        textMesh.characterSize = 0.08f;
-        textMesh.color = Color.red;
-        textMesh.alignment = TextAlignment.Center;
-        textMesh.anchor = TextAnchor.MiddleCenter;
-        
-        // Add a simple translation over time
-        textGO.AddComponent<SelfMovingText>();
-        
-        NotificationManager.Instance?.Notify("villager_death", "Ein Villager ist gestorben.", 4f);
-        Destroy(textGO, 2f);
-        
-        if (assignedBuilding != null)
-        {
-            assignedBuilding.RemoveOperatingWorker(this);
-        }
-        
-        if (VillagerManager.Instance != null)
-        {
-            VillagerManager.Instance.NotifyVillagerConverted(this);
-        }
-
-        ReleaseSleepSlot();
-        Destroy(gameObject);
-    }
-
-    private void DieOfSickness()
-    {
-        Debug.LogWarning($"[Villager] {gameObject.name} ist an Stress/Krankheit gestorben!");
-        
-        // Spawn a cute floating warning text above them!
-        GameObject textGO = new GameObject("SicknessText");
-        textGO.transform.position = transform.position + Vector3.up * 0.5f;
-        var textMesh = textGO.AddComponent<TextMesh>();
-        textMesh.text = "☠ An Stress gestorben!";
-        textMesh.fontSize = 18;
-        textMesh.characterSize = 0.08f;
-        textMesh.color = new Color(0.9f, 0.1f, 0.1f); // red
-        textMesh.alignment = TextAlignment.Center;
-        textMesh.anchor = TextAnchor.MiddleCenter;
-        
-        // Float upwards
-        textGO.AddComponent<SelfMovingText>();
-        
-        NotificationManager.Instance?.Notify("villager_death", "Ein Villager ist gestorben.", 4f);
-        Destroy(textGO, 2.5f);
-
-        // Remove from work
-        if (assignedBuilding != null)
-        {
-            assignedBuilding.RemoveOperatingWorker(this);
-        }
-        
-        if (VillagerManager.Instance != null)
-        {
-            VillagerManager.Instance.NotifyVillagerConverted(this);
-        }
-
-        ReleaseSleepSlot();
-        Destroy(gameObject);
-    }
-
-    private void OnDestroy()
-    {
-        ReleaseSleepSlot();
-    }
-}
-
-// Tiny helper to float the death text upward
-public class SelfMovingText : MonoBehaviour
-{
-    private void Update()
-    {
-        transform.Translate(Vector3.up * Time.deltaTime * 0.6f);
-    }
+    public bool IsOnShip() => assignedShip != null;
+    public Ship GetAssignedShip() => assignedShip;
 }

@@ -7,315 +7,46 @@ using System.Linq;
 
 public enum PlacementRule { LandOnly, WaterOnly, Pier, Ship }
 
+/// <summary>
+/// Manages building/pier/ship instantiation, grid occupancy (with proper unregister!),
+/// fast O(log N) binary-heap A* land & full-map water pathfinding, and Photon building sync.
+/// </summary>
 public class BuildingManager : MonoBehaviour, IOnEventCallback
 {
     public static BuildingManager Instance;
-    private static HashSet<Vector2> occupiedBuildingCells = new HashSet<Vector2>();
 
-    public static bool IsOccupied(Vector2 pos)
-    {
-        Vector2 snapped = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
-        return occupiedBuildingCells.Contains(snapped) || IsStegAt(snapped);
-    }
+    private static readonly HashSet<Vector2Int> occupiedBuildingCells = new HashSet<Vector2Int>();
+    private static readonly HashSet<Steg> stegs = new HashSet<Steg>();
+    private static readonly Dictionary<Vector2Int, Steg> stegByGrid = new Dictionary<Vector2Int, Steg>();
 
-    public static bool IsStegAt(Vector2 pos)
-    {
-        Vector2Int grid = new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y));
-        return stegs.Any(s => s.GridPosition == grid);
-    }
-
-    public static bool IsWalkable(Vector2 pos)
-    {
-        Vector2Int grid = new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y));
-        return IslandManager.IsLand(grid) || IslandManager.IsShallowWater(grid) || IsStegAt(grid);
-    }
-
-    public static bool CanPlacePierAt(Vector2Int grid)
-    {
-        if (IslandManager.IsLand(grid)) return false;
-        return HasLandAdjacency(grid) || HasPierAdjacency(grid);
-    }
-
-    public static void RegisterOccupancy(Vector2 center, int width, int height)
-    {
-        float startX = -(width - 1) / 2f;
-        float startY = -(height - 1) / 2f;
-        for (int x = 0; x < width; x++)
-        {
-            for (int y = 0; y < height; y++)
-            {
-                occupiedBuildingCells.Add(center + new Vector2(startX + x, startY + y));
-            }
-        }
-    }
-
-    [Header("Building Prefabs")]
+    [Header("Building Prefabs (Preserved Scene Bindings)")]
     [SerializeField] private Material warehouseMaterial;
     [Header("Steg Prefab")]
     public GameObject stegPrefab;
 
     [Header("Ship Settings")]
-    [Tooltip("Standard Schiff-Stufe für neue Schiffe")]
     public int defaultShipLevel = 1;
-    [Tooltip("Segel-Reichweite")]
-    public float maxSailDistance = 100f;
-    [Tooltip("Pfadfindungs-Suchradius für Schiffe")]
-    public int shipPathSearchRadius = 50;
+    public float maxSailDistance = 120f;
+    public int shipPathSearchRadius = 60;
 
-    // aktive Stege
-    private static HashSet<Steg> stegs = new HashSet<Steg>();
+    private static BuildingData runtimeMainWarehouseData;
+    private static BuildingData runtimeColonyWarehouseData;
 
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
-
-        occupiedBuildingCells.Clear();
-    }
-
-    // --- Steg-Management (1x1 Stege im Wasser) ---
-    public static void RegisterSteg(Steg s) => stegs.Add(s);
-    public static void UnregisterSteg(Steg s) => stegs.Remove(s);
-
-    // Platzieren eines Stegs an einer World-Position (X,Y). Gibt true zurück, wenn platziert.
-    public bool PlaceStegAt(Vector2 position, bool isLocal = true, bool skipValidation = false)
-    {
-        if (stegPrefab == null) { Debug.LogWarning("BuildingManager: stegPrefab fehlt"); return false; }
-
-        Vector2Int grid = new Vector2Int(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.y));
-        if (!skipValidation)
+        if (Instance == null)
         {
-            if (!IsWaterAt(grid)) return false;
-            if (IsOccupied(position)) return false;
-            if (!HasLandAdjacency(grid) && !HasPierAdjacency(grid)) return false;
+            Instance = this;
         }
         else
         {
-            if (IslandManager.IsLand(grid)) return false;
-            if (IsOccupied(position)) return false;
+            Destroy(gameObject);
+            return;
         }
 
-        GameObject go = Instantiate(stegPrefab);
-        var steg = go.GetComponent<Steg>();
-        if (steg == null) { Debug.LogError("stegPrefab hat keine Steg-Komponente"); Destroy(go); return false; }
-        steg.Initialize(new Vector3(position.x, position.y, -0.21f));
-
-        RegisterOccupancy(position, 1, 1);
-        return true;
-    }
-
-    public static void OnStegRemoved(Steg removed)
-    {
-        UnregisterSteg(removed);
-        if (Instance != null) Instance.ReevaluateSupports();
-    }
-
-    void ReevaluateSupports()
-    {
-        var all = stegs.ToList();
-        HashSet<Steg> supported = new HashSet<Steg>();
-
-        foreach (var s in all)
-        {
-            if (IsAdjacentToLand(s.GridPosition)) supported.Add(s);
-        }
-
-        Queue<Steg> q = new Queue<Steg>(supported);
-        while (q.Count > 0)
-        {
-            var cur = q.Dequeue();
-            foreach (var n in GetStegNeighbors(cur))
-            {
-                if (!supported.Contains(n)) { supported.Add(n); q.Enqueue(n); }
-            }
-        }
-
-        foreach (var s in all)
-        {
-            if (!supported.Contains(s))
-            {
-                stegs.Remove(s);
-                if (s != null) Destroy(s.gameObject);
-            }
-        }
-    }
-
-    static bool IsWaterAt(Vector2Int grid)
-    {
-        // The world is generated by IslandManager: cells present in IslandManager are land,
-        // everything else is water. Use that logical map instead of tags.
-        return !IslandManager.IsLand(grid);
-    }
-
-    public static bool HasLandAdjacency(Vector2Int grid)
-    {
-        Vector2Int[] dirs = { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1) };
-        foreach (var d in dirs)
-        {
-            Vector2Int n = grid + d;
-            if (IslandManager.IsLand(n)) return true;
-        }
-        return false;
-    }
-
-    public static bool HasPierAdjacency(Vector2Int grid)
-    {
-        Vector2Int[] dirs = { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1) };
-        foreach (var d in dirs)
-        {
-            Vector2Int n = grid + d;
-            if (stegs.Any(s => s.GridPosition == n)) return true;
-        }
-        return false;
-    }
-
-    public static List<Vector2Int> GetStegPositions()
-    {
-        List<Vector2Int> positions = new List<Vector2Int>();
-        foreach (var steg in stegs)
-        {
-            if (steg != null)
-            {
-                positions.Add(steg.GridPosition);
-            }
-        }
-        return positions;
-    }
-
-    public static List<Vector2> FindPath(Vector2 start, Vector2 destination)
-    {
-        List<Vector2> empty = new List<Vector2>();
-        Vector2Int startGrid = new Vector2Int(Mathf.RoundToInt(start.x), Mathf.RoundToInt(start.y));
-        Vector2Int destGrid = new Vector2Int(Mathf.RoundToInt(destination.x), Mathf.RoundToInt(destination.y));
-
-        if (!IsWalkable(startGrid) || !IsWalkable(destGrid))
-        {
-            return empty;
-        }
-
-        if (startGrid == destGrid)
-        {
-            empty.Add(destination);
-            return empty;
-        }
-
-        PriorityQueue frontier = new PriorityQueue();
-        frontier.Enqueue(startGrid, 0f);
-
-        Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
-        Dictionary<Vector2Int, float> costSoFar = new Dictionary<Vector2Int, float>
-        {
-            [startGrid] = 0f
-        };
-
-        Vector2Int[] directions = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
-        int iterations = 0;
-
-        while (frontier.Count > 0 && iterations++ < 12000)
-        {
-            Vector2Int current = frontier.Dequeue();
-            if (current == destGrid)
-            {
-                return ReconstructPath(cameFrom, destGrid);
-            }
-
-            foreach (var dir in directions)
-            {
-                Vector2Int next = current + dir;
-                if (!IsWalkable(next)) continue;
-
-                float stepCost = IslandManager.IsShallowWater(next) ? 3f : 1f;
-                float newCost = costSoFar[current] + stepCost;
-                if (costSoFar.TryGetValue(next, out float existingCost) && newCost >= existingCost)
-                {
-                    continue;
-                }
-
-                costSoFar[next] = newCost;
-                cameFrom[next] = current;
-                frontier.Enqueue(next, newCost + Heuristic(next, destGrid));
-            }
-        }
-
-        return empty;
-    }
-
-    private static List<Vector2> ReconstructPath(Dictionary<Vector2Int, Vector2Int> cameFrom, Vector2Int destination)
-    {
-        List<Vector2> path = new List<Vector2> { destination };
-        Vector2Int current = destination;
-
-        while (cameFrom.TryGetValue(current, out Vector2Int previous))
-        {
-            current = previous;
-            path.Add(current);
-        }
-
-        path.Reverse();
-        if (path.Count > 0)
-        {
-            path.RemoveAt(0);
-        }
-
-        return path;
-    }
-
-    private static float Heuristic(Vector2Int a, Vector2Int b)
-    {
-        return Mathf.Abs(a.x - b.x) + Mathf.Abs(a.y - b.y);
-    }
-
-    private sealed class PriorityQueue
-    {
-        private readonly List<(Vector2Int node, float priority)> items = new List<(Vector2Int, float)>();
-
-        public int Count => items.Count;
-
-        public void Enqueue(Vector2Int node, float priority)
-        {
-            items.Add((node, priority));
-        }
-
-        public Vector2Int Dequeue()
-        {
-            int bestIndex = 0;
-            float bestPriority = items[0].priority;
-            for (int i = 1; i < items.Count; i++)
-            {
-                if (items[i].priority < bestPriority)
-                {
-                    bestPriority = items[i].priority;
-                    bestIndex = i;
-                }
-            }
-            Vector2Int result = items[bestIndex].node;
-            items.RemoveAt(bestIndex);
-            return result;
-        }
-    }
-
-    static bool IsAdjacentToLand(Vector2Int grid)
-    {
-        Vector2Int[] dirs = { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1) };
-        foreach (var d in dirs)
-        {
-            Vector2Int n = grid + d;
-            if (IslandManager.IsLand(new Vector2(n.x, n.y))) return true;
-        }
-        return false;
-    }
-
-    IEnumerable<Steg> GetStegNeighbors(Steg s)
-    {
-        Vector2Int[] dirs = { new Vector2Int(1, 0), new Vector2Int(-1, 0), new Vector2Int(0, 1), new Vector2Int(0, -1) };
-        foreach (var d in dirs)
-        {
-            Vector2Int n = s.GridPosition + d;
-            foreach (var other in stegs)
-            {
-                if (other.GridPosition == n) yield return other;
-            }
-        }
+        occupiedBuildingCells.Clear();
+        stegs.Clear();
+        stegByGrid.Clear();
     }
 
     private void OnEnable()
@@ -328,45 +59,388 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         PhotonNetwork.RemoveCallbackTarget(this);
     }
 
+    private void OnDestroy()
+    {
+        if (Instance == this)
+        {
+            occupiedBuildingCells.Clear();
+            stegs.Clear();
+            stegByGrid.Clear();
+            Instance = null;
+        }
+    }
+
+    // ── Grid Occupancy ───────────────────────────────────────────────────────
+
+    public static Vector2Int ToGrid(Vector2 pos) => new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y));
+
+    public static bool IsOccupied(Vector2 pos)
+    {
+        Vector2Int g = ToGrid(pos);
+        return occupiedBuildingCells.Contains(g) || stegByGrid.ContainsKey(g);
+    }
+
+    public static bool IsStegAt(Vector2 pos)
+    {
+        return stegByGrid.ContainsKey(ToGrid(pos));
+    }
+
+    public static bool IsWalkable(Vector2 pos)
+    {
+        Vector2Int grid = ToGrid(pos);
+        return IslandManager.IsLand(grid) || IslandManager.IsShallowWater(grid) || stegByGrid.ContainsKey(grid);
+    }
+
+    public static bool CanPlacePierAt(Vector2Int grid)
+    {
+        if (IslandManager.IsLand(grid)) return false;
+        if (occupiedBuildingCells.Contains(grid) || stegByGrid.ContainsKey(grid)) return false;
+        return HasLandAdjacency(grid) || HasPierAdjacency(grid);
+    }
+
+    public static void RegisterOccupancy(Vector2 center, int width, int height)
+    {
+        float startX = -(width - 1) / 2f;
+        float startY = -(height - 1) / 2f;
+        for (int x = 0; x < width; x++)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                Vector2 cell = center + new Vector2(startX + x, startY + y);
+                occupiedBuildingCells.Add(ToGrid(cell));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Properly frees occupied grid cells when a building is demolished/destroyed or a ship leaves dock.
+    /// </summary>
+    public static void UnregisterOccupancy(Vector2 center, int width, int height)
+    {
+        float startX = -(width - 1) / 2f;
+        float startY = -(height - 1) / 2f;
+        for (int x = 0; x < width; x++)
+        {
+            for (int y = 0; y < height; y++)
+            {
+                Vector2 cell = center + new Vector2(startX + x, startY + y);
+                occupiedBuildingCells.Remove(ToGrid(cell));
+            }
+        }
+    }
+
+    // ── Steg / Pier Management ───────────────────────────────────────────────
+
+    public static void RegisterSteg(Steg s)
+    {
+        if (s == null) return;
+        stegs.Add(s);
+        stegByGrid[s.GridPosition] = s;
+    }
+
+    public static void UnregisterSteg(Steg s)
+    {
+        if (s == null) return;
+        stegs.Remove(s);
+        if (stegByGrid.TryGetValue(s.GridPosition, out Steg existing) && existing == s)
+        {
+            stegByGrid.Remove(s.GridPosition);
+        }
+        occupiedBuildingCells.Remove(s.GridPosition);
+    }
+
+    public static void RemoveStegAtGrid(Vector2Int grid, bool broadcast = true)
+    {
+        if (stegByGrid.TryGetValue(grid, out Steg s) && s != null)
+        {
+            s.Remove();
+            if (broadcast && PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseReliable(NetEvents.PierRemove, new object[] { grid.x, grid.y });
+            }
+        }
+    }
+
+    public bool PlaceStegAt(Vector2 position, bool isLocal = true, bool skipValidation = false)
+    {
+        Vector2Int grid = ToGrid(position);
+
+        if (!skipValidation)
+        {
+            if (IslandManager.IsLand(grid)) return false;
+            if (IsOccupied(grid)) return false;
+            if (!HasLandAdjacency(grid) && !HasPierAdjacency(grid)) return false;
+        }
+        else
+        {
+            if (IslandManager.IsLand(grid)) return false;
+            if (IsStegAt(grid)) return false;
+        }
+
+        GameObject go;
+        if (stegPrefab != null)
+        {
+            go = Instantiate(stegPrefab);
+        }
+        else
+        {
+            go = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            Destroy(go.GetComponent<MeshCollider>());
+            Renderer r = go.GetComponent<Renderer>();
+            r.material = new Material(Shader.Find("Sprites/Default"));
+            r.material.color = new Color(0.54f, 0.36f, 0.18f, 1f);
+        }
+
+        go.name = $"Steg_{grid.x}_{grid.y}";
+
+        // Auto-attach Steg component if stegPrefab lacks it (fixes 100% pier build failure!)
+        Steg steg = go.GetComponent<Steg>();
+        if (steg == null)
+        {
+            steg = go.AddComponent<Steg>();
+        }
+
+        // Normalize visual scale to 1x1 cell
+        SpriteRenderer sr = go.GetComponentInChildren<SpriteRenderer>();
+        if (sr != null && sr.sprite != null)
+        {
+            Vector2 sz = sr.sprite.bounds.size;
+            if (sz.x > 0f && sz.y > 0f)
+                go.transform.localScale = new Vector3(1f / sz.x, 1f / sz.y, 1f);
+            sr.sortingOrder = 15;
+        }
+        else
+        {
+            go.transform.localScale = Vector3.one;
+        }
+
+        steg.Initialize(new Vector3(grid.x, grid.y, -0.21f));
+        RegisterSteg(steg);
+        occupiedBuildingCells.Add(grid);
+        return true;
+    }
+
+    public static void OnStegRemoved(Steg removed)
+    {
+        UnregisterSteg(removed);
+        if (Instance != null) Instance.ReevaluateSupports();
+    }
+
+    private void ReevaluateSupports()
+    {
+        var all = stegs.Where(s => s != null).ToList();
+        HashSet<Steg> supported = new HashSet<Steg>();
+        Queue<Steg> q = new Queue<Steg>();
+
+        foreach (var s in all)
+        {
+            if (HasLandAdjacency(s.GridPosition))
+            {
+                supported.Add(s);
+                q.Enqueue(s);
+            }
+        }
+
+        Vector2Int[] dirs = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+        while (q.Count > 0)
+        {
+            Steg cur = q.Dequeue();
+            for (int i = 0; i < 4; i++)
+            {
+                if (stegByGrid.TryGetValue(cur.GridPosition + dirs[i], out Steg n) && n != null && supported.Add(n))
+                {
+                    q.Enqueue(n);
+                }
+            }
+        }
+
+        foreach (var s in all)
+        {
+            if (!supported.Contains(s))
+            {
+                UnregisterSteg(s);
+                if (s != null) Destroy(s.gameObject);
+            }
+        }
+    }
+
+    public static bool HasLandAdjacency(Vector2Int grid)
+    {
+        return IslandManager.IsLand(grid + Vector2Int.right) ||
+               IslandManager.IsLand(grid + Vector2Int.left) ||
+               IslandManager.IsLand(grid + Vector2Int.up) ||
+               IslandManager.IsLand(grid + Vector2Int.down);
+    }
+
+    public static bool HasPierAdjacency(Vector2Int grid)
+    {
+        return stegByGrid.ContainsKey(grid + Vector2Int.right) ||
+               stegByGrid.ContainsKey(grid + Vector2Int.left) ||
+               stegByGrid.ContainsKey(grid + Vector2Int.up) ||
+               stegByGrid.ContainsKey(grid + Vector2Int.down);
+    }
+
+    /// <summary>
+    /// BFS along connected pier cells to find the island ID that supports this pier chain.
+    /// Returns -1 if not connected to any land.
+    /// </summary>
+    public static int GetPierConnectedIslandId(Vector2Int startPierCell)
+    {
+        Vector2Int[] dirs = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+        HashSet<Vector2Int> visited = new HashSet<Vector2Int> { startPierCell };
+        Queue<Vector2Int> q = new Queue<Vector2Int>();
+        q.Enqueue(startPierCell);
+
+        int safety = 0;
+        while (q.Count > 0 && safety++ < 400)
+        {
+            Vector2Int cur = q.Dequeue();
+            for (int i = 0; i < 4; i++)
+            {
+                Vector2Int n = cur + dirs[i];
+                int islandId = IslandManager.GetIslandIdAt(n);
+                if (islandId >= 0) return islandId;
+                if (stegByGrid.ContainsKey(n) && visited.Add(n))
+                {
+                    q.Enqueue(n);
+                }
+            }
+        }
+        return -1;
+    }
+
+    public static List<Vector2Int> GetStegPositions()
+    {
+        List<Vector2Int> positions = new List<Vector2Int>(stegByGrid.Count);
+        foreach (var kvp in stegByGrid)
+        {
+            if (kvp.Value != null) positions.Add(kvp.Key);
+        }
+        return positions;
+    }
+
+    // ── Photon Building Spawn Event ──────────────────────────────────────────
+
     public void OnEvent(EventData photonEvent)
     {
-        if (photonEvent.Code == 2)
+        if (photonEvent.Code == NetEvents.BuildingSpawn && photonEvent.CustomData is object[] data && data.Length >= 2)
         {
-            object[] data = (object[])photonEvent.CustomData;
             string buildingName = (string)data[0];
-            Vector2 pos = (Vector2)data[1];
-            int rotationDegrees = data.Length > 2 ? (int)data[2] : 0;
-            int occupiedWidth = data.Length > 3 ? (int)data[3] : -1;
-            int occupiedHeight = data.Length > 4 ? (int)data[4] : -1;
+            Vector2 pos = data[1] is Vector2 v ? v : new Vector2(System.Convert.ToSingle(data[1]), System.Convert.ToSingle(data[2]));
+            int rotationDegrees = data.Length > 2 && data[1] is Vector2 ? System.Convert.ToInt32(data[2]) : 0;
+            int occupiedWidth = data.Length > 3 && data[1] is Vector2 ? System.Convert.ToInt32(data[3]) : -1;
+            int occupiedHeight = data.Length > 4 && data[1] is Vector2 ? System.Convert.ToInt32(data[4]) : -1;
+            int ownerActor = data.Length > 5 ? System.Convert.ToInt32(data[5]) : photonEvent.Sender;
+            int netId = data.Length > 6 ? System.Convert.ToInt32(data[6]) : 0;
+
+            if (netId > 0 && BuildingInstance.FindByNetId(netId) != null) return;
 
             BuildingData bData = GetBuildingDataByName(buildingName);
             if (bData != null)
             {
-                SpawnBuilding(bData, pos, false, rotationDegrees, occupiedWidth, occupiedHeight);
+                bool isLocal = ownerActor == NetEvents.LocalActorNumber;
+                SpawnBuilding(bData, pos, isLocal, rotationDegrees, occupiedWidth, occupiedHeight, ownerActor, netId, false);
             }
         }
     }
 
     public BuildingData GetBuildingDataByName(string name)
     {
+        if (string.IsNullOrEmpty(name)) return null;
+
+        if (name == "Lagerhaus")
+        {
+            return GetOrCreateColonyWarehouseData();
+        }
+
+        if (name == "Hauptlager")
+        {
+            return GetOrCreateMainWarehouseData();
+        }
+
         BuildingData[] allData = Resources.FindObjectsOfTypeAll<BuildingData>();
         foreach (var d in allData)
         {
-            if (d.buildingName == name) return d;
+            if (d != null && d.buildingName == name) return d;
         }
 
         BuildingData[] resourceData = Resources.LoadAll<BuildingData>("BuildingData");
         foreach (var d in resourceData)
         {
-            if (d.buildingName == name) return d;
+            if (d != null && d.buildingName == name) return d;
         }
 
         return null;
     }
 
-    public void SpawnBuilding(BuildingData data, Vector2 position, bool isLocal = true, int rotationDegrees = 0, int occupiedWidthOverride = -1, int occupiedHeightOverride = -1)
+    public static BuildingData GetOrCreateMainWarehouseData()
     {
-        if (data.prefab == null && !data.isWarehouseType) return;
+        if (runtimeMainWarehouseData == null)
+        {
+            runtimeMainWarehouseData = ScriptableObject.CreateInstance<BuildingData>();
+            runtimeMainWarehouseData.buildingName = "Hauptlager";
+            runtimeMainWarehouseData.placementRule = PlacementRule.LandOnly;
+            runtimeMainWarehouseData.width = 3;
+            runtimeMainWarehouseData.height = 3;
+            runtimeMainWarehouseData.woodCost = 0;
+            runtimeMainWarehouseData.stoneCost = 0;
+            runtimeMainWarehouseData.buildTime = 1f;
+            runtimeMainWarehouseData.requiredWorkers = 0;
+            runtimeMainWarehouseData.workersNeeded = 0;
+            runtimeMainWarehouseData.sleepCapacity = 6;
+            runtimeMainWarehouseData.maxHP = 2000;
+            runtimeMainWarehouseData.isWarehouseType = true;
+            runtimeMainWarehouseData.fogRevealRadius = 18f;
+            runtimeMainWarehouseData.canBuildOnOtherIslands = false;
+        }
+        return runtimeMainWarehouseData;
+    }
+
+    public static BuildingData GetOrCreateColonyWarehouseData()
+    {
+        if (runtimeColonyWarehouseData == null)
+        {
+            runtimeColonyWarehouseData = ScriptableObject.CreateInstance<BuildingData>();
+            runtimeColonyWarehouseData.buildingName = "Lagerhaus";
+            runtimeColonyWarehouseData.placementRule = PlacementRule.LandOnly;
+            runtimeColonyWarehouseData.requiredResourceType = ResourceType.None;
+            runtimeColonyWarehouseData.width = 3;
+            runtimeColonyWarehouseData.height = 3;
+            runtimeColonyWarehouseData.woodCost = 20;
+            runtimeColonyWarehouseData.stoneCost = 10;
+            runtimeColonyWarehouseData.ironCost = 0;
+            runtimeColonyWarehouseData.goldCost = 0;
+            runtimeColonyWarehouseData.buildTime = 8f;
+            runtimeColonyWarehouseData.requiredWorkers = 2;
+            runtimeColonyWarehouseData.workersNeeded = 0;
+            runtimeColonyWarehouseData.sleepCapacity = 4;
+            runtimeColonyWarehouseData.maxHP = 1200;
+            runtimeColonyWarehouseData.isWarehouseType = true;
+            runtimeColonyWarehouseData.canBuildOnOtherIslands = true;
+            runtimeColonyWarehouseData.fogRevealRadius = 22f;
+        }
+        return runtimeColonyWarehouseData;
+    }
+
+    // ── Building Spawning ────────────────────────────────────────────────────
+
+    public BuildingInstance SpawnBuilding(
+        BuildingData data,
+        Vector2 position,
+        bool isLocal = true,
+        int rotationDegrees = 0,
+        int occupiedWidthOverride = -1,
+        int occupiedHeightOverride = -1,
+        int ownerActor = -1,
+        int netIdOverride = 0,
+        bool startConstructed = false)
+    {
+        if (data == null) return null;
+        if (data.prefab == null && !data.isWarehouseType) return null;
+
+        int resolvedOwner = ownerActor > 0 ? ownerActor : (isLocal ? NetEvents.LocalActorNumber : 99);
+        bool resolvedLocal = resolvedOwner == NetEvents.LocalActorNumber;
+        int resolvedNetId = netIdOverride > 0 ? netIdOverride : NetEvents.AllocateNetId();
 
         GameObject building;
         if (data.prefab != null)
@@ -375,125 +449,83 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
         else
         {
-            building = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            building.transform.position = new Vector3(position.x, position.y, -0.21f);
-
-            Renderer rend = building.GetComponent<Renderer>();
-            if (warehouseMaterial != null)
-            {
-                rend.material = new Material(warehouseMaterial);
-            }
-            else
-            {
-                Shader warehouseShader = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
-                rend.material = new Material(warehouseShader);
-            }
-
-            Texture2D tex = Resources.Load<Texture2D>("warehouse_texture") ?? Resources.Load<Texture2D>("Textures/warehouse_texture");
-            if (tex != null)
-            {
-                rend.material.mainTexture = tex;
-            }
-            else
-            {
-                rend.material.color = new Color(0.75f, 0.75f, 0.75f, 1f);
-            }
-
-            MeshCollider meshCollider = building.GetComponent<MeshCollider>();
-            if (meshCollider != null)
-            {
-                DestroyImmediate(meshCollider);
-            }
+            building = CreateWarehouseQuad(position);
         }
 
-        building.name = data.buildingName;
+        building.name = $"{data.buildingName}_{resolvedNetId}";
         building.transform.rotation = Quaternion.Euler(0f, 0f, rotationDegrees);
 
         int occupiedWidth = occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width;
         int occupiedHeight = occupiedHeightOverride > 0 ? occupiedHeightOverride : data.height;
 
-        // Scale the visual so the texture covers exactly the building's grid footprint.
-        // We measure the natural rendered size first (independent of any prefab scale),
-        // then compute a factor so the result is exactly data.width × data.height world units.
-        building.transform.localScale = Vector3.one; // reset before measuring
-
+        building.transform.localScale = Vector3.one;
         float naturalW = 1f, naturalH = 1f;
 
         SpriteRenderer buildingSR = building.GetComponentInChildren<SpriteRenderer>();
         if (buildingSR != null && buildingSR.sprite != null)
         {
-            // sprite.bounds is in local space at scale 1 – exactly what we need
             naturalW = buildingSR.sprite.bounds.size.x;
             naturalH = buildingSR.sprite.bounds.size.y;
+            buildingSR.sortingOrder = Mathf.Max(buildingSR.sortingOrder, 16);
         }
         else
         {
             Renderer buildingRend = building.GetComponentInChildren<Renderer>();
             if (buildingRend != null)
             {
-                // bounds at scale (1,1,1) gives the natural world-unit size
                 naturalW = buildingRend.bounds.size.x;
                 naturalH = buildingRend.bounds.size.y;
             }
         }
 
-        if (naturalW <= 0f) naturalW = 1f;
-        if (naturalH <= 0f) naturalH = 1f;
+        if (naturalW <= 0.01f) naturalW = 1f;
+        if (naturalH <= 0.01f) naturalH = 1f;
 
         int rot = Mathf.RoundToInt(Mathf.Repeat(rotationDegrees, 360f));
-        float scaleX, scaleY;
-        if (rot == 90 || rot == 270)
-        {
-            scaleX = occupiedHeight / naturalW;
-            scaleY = occupiedWidth / naturalH;
-        }
-        else
-        {
-            scaleX = occupiedWidth / naturalW;
-            scaleY = occupiedHeight / naturalH;
-        }
-
+        float scaleX = (rot == 90 || rot == 270) ? (occupiedHeight / naturalW) : (occupiedWidth / naturalW);
+        float scaleY = (rot == 90 || rot == 270) ? (occupiedWidth / naturalH) : (occupiedHeight / naturalH);
         building.transform.localScale = new Vector3(scaleX, scaleY, 1f);
 
-        // Add building instance logic
+        // Clean BoxCollider2D sized to exact local-space bounds (matches footprint!)
+        BoxCollider2D box = building.GetComponent<BoxCollider2D>();
+        if (box == null) box = building.AddComponent<BoxCollider2D>();
+        box.size = new Vector2(naturalW, naturalH);
+
         BuildingInstance instance = building.AddComponent<BuildingInstance>();
         instance.data = data;
-        instance.isLocal = isLocal;
+        instance.netId = resolvedNetId;
+        instance.ownerActorNumber = resolvedOwner;
+        instance.isLocal = resolvedLocal;
         instance.footprintWidthOverride = occupiedWidth;
         instance.footprintHeightOverride = occupiedHeight;
+        instance.startPreConstructed = startConstructed;
 
         if (data.isWarehouseType)
         {
-            Warehouse warehouse = building.GetComponent<Warehouse>();
-            if (warehouse == null) warehouse = building.AddComponent<Warehouse>();
-            warehouse.isLocal = isLocal;
+            Warehouse warehouse = building.GetComponent<Warehouse>() ?? building.AddComponent<Warehouse>();
+            warehouse.ownerActorNumber = resolvedOwner;
+            warehouse.isLocal = resolvedLocal;
             warehouse.isMainWarehouse = false;
-            warehouse.maxHealth = data.maxHP;
-            warehouse.currentHealth = data.maxHP;
-            warehouse.storageCapacity = 50;
-
-            if (WarehouseManager.Instance != null)
-            {
-                WarehouseManager.Instance.RegisterWarehouse(warehouse);
-            }
+            warehouse.maxHealth = data.maxHP > 0 ? data.maxHP : 1200;
+            warehouse.currentHealth = warehouse.maxHealth;
+            warehouse.storageCapacity = 100;
+            WarehouseManager.Instance?.RegisterWarehouse(warehouse);
         }
 
         if (data.placementRule == PlacementRule.Pier)
         {
-            Steg steg = building.GetComponent<Steg>();
-            if (steg == null)
-            {
-                steg = building.AddComponent<Steg>();
-            }
+            Steg steg = building.GetComponent<Steg>() ?? building.AddComponent<Steg>();
             steg.Initialize(new Vector3(position.x, position.y, -0.21f));
+            RegisterSteg(steg);
         }
 
         if (data.placementRule == PlacementRule.Ship)
         {
-            Ship ship = building.GetComponent<Ship>();
-            if (ship == null) ship = building.AddComponent<Ship>();
-            ship.isLocal = isLocal;
-            ship.spawnOrigin = new Vector2Int(Mathf.RoundToInt(position.x), Mathf.RoundToInt(position.y));
+            Ship ship = building.GetComponent<Ship>() ?? building.AddComponent<Ship>();
+            ship.netId = resolvedNetId;
+            ship.ownerActorNumber = resolvedOwner;
+            ship.isLocal = resolvedLocal;
+            ship.spawnOrigin = ToGrid(position);
             if (data.shipData != null) ship.shipData = data.shipData;
             if (data.buildingName.Contains("Small")) ship.shipLevel = 1;
             else if (data.buildingName.Contains("Medium")) ship.shipLevel = 2;
@@ -503,158 +535,181 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
         if (data.isDefenseTower)
         {
-            DefenseTower tower = building.GetComponent<DefenseTower>();
-            if (tower == null) tower = building.AddComponent<DefenseTower>();
+            if (building.GetComponent<DefenseTower>() == null)
+                building.AddComponent<DefenseTower>();
         }
 
-        FogRevealer revealer = building.GetComponent<FogRevealer>();
-        if (revealer == null) revealer = building.AddComponent<FogRevealer>();
-        revealer.isLocalPlayer = isLocal;
-        if (data.fogRevealRadius > 0f) revealer.radius = data.fogRevealRadius;
+        FogRevealer revealer = building.GetComponent<FogRevealer>() ?? building.AddComponent<FogRevealer>();
+        revealer.isLocalPlayer = resolvedLocal;
+        revealer.radius = data.fogRevealRadius > 0f ? data.fogRevealRadius : 7f;
 
-        // Apply red tint to enemy buildings
-        if (!isLocal)
-        {
-            foreach (Renderer r in building.GetComponentsInChildren<Renderer>())
-            {
-                if (r.gameObject.name != "FogMask") // Don't tint the fog mask
-                    r.material.color = new Color(1f, 0.5f, 0.5f, 1f);
-            }
-        }
-
+        instance.ApplyOwnerVisualTint();
         RegisterOccupancy(position, occupiedWidth, occupiedHeight);
+        return instance;
     }
 
-    public void SpawnMainWarehouse(Vector2 position, bool isLocal = true)
+    public BuildingInstance SpawnMainWarehouse(Vector2 position, bool isLocal = true, int ownerActor = -1)
     {
-        GameObject warehouse = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        warehouse.name = isLocal ? "MyWarehouse" : "EnemyWarehouse";
-        warehouse.transform.position = new Vector3(position.x, position.y, -0.21f);
-        warehouse.transform.localScale = new Vector3(3f, 3f, 1f); 
+        int resolvedOwner = ownerActor > 0 ? ownerActor : (isLocal ? NetEvents.LocalActorNumber : 99);
+        bool resolvedLocal = resolvedOwner == NetEvents.LocalActorNumber;
+        // Deterministic netId for each player's main warehouse so all clients agree without extra messages!
+        int deterministicNetId = resolvedOwner * 100000 + 99999;
+
+        BuildingInstance existing = BuildingInstance.FindByNetId(deterministicNetId);
+        if (existing != null) return existing;
+
+        BuildingData mainData = GetOrCreateMainWarehouseData();
+        GameObject warehouse = CreateWarehouseQuad(position);
+        warehouse.name = resolvedLocal ? $"MyWarehouse_{resolvedOwner}" : $"EnemyWarehouse_{resolvedOwner}";
+        warehouse.transform.localScale = new Vector3(3f, 3f, 1f);
+
+        // Exact 3x3 world-space collider (1x1 local * 3x3 scale = 3x3 world, NOT 9x9!)
+        BoxCollider2D box = warehouse.AddComponent<BoxCollider2D>();
+        box.size = Vector2.one;
 
         FogRevealer revealer = warehouse.AddComponent<FogRevealer>();
-        revealer.radius = 10f;
-        revealer.isLocalPlayer = isLocal;
+        revealer.radius = 18f;
+        revealer.isLocalPlayer = resolvedLocal;
 
-        Renderer rend = warehouse.GetComponent<Renderer>();
+        Warehouse wh = warehouse.AddComponent<Warehouse>();
+        wh.ownerActorNumber = resolvedOwner;
+        wh.isLocal = resolvedLocal;
+        wh.isMainWarehouse = true;
+        wh.maxHealth = mainData.maxHP;
+        wh.currentHealth = mainData.maxHP;
+        wh.storageCapacity = 200;
 
+        BuildingInstance lodging = warehouse.AddComponent<BuildingInstance>();
+        lodging.data = mainData;
+        lodging.netId = deterministicNetId;
+        lodging.ownerActorNumber = resolvedOwner;
+        lodging.isLocal = resolvedLocal;
+        lodging.isPreBuiltLodging = true;
+        lodging.startPreConstructed = true;
+        lodging.displayNameOverride = "Hauptlager";
+        lodging.sleepCapacityOverride = mainData.sleepCapacity;
+        lodging.footprintWidthOverride = 3;
+        lodging.footprintHeightOverride = 3;
+        lodging.ApplyOwnerVisualTint();
+
+        RegisterOccupancy(position, 3, 3);
+        WarehouseManager.Instance?.RegisterWarehouse(wh);
+        return lodging;
+    }
+
+    private GameObject CreateWarehouseQuad(Vector2 position)
+    {
+        GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        quad.transform.position = new Vector3(position.x, position.y, -0.21f);
+        Destroy(quad.GetComponent<MeshCollider>());
+
+        Renderer rend = quad.GetComponent<Renderer>();
         if (warehouseMaterial != null)
         {
             rend.material = new Material(warehouseMaterial);
         }
         else
         {
-            Shader warehouseShader = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
-            if (warehouseShader == null)
-            {
-                Debug.LogWarning("[BuildingManager] Keine Warehouse-Shader gefunden. Verwende Standardmaterial.");
-                rend.material = new Material(Shader.Find("Sprites/Default"));
-            }
-            else
-            {
-                rend.material = new Material(warehouseShader);
-            }
+            Shader s = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
+            rend.material = new Material(s);
         }
 
-        Texture2D tex = Resources.Load<Texture2D>("warehouse_texture");
-        if (tex == null)
-        {
-            tex = Resources.Load<Texture2D>("Textures/warehouse_texture");
-        }
+        Texture2D tex = Resources.Load<Texture2D>("warehouse_texture") ?? Resources.Load<Texture2D>("Textures/warehouse_texture");
+        if (tex != null) rend.material.mainTexture = tex;
+        else rend.material.color = new Color(0.68f, 0.56f, 0.42f, 1f);
 
-        if (tex != null)
-        {
-            rend.material.mainTexture = tex;
-        }
-        else
-        {
-            Debug.LogWarning("[BuildingManager] warehouse_texture nicht gefunden. Verwende graues Ersatzmaterial.");
-            rend.material.color = new Color(0.75f, 0.75f, 0.75f, 1f);
-        }
-
-        if (!isLocal)
-        {
-            Color enemyColor = new Color(1f, 0.5f, 0.5f, 1f);
-            rend.material.color = enemyColor;
-        }
-
-        RegisterOccupancy(position, 3, 3);
-        var meshCollider = warehouse.GetComponent<MeshCollider>();
-        if (meshCollider != null)
-        {
-            DestroyImmediate(meshCollider);
-        }
-
-        // Add Warehouse component (for island ownership tracking)
-        Warehouse wh = warehouse.AddComponent<Warehouse>();
-        wh.isLocal = isLocal;
-        wh.isMainWarehouse = true;
-        wh.storageCapacity = 50;
-
-        BuildingInstance lodging = warehouse.AddComponent<BuildingInstance>();
-        lodging.isLocal = isLocal;
-        lodging.isPreBuiltLodging = true;
-        lodging.displayNameOverride = "Hauptlager";
-        lodging.sleepCapacityOverride = 5;
-        
-        Debug.Log($"[BuildingManager] Spawned main warehouse at {position}, isLocal={isLocal}");
-        
-        // Force registration with WarehouseManager (in case Start() hasn't run yet)
-        if (WarehouseManager.Instance != null)
-        {
-            WarehouseManager.Instance.RegisterWarehouse(wh);
-        }
+        return quad;
     }
 
-    // ── Ship Water Pathfinding ───────────────────────────────────────────
+    // ── Fast Binary-Heap A* Pathfinding (Land & Full-Map Water) ──────────────
 
-    public static List<Vector2> FindWaterPath(Vector2 start, Vector2 destination, int maxIterations = 5000)
+    public static List<Vector2> FindPath(Vector2 start, Vector2 destination, int maxIterations = 6000)
     {
-        Vector2Int startGrid = new Vector2Int(Mathf.RoundToInt(start.x), Mathf.RoundToInt(start.y));
-        Vector2Int destGrid = new Vector2Int(Mathf.RoundToInt(destination.x), Mathf.RoundToInt(destination.y));
-        var empty = new List<Vector2>();
+        List<Vector2> empty = new List<Vector2>();
+        Vector2Int startGrid = ToGrid(start);
+        Vector2Int destGrid = ToGrid(destination);
 
-        if (startGrid == destGrid)
-        {
-            empty.Add(destination);
-            return empty;
-        }
+        if (!IsWalkable(startGrid) || !IsWalkable(destGrid)) return empty;
+        if (startGrid == destGrid) { empty.Add(destination); return empty; }
 
-        var frontier = new PriorityQueue();
-        frontier.Enqueue(startGrid, 0f);
-        var cameFrom = new Dictionary<Vector2Int, Vector2Int>();
-        var costSoFar = new Dictionary<Vector2Int, float> { [startGrid] = 0f };
-        Vector2Int[] dirs = { new Vector2Int(1,0), new Vector2Int(-1,0), new Vector2Int(0,1), new Vector2Int(0,-1) };
+        MinHeap frontier = new MinHeap();
+        frontier.Push(startGrid, 0f);
+
+        Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
+        Dictionary<Vector2Int, float> costSoFar = new Dictionary<Vector2Int, float> { [startGrid] = 0f };
+        Vector2Int[] dirs = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
+
         int iterations = 0;
-
         while (frontier.Count > 0 && iterations++ < maxIterations)
         {
-            Vector2Int current = frontier.Dequeue();
-            if (current == destGrid)
-                return ReconstructWaterPath(cameFrom, destGrid);
+            Vector2Int current = frontier.Pop();
+            if (current == destGrid) return ReconstructPath(cameFrom, destGrid);
 
-            foreach (var d in dirs)
+            float currentCost = costSoFar[current];
+            for (int i = 0; i < 4; i++)
             {
-                Vector2Int next = current + d;
-                if (IslandManager.IsLand(next)) continue; // Ships can't go over land
-                if (next.x < -200 || next.x > 200 || next.y < -200 || next.y > 200) continue;
+                Vector2Int next = current + dirs[i];
+                if (!IsWalkable(next)) continue;
 
-                float newCost = costSoFar[current] + 1f;
-                if (costSoFar.TryGetValue(next, out float existingCost) && newCost >= existingCost)
-                    continue;
+                float stepCost = IslandManager.IsShallowWater(next) ? 3f : 1f;
+                float newCost = currentCost + stepCost;
+                if (costSoFar.TryGetValue(next, out float existing) && newCost >= existing) continue;
 
                 costSoFar[next] = newCost;
                 cameFrom[next] = current;
-                frontier.Enqueue(next, newCost + Manhattan(next, destGrid));
+                frontier.Push(next, newCost + Manhattan(next, destGrid));
             }
         }
 
         return empty;
     }
 
-    private static List<Vector2> ReconstructWaterPath(Dictionary<Vector2Int, Vector2Int> cameFrom, Vector2Int destination)
+    public static List<Vector2> FindWaterPath(Vector2 start, Vector2 destination, int maxIterations = 8000)
     {
-        var path = new List<Vector2> { new Vector2(destination.x, destination.y) };
+        Vector2Int startGrid = ToGrid(start);
+        Vector2Int destGrid = ToGrid(destination);
+        List<Vector2> empty = new List<Vector2>();
+
+        if (startGrid == destGrid) { empty.Add(destination); return empty; }
+        if (IslandManager.IsLand(destGrid)) return empty;
+
+        int bound = GridManager.Instance != null ? Mathf.CeilToInt(GridManager.Instance.HalfGridSize) : 500;
+
+        MinHeap frontier = new MinHeap();
+        frontier.Push(startGrid, 0f);
+
+        Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
+        Dictionary<Vector2Int, float> costSoFar = new Dictionary<Vector2Int, float> { [startGrid] = 0f };
+        Vector2Int[] dirs = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
+
+        int iterations = 0;
+        while (frontier.Count > 0 && iterations++ < maxIterations)
+        {
+            Vector2Int current = frontier.Pop();
+            if (current == destGrid) return ReconstructPath(cameFrom, destGrid);
+
+            float currentCost = costSoFar[current];
+            for (int i = 0; i < 4; i++)
+            {
+                Vector2Int next = current + dirs[i];
+                if (next.x < -bound || next.x > bound || next.y < -bound || next.y > bound) continue;
+                if (IslandManager.IsLand(next)) continue;
+
+                float newCost = currentCost + 1f;
+                if (costSoFar.TryGetValue(next, out float existing) && newCost >= existing) continue;
+
+                costSoFar[next] = newCost;
+                cameFrom[next] = current;
+                frontier.Push(next, newCost + Manhattan(next, destGrid));
+            }
+        }
+
+        return empty;
+    }
+
+    private static List<Vector2> ReconstructPath(Dictionary<Vector2Int, Vector2Int> cameFrom, Vector2Int destination)
+    {
+        List<Vector2> path = new List<Vector2> { new Vector2(destination.x, destination.y) };
         Vector2Int current = destination;
         while (cameFrom.TryGetValue(current, out Vector2Int prev))
         {
@@ -671,22 +726,22 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return Mathf.Abs(a.x - b.x) + Mathf.Abs(a.y - b.y);
     }
 
-    // ── Island Flood-Fill (für Fog-Enthüllung) ───────────────────────────
-
     public static HashSet<Vector2Int> FloodFillIsland(Vector2Int start, int maxCells = 10000)
     {
         var island = new HashSet<Vector2Int>();
+        if (!IslandManager.IsLand(start)) return island;
+
         var queue = new Queue<Vector2Int>();
         queue.Enqueue(start);
         island.Add(start);
-        Vector2Int[] dirs = { new Vector2Int(1,0), new Vector2Int(-1,0), new Vector2Int(0,1), new Vector2Int(0,-1) };
+        Vector2Int[] dirs = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
 
         while (queue.Count > 0 && island.Count < maxCells)
         {
             Vector2Int current = queue.Dequeue();
-            foreach (var d in dirs)
+            for (int i = 0; i < 4; i++)
             {
-                Vector2Int next = current + d;
+                Vector2Int next = current + dirs[i];
                 if (!island.Contains(next) && IslandManager.IsLand(next))
                 {
                     island.Add(next);
@@ -694,7 +749,57 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
                 }
             }
         }
-
         return island;
+    }
+
+    /// <summary>
+    /// Proper O(log N) binary min-heap replacing the slow O(N) list scan.
+    /// </summary>
+    private sealed class MinHeap
+    {
+        private readonly List<(Vector2Int node, float priority)> heap = new List<(Vector2Int, float)>(128);
+        public int Count => heap.Count;
+
+        public void Push(Vector2Int node, float priority)
+        {
+            heap.Add((node, priority));
+            int i = heap.Count - 1;
+            while (i > 0)
+            {
+                int parent = (i - 1) >> 1;
+                if (heap[parent].priority <= heap[i].priority) break;
+                var tmp = heap[parent];
+                heap[parent] = heap[i];
+                heap[i] = tmp;
+                i = parent;
+            }
+        }
+
+        public Vector2Int Pop()
+        {
+            Vector2Int result = heap[0].node;
+            int last = heap.Count - 1;
+            heap[0] = heap[last];
+            heap.RemoveAt(last);
+
+            int i = 0;
+            while (true)
+            {
+                int left = (i << 1) + 1;
+                int right = left + 1;
+                int smallest = i;
+
+                if (left < heap.Count && heap[left].priority < heap[smallest].priority) smallest = left;
+                if (right < heap.Count && heap[right].priority < heap[smallest].priority) smallest = right;
+                if (smallest == i) break;
+
+                var tmp = heap[i];
+                heap[i] = heap[smallest];
+                heap[smallest] = tmp;
+                i = smallest;
+            }
+
+            return result;
+        }
     }
 }

@@ -2,70 +2,117 @@ using System.Collections.Generic;
 using ExitGames.Client.Photon;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 using TMPro;
 using Photon.Pun;
 using Photon.Realtime;
 
 /// <summary>
-/// Manages the main gameplay loop and player spawning.
+/// Central match coordinator, deterministic island spawn manager, Photon event router,
+/// late-join world synchronizer, victory/defeat checker, and polished in-game chat.
 /// </summary>
 public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 {
-    private const byte LobbyChatEventCode = 1;
-    private const byte VillagerSpawnEventCode = 11;
-    private const byte SoldierSpawnEventCode = 12;
-    private const byte BuildingDestroyEventCode = 13;
-    private const byte ShipSyncEventCode = 14;
-    private const byte SoldierMoveEventCode = 15;
-    private const byte BuildingDamageEventCode = 16;
-    private const byte BuildingCaptureEventCode = 17;
-    private const byte PierLineEventCode = 18;
-    private const byte WorldStateRequestEventCode = 20;
-    private const byte WorldStateResponseEventCode = 21;
-    private readonly int maxChatMessages = 6;
-    private readonly List<string> chatMessages = new List<string>();
+    public static GameManager Instance { get; private set; }
 
-    private TextMeshProUGUI chatLogText;
-    private TMP_InputField chatInputField;
-    private Button chatSendButton;
-    private RectTransform chatPanelRoot;
-    private GameObject chatLogArea;
-    private GameObject chatInputArea;
-    private GameObject chatToggleIcon;
-    private NotificationManager notificationManager;
-
-    [Header("UI References")]
+    [Header("UI References (Preserved Scene Binding)")]
     [SerializeField] private TextMeshProUGUI gameStatusText;
 
-    private void OnEnable()
+    public Vector2 LocalHomeIslandPos { get; private set; }
+    public int LocalIslandIndex { get; private set; }
+    public bool IsMatchEnded { get; private set; }
+
+    private readonly Dictionary<int, int> actorToIsland = new Dictionary<int, int>();
+    private readonly List<string> chatMessages = new List<string>();
+    private const int MaxChatMessages = 30;
+
+    private RectTransform chatPanelRoot;
+    private TextMeshProUGUI chatLogText;
+    private ScrollRect chatScrollRect;
+    private TMP_InputField chatInputField;
+    private GameObject chatToggleButtonGO;
+    private GameObject chatUnreadBadgeGO;
+    private TextMeshProUGUI chatUnreadCountText;
+    private int unreadChatCount;
+    private bool chatBuilt;
+    private bool isGameScene;
+    private bool worldStateApplied;
+    private float matchEndCheckTimer;
+
+    private void Awake()
     {
-        PhotonNetwork.AddCallbackTarget(this);
+        isGameScene = SceneManager.GetActiveScene().name == SceneNames.GameScene;
+        if (!isGameScene) return;
+
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
+
+        NetEvents.ResetLocalSequence();
     }
 
-    private void OnDisable()
+    public override void OnEnable()
     {
-        PhotonNetwork.RemoveCallbackTarget(this);
+        base.OnEnable();
+        if (isGameScene) PhotonNetwork.AddCallbackTarget(this);
+    }
+
+    public override void OnDisable()
+    {
+        if (isGameScene) PhotonNetwork.RemoveCallbackTarget(this);
+        base.OnDisable();
+    }
+
+    private void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
     }
 
     private void Start()
     {
+        if (!isGameScene) return;
+
         EnsureRequiredManagers();
+        ApplyLobbyGameSpeed();
+        ParseIslandAssignments();
 
-        if (PhotonNetwork.InRoom)
+        SpawnMatchEntities();
+        UpdateStatusText();
+        TryBuildGameChatUI();
+    }
+
+    private void Update()
+    {
+        if (!isGameScene) return;
+
+        if (!chatBuilt) TryBuildGameChatUI();
+
+        // Toggle chat with T ONLY when not typing in any input field and no modal is open
+        if (Keyboard.current != null &&
+            Keyboard.current.tKey.wasPressedThisFrame &&
+            !UITheme.IsTypingInInputField() &&
+            (Player_UI.Instance == null || !Player_UI.Instance.IsBlockingModalOpen))
         {
-            SpawnPlayer();
-            UpdateStatusText();
-            BuildGameChatUI();
-            notificationManager = NotificationManager.Instance;
-        }
-        else
-        {
-            if (gameStatusText != null) gameStatusText.text = "Game Started! (Offline Mode)";
-            Debug.LogWarning("GameManager loaded, but client is not in a Photon room.");
+            ToggleChatPanel();
         }
 
-        // Nur Dummy-Soldaten im Testmodus – Spieler startet ohne
+        // Periodic victory/defeat check
+        if (!IsMatchEnded)
+        {
+            matchEndCheckTimer += Time.unscaledDeltaTime;
+            if (matchEndCheckTimer >= 2.0f)
+            {
+                matchEndCheckTimer = 0f;
+                CheckVictoryDefeatState();
+            }
+        }
     }
 
     private void EnsureRequiredManagers()
@@ -80,998 +127,1098 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         EnsureManagerExists<VillagerManager>();
         EnsureManagerExists<NotificationManager>();
         EnsureManagerExists<AudioManager>();
+        EnsureManagerExists<WarehouseManager>();
+        EnsureManagerExists<DayNightManager>();
         EnsureManagerExists<TradingManager>();
         EnsureManagerExists<TradingUI>();
+        EnsureManagerExists<BuildingInfoPanel>();
+        EnsureManagerExists<ShipCargoUI>();
+        EnsureManagerExists<ShipSailingMode>();
     }
 
-    private void EnsureManagerExists<T>() where T : MonoBehaviour
+    private static void EnsureManagerExists<T>() where T : MonoBehaviour
     {
         if (FindAnyObjectByType<T>() == null)
         {
             GameObject obj = new GameObject(typeof(T).Name);
             obj.AddComponent<T>();
-            Debug.LogWarning($"[GameManager] Erstellte fehlenden Manager: {typeof(T).Name}");
         }
     }
 
-    private void SpawnPlayer()
+    private void ApplyLobbyGameSpeed()
     {
-        if (IslandManager.Instance == null)
+        float speed = 1f;
+        if (PhotonNetwork.InRoom &&
+            PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.GameSpeed, out object spdObj))
         {
-            Debug.LogError("IslandManager instance not found! Cannot calculate island spawn position.");
+            speed = Mathf.Clamp(System.Convert.ToSingle(spdObj), 0.5f, 3f);
+        }
+        Time.timeScale = speed;
+    }
+
+    // ── Deterministic Island Assignment ──────────────────────────────────────
+
+    private void ParseIslandAssignments()
+    {
+        actorToIsland.Clear();
+
+        if (PhotonNetwork.InRoom &&
+            PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.IslandAssignments, out object rawObj) &&
+            rawObj is string raw && !string.IsNullOrEmpty(raw))
+        {
+            string[] entries = raw.Split(',');
+            foreach (string entry in entries)
+            {
+                string[] parts = entry.Split(':');
+                if (parts.Length == 2 &&
+                    int.TryParse(parts[0], out int actor) &&
+                    int.TryParse(parts[1], out int islandIdx))
+                {
+                    actorToIsland[actor] = islandIdx;
+                }
+            }
+        }
+
+        // Fallback if offline or room started without explicit assignments
+        if (PhotonNetwork.InRoom)
+        {
+            Player[] players = PhotonNetwork.PlayerList;
+            for (int i = 0; i < players.Length; i++)
+            {
+                if (!actorToIsland.ContainsKey(players[i].ActorNumber))
+                {
+                    actorToIsland[players[i].ActorNumber] = GetNextFreeIslandIndex();
+                }
+            }
+
+            if (PhotonNetwork.IsMasterClient)
+            {
+                SaveIslandAssignments();
+            }
+        }
+        else
+        {
+            actorToIsland[1] = 0;
+        }
+    }
+
+    private int GetNextFreeIslandIndex()
+    {
+        HashSet<int> used = new HashSet<int>(actorToIsland.Values);
+        int maxIslands = IslandManager.Instance != null ? Mathf.Max(8, IslandManager.Instance.IslandCount) : 16;
+        for (int i = 0; i < maxIslands; i++)
+        {
+            if (!used.Contains(i)) return i;
+        }
+        return actorToIsland.Count;
+    }
+
+    private void SaveIslandAssignments()
+    {
+        if (!PhotonNetwork.InRoom || !PhotonNetwork.IsMasterClient) return;
+        List<string> pairs = new List<string>(actorToIsland.Count);
+        foreach (var kvp in actorToIsland)
+        {
+            pairs.Add($"{kvp.Key}:{kvp.Value}");
+        }
+        PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable
+        {
+            { LobbySettingsKeys.IslandAssignments, string.Join(",", pairs) }
+        });
+    }
+
+    public int GetIslandIndexForActor(int actorNumber)
+    {
+        if (actorToIsland.TryGetValue(actorNumber, out int idx)) return idx;
+        return Mathf.Max(0, actorNumber - 1);
+    }
+
+    // ── Match Spawning ───────────────────────────────────────────────────────
+
+    private void SpawnMatchEntities()
+    {
+        if (IslandManager.Instance == null || BuildingManager.Instance == null)
+        {
+            Debug.LogError("[GameManager] IslandManager or BuildingManager missing!");
             return;
         }
 
-        // Ensure islands are generated before we look up their positions
         IslandManager.Instance.GenerateIslands();
 
-        // Check if we are in Test Mode
         bool isTestMode = false;
-        if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue("TestMode", out object testModeValue))
+        if (PhotonNetwork.InRoom &&
+            PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue("TestMode", out object tmObj) &&
+            tmObj is bool tm)
         {
-            isTestMode = (bool)testModeValue;
+            isTestMode = tm;
         }
 
-        // Get player index
-        int playerIndex = 0;
-        Player[] players = PhotonNetwork.PlayerList;
-        for (int i = 0; i < players.Length; i++)
-        {
-            if (players[i].IsLocal)
-            {
-                playerIndex = i;
-                break;
-            }
-        }
+        int localActor = NetEvents.LocalActorNumber;
+        LocalIslandIndex = GetIslandIndexForActor(localActor);
+        LocalHomeIslandPos = IslandManager.Instance.GetIslandPosition(LocalIslandIndex);
+        IslandType localIslandType = IslandManager.Instance.GetIslandType(LocalIslandIndex);
 
-        // Pick an island based on the player index
-        Vector2 islandPos = IslandManager.Instance.GetIslandPosition(playerIndex);
-        IslandType islandType = IslandManager.Instance.GetIslandType(playerIndex);
-        
-        Vector3 spawnPos = new Vector3(islandPos.x, islandPos.y, -10f);
-        
         if (ResourceManager.Instance != null)
         {
-            ResourceManager.Instance.InitializeResources(islandType);
+            ResourceManager.Instance.InitializeResources(localIslandType);
         }
-        
-        Debug.Log($"[GameManager] Spawning at Island {playerIndex}: {spawnPos}");
-        
-        // Move camera for the local player
+
+        // Center camera on local home island
         Camera mainCam = Camera.main;
         if (mainCam != null)
         {
-            Vector2 localIslandPos = IslandManager.Instance.GetIslandPosition(playerIndex);
-            mainCam.transform.position = new Vector3(localIslandPos.x, localIslandPos.y, -10f);
+            mainCam.transform.position = new Vector3(LocalHomeIslandPos.x, LocalHomeIslandPos.y, -10f);
             mainCam.transform.rotation = Quaternion.identity;
         }
 
-        // Spawn warehouses for ALL players
-        if (BuildingManager.Instance != null)
+        // Determine if this client is a genuine late-joiner (match already running > 5s)
+        bool isLateJoiner = false;
+        if (PhotonNetwork.InRoom && !PhotonNetwork.IsMasterClient &&
+            PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.GameStartTime, out object startTimeObj))
         {
-            for (int i = 0; i < players.Length; i++)
+            double startTime = System.Convert.ToDouble(startTimeObj);
+            double elapsed = PhotonNetwork.Time - startTime;
+            if (elapsed > 5.0) isLateJoiner = true;
+        }
+
+        // Spawn main warehouses for all current players (using deterministic ActorNumber -> IslandIndex!)
+        if (PhotonNetwork.InRoom)
+        {
+            Player[] players = PhotonNetwork.PlayerList;
+            foreach (Player p in players)
             {
-                Vector2 pos = IslandManager.Instance.GetIslandPosition(i);
-                bool isLocal = players[i].IsLocal;
-                BuildingManager.Instance.SpawnMainWarehouse(pos, isLocal);
-
-                // If it's the local player, reveal the entire starting island
-                if (isLocal)
-                {
-                    GameObject islandRevealer = new GameObject("StartIslandRevealer");
-                    islandRevealer.transform.position = new Vector3(pos.x, pos.y, 0);
-                    FogRevealer fr = islandRevealer.AddComponent<FogRevealer>();
-                    fr.radius = 95f; // Large enough to cover the spawn island
-                    fr.isLocalPlayer = true;
-                    
-                    // Also register it as fully explored
-                    FogProjector.RegisterExploration(pos, 80f);
-
-                    if (VillagerManager.Instance != null)
-                    {
-                        VillagerManager.Instance.SpawnStartingPopulation(playerIndex);
-                    }
-
-                    SyncLocalPopulation(playerIndex);
-                }
+                int idx = GetIslandIndexForActor(p.ActorNumber);
+                Vector2 pos = IslandManager.Instance.GetIslandPosition(idx);
+                bool isLocal = p.IsLocal;
+                BuildingManager.Instance.SpawnMainWarehouse(pos, isLocal, p.ActorNumber);
             }
 
-            // Testmodus: Dummy-Gegner auf einer anderen Insel spawnen
             if (isTestMode && players.Length < 2)
             {
-                SpawnDummyPlayer();
-            }
-
-            if (PhotonNetwork.InRoom && !PhotonNetwork.IsMasterClient)
-            {
-                RequestWorldState();
+                SpawnDummyOpponent();
             }
         }
-    }
-
-    private void SpawnDummyPlayer()
-    {
-        int dummyIndex = 1;
-        Vector2 dummyPos = IslandManager.Instance.GetIslandPosition(dummyIndex);
-
-        BuildingManager.Instance.SpawnMainWarehouse(dummyPos, false);
-
-        // Ein Holzhaus für den Gegner (als Testziel)
-        if (BuildingManager.Instance != null)
+        else
         {
-            BuildingData woodData = null;
-            BuildingData[] allData = Resources.FindObjectsOfTypeAll<BuildingData>();
-            foreach (var d in allData)
+            // Solo / Offline mode
+            BuildingManager.Instance.SpawnMainWarehouse(LocalHomeIslandPos, true, 1);
+            SpawnDummyOpponent();
+        }
+
+        // Reveal local player's starting island
+        RevealLocalStartingIsland(LocalHomeIslandPos);
+
+        // Spawn local starting population & broadcast to others
+        if (VillagerManager.Instance != null)
+        {
+            VillagerManager.Instance.SpawnStartingPopulation(LocalIslandIndex);
+        }
+        BroadcastLocalPopulation();
+
+        // Only genuine late-joiners request full world state from MasterClient
+        if (isLateJoiner)
+        {
+            RequestWorldState();
+        }
+    }
+
+    private void RevealLocalStartingIsland(Vector2 islandPos)
+    {
+        GameObject islandRevealer = new GameObject("StartIslandRevealer");
+        islandRevealer.transform.position = new Vector3(islandPos.x, islandPos.y, 0f);
+        FogRevealer fr = islandRevealer.AddComponent<FogRevealer>();
+        fr.radius = 55f;
+        fr.isLocalPlayer = true;
+        FogProjector.RegisterExploration(islandPos, 55f);
+    }
+
+    private void SpawnDummyOpponent()
+    {
+        int dummyActor = 99;
+        int dummyIdx = LocalIslandIndex == 0 ? 1 : 0;
+        Vector2 dummyPos = IslandManager.Instance.GetIslandPosition(dummyIdx);
+
+        BuildingManager.Instance.SpawnMainWarehouse(dummyPos, false, dummyActor);
+
+        BuildingData woodData = BuildingManager.Instance.GetBuildingDataByName("Holzhütte");
+        if (woodData != null)
+        {
+            Vector2 buildPos = dummyPos + new Vector2(0f, 4f);
+            if (IslandManager.IsLand(buildPos))
             {
-                if (d.buildingName != null && d.buildingName.ToLower().Contains("holz"))
-                {
-                    woodData = d;
-                    break;
-                }
-            }
-            if (woodData != null)
-            {
-                BuildingManager.Instance.SpawnBuilding(woodData, dummyPos + new Vector2(0f, 4f), false);
+                BuildingManager.Instance.SpawnBuilding(woodData, buildPos, false, 0, -1, -1, dummyActor, 990001, true);
             }
         }
 
-        Debug.Log("[GameManager] Dummy-Gegner gespawnt (Lagerhaus + Holzhaus).");
+        // Spawn 2 dummy guard soldiers near dummy warehouse so solo players can test combat!
+        SpawnSoldierFromNetwork(990101, SoldierType.Spear, WeaponMaterial.Wood, dummyActor, dummyPos + new Vector2(-3f, -2f));
+        SpawnSoldierFromNetwork(990102, SoldierType.Sword, WeaponMaterial.Wood, dummyActor, dummyPos + new Vector2(3f, -2f));
     }
 
-    private void SyncLocalPopulation(int islandIndex)
+    private void BroadcastLocalPopulation()
     {
         if (!PhotonNetwork.InRoom || VillagerManager.Instance == null) return;
-        Vector2 islandPos = IslandManager.Instance.GetIslandPosition(islandIndex);
-        List<object> spawnData = new List<object>();
-        spawnData.Add(islandPos.x);
-        spawnData.Add(islandPos.y);
-        foreach (var v in VillagerManager.Instance.ActiveVillagers)
+
+        int actor = NetEvents.LocalActorNumber;
+        List<object> payload = new List<object> { actor };
+        foreach (Villager v in VillagerManager.Instance.ActiveVillagers)
         {
             if (v == null || !v.isLocal) continue;
-            spawnData.Add((int)v.role);
-            spawnData.Add(v.transform.position.x);
-            spawnData.Add(v.transform.position.y);
+            payload.Add(v.netId);
+            payload.Add((int)v.role);
+            payload.Add(v.transform.position.x);
+            payload.Add(v.transform.position.y);
         }
-        if (spawnData.Count <= 2) return;
-        ExitGames.Client.Photon.SendOptions sendOpts = new ExitGames.Client.Photon.SendOptions { Reliability = true };
-        PhotonNetwork.RaiseEvent(VillagerSpawnEventCode, spawnData.ToArray(),
-            new Photon.Realtime.RaiseEventOptions { Receivers = Photon.Realtime.ReceiverGroup.Others }, sendOpts);
+
+        if (payload.Count > 1)
+        {
+            NetEvents.RaiseReliable(NetEvents.VillagerSpawn, payload.ToArray());
+        }
+    }
+
+    // ── Photon Event Router ──────────────────────────────────────────────────
+
+    public void OnEvent(EventData photonEvent)
+    {
+        if (!isGameScene) return;
+
+        switch (photonEvent.Code)
+        {
+            case NetEvents.Chat:
+                if (photonEvent.CustomData is string chatMsg)
+                {
+                    AddChatMessage(chatMsg);
+                    if (chatPanelRoot != null && !chatPanelRoot.gameObject.activeSelf)
+                    {
+                        unreadChatCount++;
+                        UpdateUnreadBadge();
+                        NotificationManager.Instance?.Notify("chat", $"Chat: {StripRichText(chatMsg)}", 2f, NotificationType.Chat);
+                    }
+                }
+                break;
+
+            case NetEvents.VillagerSpawn:
+                if (photonEvent.CustomData is object[] vData) ReceiveVillagerSpawn(vData);
+                break;
+
+            case NetEvents.VillagerDestroy:
+                if (photonEvent.CustomData is object[] vdData) ReceiveVillagerDestroy(vdData);
+                break;
+
+            case NetEvents.VillagerRoleChange:
+                if (photonEvent.CustomData is object[] vrData) ReceiveVillagerRoleChange(vrData);
+                break;
+
+            case NetEvents.SoldierSpawn:
+                if (photonEvent.CustomData is object[] sData) ReceiveSoldierSpawn(sData);
+                break;
+
+            case NetEvents.SoldierMove:
+                if (photonEvent.CustomData is object[] smData) ReceiveSoldierMove(smData);
+                break;
+
+            case NetEvents.SoldierDamage:
+                if (photonEvent.CustomData is object[] sdData) ReceiveSoldierDamage(sdData);
+                break;
+
+            case NetEvents.SoldierDeath:
+                if (photonEvent.CustomData is object[] sDeadData) ReceiveSoldierDeath(sDeadData);
+                break;
+
+            case NetEvents.SoldierAttackVfx:
+                if (photonEvent.CustomData is object[] svfxData) ReceiveProjectileVfx(svfxData);
+                break;
+
+            case NetEvents.BuildingDestroy:
+                if (photonEvent.CustomData is object[] bData) ReceiveBuildingDestroy(bData);
+                break;
+
+            case NetEvents.BuildingDamage:
+                if (photonEvent.CustomData is object[] dmgData) ReceiveBuildingDamage(dmgData);
+                break;
+
+            case NetEvents.BuildingCapture:
+                if (photonEvent.CustomData is object[] capData) ReceiveBuildingCapture(capData);
+                break;
+
+            case NetEvents.BuildingUpgrade:
+                if (photonEvent.CustomData is object[] upgData) ReceiveBuildingUpgrade(upgData);
+                break;
+
+            case NetEvents.BuildingRepair:
+                if (photonEvent.CustomData is object[] repData) ReceiveBuildingRepair(repData);
+                break;
+
+            case NetEvents.PierLine:
+                if (photonEvent.CustomData is object[] pierData) ReceivePierLine(pierData);
+                break;
+
+            case NetEvents.PierRemove:
+                if (photonEvent.CustomData is object[] prData) ReceivePierRemove(prData);
+                break;
+
+            case NetEvents.ResourceNodeRemove:
+                if (photonEvent.CustomData is object[] rnData && rnData.Length >= 2)
+                {
+                    IslandManager.RemoveResourceNodeAt(new Vector2(System.Convert.ToSingle(rnData[0]), System.Convert.ToSingle(rnData[1])), false);
+                }
+                break;
+
+            case NetEvents.ShipSync:
+                if (photonEvent.CustomData is object[] shipData) ReceiveShipSync(shipData);
+                break;
+
+            case NetEvents.ShipDamage:
+                if (photonEvent.CustomData is object[] shDmgData) ReceiveShipDamage(shDmgData);
+                break;
+
+            case NetEvents.ShipDestroy:
+                if (photonEvent.CustomData is object[] shDeadData) ReceiveShipDestroy(shDeadData);
+                break;
+
+            case NetEvents.ShipAttackVfx:
+            case NetEvents.TowerFireVfx:
+                if (photonEvent.CustomData is object[] pData) ReceiveProjectileVfx(pData);
+                break;
+
+            case NetEvents.WorldStateRequest:
+                if (PhotonNetwork.IsMasterClient && PhotonNetwork.CurrentRoom != null)
+                {
+                    Player requester = PhotonNetwork.CurrentRoom.GetPlayer(photonEvent.Sender);
+                    if (requester != null) SendWorldStateToPlayer(requester);
+                }
+                break;
+
+            case NetEvents.WorldStateResponse:
+                if (photonEvent.CustomData is Hashtable stateData)
+                {
+                    ReceiveWorldState(stateData);
+                }
+                break;
+        }
+    }
+
+    // ── Event Handlers ───────────────────────────────────────────────────────
+
+    private void ReceiveVillagerSpawn(object[] data)
+    {
+        if (VillagerManager.Instance == null || data.Length < 5) return;
+        int ownerActor = System.Convert.ToInt32(data[0]);
+        if (ownerActor == NetEvents.LocalActorNumber) return;
+
+        for (int i = 1; i + 3 < data.Length; i += 4)
+        {
+            int netId = System.Convert.ToInt32(data[i]);
+            Villager.Role role = (Villager.Role)System.Convert.ToInt32(data[i + 1]);
+            float vx = System.Convert.ToSingle(data[i + 2]);
+            float vy = System.Convert.ToSingle(data[i + 3]);
+
+            if (VillagerManager.Instance.FindByNetId(netId) != null) continue;
+            VillagerManager.Instance.SpawnVillagerAt(new Vector2(vx, vy), role, false, ownerActor, netId);
+        }
+    }
+
+    private void ReceiveVillagerDestroy(object[] data)
+    {
+        if (VillagerManager.Instance == null || data.Length < 1) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        Villager v = VillagerManager.Instance.FindByNetId(netId);
+        if (v != null && !v.isLocal) Destroy(v.gameObject);
+    }
+
+    private void ReceiveVillagerRoleChange(object[] data)
+    {
+        if (VillagerManager.Instance == null || data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        Villager.Role role = (Villager.Role)System.Convert.ToInt32(data[1]);
+        Villager v = VillagerManager.Instance.FindByNetId(netId);
+        if (v != null && !v.isLocal) v.role = role;
+    }
+
+    private void ReceiveSoldierSpawn(object[] data)
+    {
+        if (data.Length < 6) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        SoldierType type = (SoldierType)System.Convert.ToInt32(data[1]);
+        WeaponMaterial mat = (WeaponMaterial)System.Convert.ToInt32(data[2]);
+        int ownerActor = System.Convert.ToInt32(data[3]);
+        float px = System.Convert.ToSingle(data[4]);
+        float py = System.Convert.ToSingle(data[5]);
+
+        if (Soldier.FindByNetId(netId) != null) return;
+        SpawnSoldierFromNetwork(netId, type, mat, ownerActor, new Vector3(px, py, 0f));
+    }
+
+    public Soldier SpawnSoldierFromNetwork(int netId, SoldierType type, WeaponMaterial mat, int ownerActor, Vector3 position)
+    {
+        bool isLocal = ownerActor == NetEvents.LocalActorNumber;
+        GameObject solObj = new GameObject($"{(isLocal ? "Local" : "Remote")}_{type}_{netId}");
+        solObj.transform.position = new Vector3(position.x, position.y, 0f);
+
+        SpriteRenderer sr = solObj.AddComponent<SpriteRenderer>();
+        sr.sortingOrder = 21;
+
+        BoxCollider2D col = solObj.AddComponent<BoxCollider2D>();
+        col.size = new Vector2(1.1f, 1.1f);
+
+        Soldier s = solObj.AddComponent<Soldier>();
+        s.Initialize(type, mat, isLocal ? Team.Player : Team.Enemy, ownerActor, netId);
+
+        FogRevealer fr = solObj.AddComponent<FogRevealer>();
+        fr.radius = type == SoldierType.Bow ? 10f : 7f;
+        fr.isLocalPlayer = isLocal;
+
+        return s;
+    }
+
+    private void ReceiveSoldierMove(object[] data)
+    {
+        if (data.Length < 3) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        float px = System.Convert.ToSingle(data[1]);
+        float py = System.Convert.ToSingle(data[2]);
+
+        Soldier s = Soldier.FindByNetId(netId);
+        if (s != null && !s.IsOwnedByLocalPlayer)
+        {
+            s.ApplyNetworkPosition(new Vector2(px, py));
+        }
+    }
+
+    private void ReceiveSoldierDamage(object[] data)
+    {
+        if (data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        float amount = System.Convert.ToSingle(data[1]);
+        int attackerActor = data.Length >= 3 ? System.Convert.ToInt32(data[2]) : -1;
+
+        Soldier s = Soldier.FindByNetId(netId);
+        if (s != null)
+        {
+            s.ApplyNetworkDamage(amount, attackerActor);
+        }
+    }
+
+    private void ReceiveSoldierDeath(object[] data)
+    {
+        if (data.Length < 1) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        Soldier s = Soldier.FindByNetId(netId);
+        if (s != null)
+        {
+            s.ApplyNetworkDeath();
+        }
+    }
+
+    private void ReceiveProjectileVfx(object[] data)
+    {
+        if (data.Length < 4) return;
+        Vector3 from = new Vector3(System.Convert.ToSingle(data[0]), System.Convert.ToSingle(data[1]), -0.25f);
+        Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
+        bool isCannon = data.Length >= 5 && System.Convert.ToBoolean(data[4]);
+        ArrowProjectile.SpawnVisualOnly(from, to, isCannon);
+    }
+
+    private void ReceiveBuildingDestroy(object[] data)
+    {
+        if (data.Length < 1) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        BuildingInstance b = BuildingInstance.FindByNetId(netId);
+        if (b != null)
+        {
+            b.ApplyNetworkDestroy();
+        }
+    }
+
+    private void ReceiveBuildingDamage(object[] data)
+    {
+        if (data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        int amount = System.Convert.ToInt32(data[1]);
+        int attackerActor = data.Length >= 3 ? System.Convert.ToInt32(data[2]) : -1;
+
+        BuildingInstance b = BuildingInstance.FindByNetId(netId);
+        if (b != null)
+        {
+            b.ApplyNetworkDamage(amount, attackerActor);
+        }
+    }
+
+    private void ReceiveBuildingCapture(object[] data)
+    {
+        if (data.Length < 2) return;
+        int warehouseNetId = System.Convert.ToInt32(data[0]);
+        int newOwnerActor = System.Convert.ToInt32(data[1]);
+
+        BuildingInstance wb = BuildingInstance.FindByNetId(warehouseNetId);
+        if (wb != null)
+        {
+            wb.ApplyNetworkIslandCapture(newOwnerActor);
+        }
+    }
+
+    private void ReceiveBuildingUpgrade(object[] data)
+    {
+        if (data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        int newLevel = System.Convert.ToInt32(data[1]);
+
+        BuildingInstance b = BuildingInstance.FindByNetId(netId);
+        if (b != null)
+        {
+            b.ApplyNetworkUpgrade(newLevel);
+        }
+    }
+
+    private void ReceiveBuildingRepair(object[] data)
+    {
+        if (data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        int newHP = System.Convert.ToInt32(data[1]);
+
+        BuildingInstance b = BuildingInstance.FindByNetId(netId);
+        if (b != null)
+        {
+            b.ApplyNetworkRepair(newHP);
+        }
+    }
+
+    private void ReceivePierLine(object[] data)
+    {
+        if (BuildingManager.Instance == null || data.Length < 1) return;
+        int ownerActor = System.Convert.ToInt32(data[0]);
+        for (int i = 1; i + 1 < data.Length; i += 2)
+        {
+            int gx = System.Convert.ToInt32(data[i]);
+            int gy = System.Convert.ToInt32(data[i + 1]);
+            BuildingManager.Instance.PlaceStegAt(new Vector2(gx, gy), ownerActor == NetEvents.LocalActorNumber, true);
+        }
+    }
+
+    private void ReceivePierRemove(object[] data)
+    {
+        if (data.Length < 2) return;
+        Vector2Int grid = new Vector2Int(System.Convert.ToInt32(data[0]), System.Convert.ToInt32(data[1]));
+        BuildingManager.RemoveStegAtGrid(grid, false);
+    }
+
+    private void ReceiveShipSync(object[] data)
+    {
+        if (data.Length < 4) return;
+        int shipNetId = System.Convert.ToInt32(data[0]);
+        float posX = System.Convert.ToSingle(data[1]);
+        float posY = System.Convert.ToSingle(data[2]);
+        float rot = System.Convert.ToSingle(data[3]);
+
+        Ship ship = Ship.FindByNetId(shipNetId);
+        if (ship != null && !ship.isLocal)
+        {
+            ship.ApplyNetworkTransform(new Vector2(posX, posY), rot);
+        }
+    }
+
+    private void ReceiveShipDamage(object[] data)
+    {
+        if (data.Length < 2) return;
+        int shipNetId = System.Convert.ToInt32(data[0]);
+        int dmg = System.Convert.ToInt32(data[1]);
+        Ship ship = Ship.FindByNetId(shipNetId);
+        if (ship != null) ship.ApplyNetworkDamage(dmg);
+    }
+
+    private void ReceiveShipDestroy(object[] data)
+    {
+        if (data.Length < 1) return;
+        int shipNetId = System.Convert.ToInt32(data[0]);
+        Ship ship = Ship.FindByNetId(shipNetId);
+        if (ship != null) ship.ApplyNetworkDestroy();
+    }
+
+    // ── Late-Join World State Sync ───────────────────────────────────────────
+
+    private void RequestWorldState()
+    {
+        Debug.Log("[GameManager] Late-joiner requesting world state from MasterClient...");
+        NetEvents.RaiseReliable(NetEvents.WorldStateRequest, null, ReceiverGroup.MasterClient);
+    }
+
+    private void SendWorldStateToPlayer(Player targetPlayer)
+    {
+        if (targetPlayer == null) return;
+        Hashtable state = new Hashtable();
+
+        // 1. Buildings (including netId, ownerActor, HP, level, constructed state)
+        List<object> buildingsList = new List<object>();
+        foreach (BuildingInstance b in BuildingInstance.AllBuildings)
+        {
+            if (b == null || b.isPreBuiltLodging) continue;
+            string bName = b.data != null ? b.data.buildingName : b.GetDisplayName();
+            buildingsList.Add(b.netId);
+            buildingsList.Add(b.ownerActorNumber);
+            buildingsList.Add(bName);
+            buildingsList.Add(b.transform.position.x);
+            buildingsList.Add(b.transform.position.y);
+            buildingsList.Add(Mathf.RoundToInt(b.transform.rotation.eulerAngles.z));
+            buildingsList.Add(b.footprintWidthOverride);
+            buildingsList.Add(b.footprintHeightOverride);
+            buildingsList.Add(b.currentHP);
+            buildingsList.Add(b.houseLevel);
+            buildingsList.Add(b.IsConstructed());
+        }
+        state[(byte)0] = buildingsList.ToArray();
+
+        // 2. Standalone Stegs
+        List<object> stegsList = new List<object>();
+        foreach (Vector2Int g in BuildingManager.GetStegPositions())
+        {
+            stegsList.Add(g.x);
+            stegsList.Add(g.y);
+        }
+        state[(byte)1] = stegsList.ToArray();
+
+        // 3. Villagers (excluding targetPlayer's own)
+        List<object> villagersList = new List<object>();
+        if (VillagerManager.Instance != null)
+        {
+            foreach (Villager v in VillagerManager.Instance.ActiveVillagers)
+            {
+                if (v == null || v.ownerActorNumber == targetPlayer.ActorNumber) continue;
+                villagersList.Add(v.netId);
+                villagersList.Add(v.ownerActorNumber);
+                villagersList.Add((int)v.role);
+                villagersList.Add(v.transform.position.x);
+                villagersList.Add(v.transform.position.y);
+            }
+        }
+        state[(byte)2] = villagersList.ToArray();
+
+        // 4. Soldiers
+        List<object> soldiersList = new List<object>();
+        foreach (Soldier s in Soldier.ActiveSoldiers)
+        {
+            if (s == null || s.ownerActorNumber == targetPlayer.ActorNumber) continue;
+            soldiersList.Add(s.netId);
+            soldiersList.Add((int)s.soldierType);
+            soldiersList.Add((int)s.weaponMaterial);
+            soldiersList.Add(s.ownerActorNumber);
+            soldiersList.Add(s.transform.position.x);
+            soldiersList.Add(s.transform.position.y);
+            soldiersList.Add(s.currentHealth);
+        }
+        state[(byte)3] = soldiersList.ToArray();
+
+        // 5. Removed Resource Nodes
+        var removedNodes = IslandManager.GetRemovedResourceNodes();
+        List<object> rnList = new List<object>(removedNodes.Count * 2);
+        for (int i = 0; i < removedNodes.Count; i++)
+        {
+            rnList.Add(removedNodes[i].x);
+            rnList.Add(removedNodes[i].y);
+        }
+        state[(byte)4] = rnList.ToArray();
+
+        NetEvents.RaiseReliableToActor(NetEvents.WorldStateResponse, state, targetPlayer.ActorNumber);
+        Debug.Log($"[GameManager] Sent full world state to late-joiner {targetPlayer.NickName}.");
+    }
+
+    private void ReceiveWorldState(Hashtable stateData)
+    {
+        if (worldStateApplied || stateData == null) return;
+        worldStateApplied = true;
+        int localActor = NetEvents.LocalActorNumber;
+
+        // 1. Buildings
+        if (stateData.TryGetValue((byte)0, out object bObj) && bObj is object[] buildings && BuildingManager.Instance != null)
+        {
+            for (int i = 0; i + 10 < buildings.Length; i += 11)
+            {
+                int netId = System.Convert.ToInt32(buildings[i]);
+                int ownerActor = System.Convert.ToInt32(buildings[i + 1]);
+                string bName = (string)buildings[i + 2];
+                float x = System.Convert.ToSingle(buildings[i + 3]);
+                float y = System.Convert.ToSingle(buildings[i + 4]);
+                int rot = System.Convert.ToInt32(buildings[i + 5]);
+                int w = System.Convert.ToInt32(buildings[i + 6]);
+                int h = System.Convert.ToInt32(buildings[i + 7]);
+                int hp = System.Convert.ToInt32(buildings[i + 8]);
+                int lvl = System.Convert.ToInt32(buildings[i + 9]);
+                bool constructed = System.Convert.ToBoolean(buildings[i + 10]);
+
+                if (BuildingInstance.FindByNetId(netId) != null) continue;
+                BuildingData bData = BuildingManager.Instance.GetBuildingDataByName(bName);
+                if (bData == null) continue;
+
+                BuildingInstance bi = BuildingManager.Instance.SpawnBuilding(
+                    bData, new Vector2(x, y), ownerActor == localActor, rot, w, h, ownerActor, netId, constructed);
+                if (bi != null)
+                {
+                    bi.currentHP = Mathf.Clamp(hp, 1, bi.maxHP);
+                    if (lvl > 1) bi.ApplyNetworkUpgrade(lvl);
+                    bi.UpdateHealthBar();
+                }
+            }
+        }
+
+        // 2. Stegs
+        if (stateData.TryGetValue((byte)1, out object stObj) && stObj is object[] stegs && BuildingManager.Instance != null)
+        {
+            for (int i = 0; i + 1 < stegs.Length; i += 2)
+            {
+                int gx = System.Convert.ToInt32(stegs[i]);
+                int gy = System.Convert.ToInt32(stegs[i + 1]);
+                BuildingManager.Instance.PlaceStegAt(new Vector2(gx, gy), false, true);
+            }
+        }
+
+        // 3. Villagers
+        if (stateData.TryGetValue((byte)2, out object vObj) && vObj is object[] villagers && VillagerManager.Instance != null)
+        {
+            for (int i = 0; i + 4 < villagers.Length; i += 5)
+            {
+                int netId = System.Convert.ToInt32(villagers[i]);
+                int ownerActor = System.Convert.ToInt32(villagers[i + 1]);
+                Villager.Role role = (Villager.Role)System.Convert.ToInt32(villagers[i + 2]);
+                float x = System.Convert.ToSingle(villagers[i + 3]);
+                float y = System.Convert.ToSingle(villagers[i + 4]);
+                if (ownerActor == localActor || VillagerManager.Instance.FindByNetId(netId) != null) continue;
+                VillagerManager.Instance.SpawnVillagerAt(new Vector2(x, y), role, false, ownerActor, netId);
+            }
+        }
+
+        // 4. Soldiers
+        if (stateData.TryGetValue((byte)3, out object sObj) && sObj is object[] soldiers)
+        {
+            for (int i = 0; i + 6 < soldiers.Length; i += 7)
+            {
+                int netId = System.Convert.ToInt32(soldiers[i]);
+                SoldierType type = (SoldierType)System.Convert.ToInt32(soldiers[i + 1]);
+                WeaponMaterial mat = (WeaponMaterial)System.Convert.ToInt32(soldiers[i + 2]);
+                int ownerActor = System.Convert.ToInt32(soldiers[i + 3]);
+                float x = System.Convert.ToSingle(soldiers[i + 4]);
+                float y = System.Convert.ToSingle(soldiers[i + 5]);
+                float hp = System.Convert.ToSingle(soldiers[i + 6]);
+                if (ownerActor == localActor || Soldier.FindByNetId(netId) != null) continue;
+
+                Soldier s = SpawnSoldierFromNetwork(netId, type, mat, ownerActor, new Vector3(x, y, 0f));
+                if (s != null) s.SetHealthDirect(hp);
+            }
+        }
+
+        // 5. Removed Resource Nodes
+        if (stateData.TryGetValue((byte)4, out object rnObj) && rnObj is object[] rns)
+        {
+            for (int i = 0; i + 1 < rns.Length; i += 2)
+            {
+                IslandManager.RemoveResourceNodeAt(new Vector2(System.Convert.ToSingle(rns[i]), System.Convert.ToSingle(rns[i + 1])), false);
+            }
+        }
+    }
+
+    // ── Victory / Defeat Evaluation ──────────────────────────────────────────
+
+    private void CheckVictoryDefeatState()
+    {
+        if (WarehouseManager.Instance == null || IsMatchEnded) return;
+        int localWarehouses = WarehouseManager.Instance.GetLocalWarehouseCount();
+        int enemyWarehouses = WarehouseManager.Instance.GetEnemyWarehouseCount();
+
+        if (localWarehouses <= 0)
+        {
+            TriggerMatchEnd(false, "Alle deine Lagerhäuser wurden zerstört oder erobert!");
+        }
+        else if (enemyWarehouses <= 0 && (PhotonNetwork.InRoom ? PhotonNetwork.CurrentRoom.PlayerCount > 1 || IsTestModeRoom() : true))
+        {
+            TriggerMatchEnd(true, "Du hast alle feindlichen Inseln erobert!");
+        }
+    }
+
+    private bool IsTestModeRoom()
+    {
+        return PhotonNetwork.InRoom &&
+               PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue("TestMode", out object v) &&
+               v is bool b && b;
+    }
+
+    public void TriggerMatchEnd(bool victory, string reason)
+    {
+        if (IsMatchEnded) return;
+        IsMatchEnded = true;
+        Player_UI.Instance?.ShowGameOverModal(victory, reason);
+    }
+
+    // ── Photon Room Callbacks ────────────────────────────────────────────────
+
+    public override void OnPlayerEnteredRoom(Player newPlayer)
+    {
+        if (!isGameScene) return;
+        UpdateStatusText();
+        NotificationManager.Instance?.Notify("player_join", $"{newPlayer.NickName} ist dem Spiel beigetreten.", 3f, NotificationType.Info);
+
+        if (!actorToIsland.ContainsKey(newPlayer.ActorNumber))
+        {
+            int idx = GetNextFreeIslandIndex();
+            actorToIsland[newPlayer.ActorNumber] = idx;
+            if (PhotonNetwork.IsMasterClient) SaveIslandAssignments();
+        }
+
+        if (IslandManager.Instance != null && IslandManager.Instance.IsGenerated && BuildingManager.Instance != null)
+        {
+            int idx = actorToIsland[newPlayer.ActorNumber];
+            Vector2 pos = IslandManager.Instance.GetIslandPosition(idx);
+            BuildingManager.Instance.SpawnMainWarehouse(pos, false, newPlayer.ActorNumber);
+        }
+
+        Player_UI.Instance?.RefreshScoreboard();
+    }
+
+    public override void OnPlayerLeftRoom(Player otherPlayer)
+    {
+        if (!isGameScene) return;
+        UpdateStatusText();
+        NotificationManager.Instance?.Notify("player_left", $"{otherPlayer.NickName} hat das Spiel verlassen.", 4f, NotificationType.Warning);
+        Player_UI.Instance?.RefreshScoreboard();
+    }
+
+    public override void OnMasterClientSwitched(Player newMasterClient)
+    {
+        if (!isGameScene) return;
+        NotificationManager.Instance?.Notify("host_switch", $"Neuer Host: {newMasterClient.NickName}", 4f, NotificationType.Info);
+        Player_UI.Instance?.RefreshScoreboard();
+    }
+
+    public void ReturnToMenu()
+    {
+        Time.timeScale = 1f;
+        if (PhotonNetwork.InRoom)
+        {
+            PhotonNetwork.LeaveRoom();
+        }
+        else if (PhotonNetwork.IsConnected)
+        {
+            PhotonNetwork.Disconnect();
+        }
+        else
+        {
+            SceneManager.LoadScene(SceneNames.StartMenuScene);
+        }
+    }
+
+    public override void OnLeftRoom()
+    {
+        if (!isGameScene) return;
+        Time.timeScale = 1f;
+        SceneManager.LoadScene(SceneNames.StartMenuScene);
+    }
+
+    public override void OnDisconnected(DisconnectCause cause)
+    {
+        if (!isGameScene) return;
+        Time.timeScale = 1f;
+        SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 
     private void UpdateStatusText()
     {
         if (gameStatusText != null)
         {
-            gameStatusText.text = $"Game Started! Players: {PhotonNetwork.CurrentRoom.PlayerCount}";
+            int count = PhotonNetwork.InRoom ? PhotonNetwork.CurrentRoom.PlayerCount : 1;
+            gameStatusText.text = $"Spieler: {count}";
         }
     }
 
-    private void BuildGameChatUI()
+    // ── Polished In-Game Chat UI ─────────────────────────────────────────────
+
+    private void TryBuildGameChatUI()
     {
-        Canvas canvas = FindAnyObjectByType<Canvas>();
-        if (canvas == null) return;
+        if (chatBuilt) return;
+        Transform hudParent = Player_UI.Instance != null ? Player_UI.Instance.LayerHUD : null;
+        if (hudParent == null)
+        {
+            Canvas canvas = FindAnyObjectByType<Canvas>();
+            if (canvas == null) return;
+            hudParent = canvas.transform;
+        }
+        chatBuilt = true;
 
-        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        // Chat Panel (Bottom-Left)
+        chatPanelRoot = UITheme.CreateRect("GameChatPanel", hudParent);
+        chatPanelRoot.anchorMin = new Vector2(0f, 0f);
+        chatPanelRoot.anchorMax = new Vector2(0f, 0f);
+        chatPanelRoot.pivot = new Vector2(0f, 0f);
+        chatPanelRoot.anchoredPosition = new Vector2(16f, 16f);
+        chatPanelRoot.sizeDelta = new Vector2(390f, 250f);
+        UITheme.ApplyPanelStyle(chatPanelRoot.gameObject, UITheme.PanelBg, UITheme.BorderGoldSoft);
 
-        RectTransform root = CreateRect("GameChatPanel", canvas.transform);
-        chatPanelRoot = root;
-        root.anchorMin = new Vector2(0.04f, 0.02f);
-        root.anchorMax = new Vector2(0.36f, 0.24f);
-        root.pivot = new Vector2(0f, 0f);
-        root.anchoredPosition = Vector2.zero;
-        root.offsetMin = Vector2.zero;
-        root.offsetMax = Vector2.zero;
+        // Header
+        TextMeshProUGUI title = UITheme.CreateText(chatPanelRoot, "Title", "SPIEL-CHAT  <size=11><color=#94A3B8>[T]</color></size>", 14f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        title.rectTransform.anchorMin = new Vector2(0f, 1f);
+        title.rectTransform.anchorMax = new Vector2(1f, 1f);
+        title.rectTransform.pivot = new Vector2(0.5f, 1f);
+        title.rectTransform.anchoredPosition = new Vector2(0f, -8f);
+        title.rectTransform.sizeDelta = new Vector2(-24f, 24f);
 
-        Image bg = root.gameObject.AddComponent<Image>();
-        bg.color = new Color(0.07f, 0.10f, 0.16f, 0.90f);
-        Outline outline = root.gameObject.AddComponent<Outline>();
-        outline.effectColor = new Color(0.76f, 0.70f, 0.45f, 0.9f);
-        outline.effectDistance = new Vector2(2f, -2f);
+        Button closeBtn = UITheme.CreateButton(chatPanelRoot, "CloseChat", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 13f, CloseChatPanel);
+        RectTransform cRT = closeBtn.GetComponent<RectTransform>();
+        cRT.anchorMin = new Vector2(1f, 1f);
+        cRT.anchorMax = new Vector2(1f, 1f);
+        cRT.pivot = new Vector2(1f, 1f);
+        cRT.anchoredPosition = new Vector2(-8f, -6f);
+        cRT.sizeDelta = new Vector2(26f, 26f);
 
-        TextMeshProUGUI title = CreateStaticLabel(root, "SPIEL-CHAT", 16f, new Vector2(12f, -10f), new Vector2(-24f, 22f));
-        title.color = new Color(0.90f, 0.84f, 0.60f, 1f);
-        title.alignment = TextAlignmentOptions.TopLeft;
-        title.raycastTarget = false;
+        // Scroll log
+        RectTransform scrollRT = UITheme.CreateRect("ChatScroll", chatPanelRoot);
+        scrollRT.anchorMin = new Vector2(0f, 0f);
+        scrollRT.anchorMax = new Vector2(1f, 1f);
+        scrollRT.offsetMin = new Vector2(12f, 52f);
+        scrollRT.offsetMax = new Vector2(-12f, -38f);
+        UITheme.ApplyPanelStyle(scrollRT.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+        scrollRT.gameObject.AddComponent<RectMask2D>();
 
-        RectTransform logRect = CreateRect("GameChatLog", root);
-        chatLogArea = logRect.gameObject;
-        logRect.anchorMin = new Vector2(0f, 0.30f);
-        logRect.anchorMax = new Vector2(1f, 1f);
-        logRect.pivot = new Vector2(0.5f, 1f);
-        logRect.anchoredPosition = new Vector2(0f, -36f);
-        logRect.offsetMin = new Vector2(12f, 0f);
-        logRect.offsetMax = new Vector2(-12f, 0f);
+        chatScrollRect = scrollRT.gameObject.AddComponent<ScrollRect>();
+        chatScrollRect.horizontal = false;
+        chatScrollRect.vertical = true;
+        chatScrollRect.scrollSensitivity = 24f;
 
-        chatLogText = logRect.gameObject.AddComponent<TextMeshProUGUI>();
-        chatLogText.text = "Spiel-Chat aktiv. Schreibe etwas, um Lastigkeit zu prüfen.";
-        chatLogText.fontSize = 14f;
+        RectTransform contentRT = UITheme.CreateRect("Content", scrollRT);
+        contentRT.anchorMin = new Vector2(0f, 1f);
+        contentRT.anchorMax = new Vector2(1f, 1f);
+        contentRT.pivot = new Vector2(0.5f, 1f);
+        contentRT.offsetMin = new Vector2(8f, 0f);
+        contentRT.offsetMax = new Vector2(-8f, 0f);
+        contentRT.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        chatLogText = contentRT.gameObject.AddComponent<TextMeshProUGUI>();
+        chatLogText.fontSize = 13f;
+        chatLogText.color = UITheme.TextPrimary;
         chatLogText.alignment = TextAlignmentOptions.TopLeft;
-        chatLogText.color = new Color(0.92f, 0.92f, 0.92f, 1f);
-        chatLogText.enableWordWrapping = true;
-        chatLogText.overflowMode = TextOverflowModes.Truncate;
+        chatLogText.textWrappingMode = TextWrappingModes.Normal;
         chatLogText.raycastTarget = false;
 
-        RectTransform inputRow = CreateRect("GameChatInputRow", root);
-        chatInputArea = inputRow.gameObject;
+        chatScrollRect.viewport = scrollRT;
+        chatScrollRect.content = contentRT;
+
+        // Input Row
+        RectTransform inputRow = UITheme.CreateRect("InputRow", chatPanelRoot);
         inputRow.anchorMin = new Vector2(0f, 0f);
         inputRow.anchorMax = new Vector2(1f, 0f);
         inputRow.pivot = new Vector2(0.5f, 0f);
         inputRow.anchoredPosition = new Vector2(0f, 10f);
-        inputRow.sizeDelta = new Vector2(-24f, 36f);
+        inputRow.sizeDelta = new Vector2(-24f, 34f);
 
-        RectTransform inputFieldRect = CreateRect("GameChatInputField", inputRow);
-        inputFieldRect.anchorMin = new Vector2(0f, 0f);
-        inputFieldRect.anchorMax = new Vector2(0.72f, 1f);
-        inputFieldRect.offsetMin = Vector2.zero;
-        inputFieldRect.offsetMax = Vector2.zero;
+        HorizontalLayoutGroup hlg = inputRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 6f;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
 
-        Image inputBg = inputFieldRect.gameObject.AddComponent<Image>();
-        inputBg.color = new Color(0.12f, 0.14f, 0.18f, 0.95f);
-        Outline inputOutline = inputFieldRect.gameObject.AddComponent<Outline>();
-        inputOutline.effectColor = new Color(0.5f, 0.5f, 0.55f, 0.7f);
-        inputOutline.effectDistance = new Vector2(1f, -1f);
+        chatInputField = UITheme.CreateInputField(inputRow, "ChatInput", "Nachricht senden...", 13f, 120);
+        chatInputField.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+        chatInputField.onSubmit.AddListener(_ => SubmitChatInput());
 
-        chatInputField = inputFieldRect.gameObject.AddComponent<TMP_InputField>();
-        chatInputField.textViewport = inputFieldRect;
-        chatInputField.textComponent = CreateInputText(inputFieldRect, "");
-        chatInputField.placeholder = CreateInputText(inputFieldRect, "Nachricht...", true);
-        chatInputField.characterLimit = 120;
-        chatInputField.onSubmit.AddListener(OnChatInputEndEdit);
+        Button sendBtn = UITheme.CreateButton(inputRow, "SendBtn", "Senden", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 13f, SubmitChatInput);
+        sendBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 76f;
 
-        RectTransform buttonRect = CreateRect("GameChatSendButton", inputRow);
-        buttonRect.anchorMin = new Vector2(0.74f, 0f);
-        buttonRect.anchorMax = new Vector2(1f, 1f);
-        buttonRect.offsetMin = Vector2.zero;
-        buttonRect.offsetMax = Vector2.zero;
-
-        chatSendButton = buttonRect.gameObject.AddComponent<Button>();
-        Image buttonImage = buttonRect.gameObject.AddComponent<Image>();
-        buttonImage.color = new Color(0.24f, 0.34f, 0.18f, 1f);
-        Outline buttonOutline = buttonRect.gameObject.AddComponent<Outline>();
-        buttonOutline.effectColor = new Color(0.80f, 0.70f, 0.40f, 1f);
-        buttonOutline.effectDistance = new Vector2(2f, -2f);
-        chatSendButton.onClick.AddListener(SubmitChatInput);
-
-        TextMeshProUGUI buttonText = CreateCenteredButtonText(buttonRect.transform, "Senden");
-        buttonText.fontSize = 14f;
-        buttonText.color = new Color(0.96f, 0.96f, 0.96f, 1f);
-        buttonText.alignment = TextAlignmentOptions.Center;
-
-        AddChatMessage("Spiel-Chat bereit. Wenn du den Gast siehst, bist du in derselben Lobby.");
-        CreateChatCloseButton(root);
-
+        AddChatMessage("<color=#94A3B8><i>Spiel-Chat bereit. Drücke [T] zum Öffnen/Schließen.</i></color>");
         chatPanelRoot.gameObject.SetActive(false);
-        CreateChatToggleIcon(canvas.transform);
-    }
 
-    private void OnChatInputEndEdit(string value)
-    {
-        if (string.IsNullOrWhiteSpace(value)) return;
-        SubmitChatInput();
-    }
+        // Toggle pill button
+        Button toggleBtn = UITheme.CreateButton(hudParent, "ChatToggleBtn", "CHAT [T]", UITheme.PanelBg, UITheme.BorderGoldSoft, 13f, ToggleChatPanel);
+        chatToggleButtonGO = toggleBtn.gameObject;
+        RectTransform tRT = toggleBtn.GetComponent<RectTransform>();
+        tRT.anchorMin = new Vector2(0f, 0f);
+        tRT.anchorMax = new Vector2(0f, 0f);
+        tRT.pivot = new Vector2(0f, 0f);
+        tRT.anchoredPosition = new Vector2(16f, 16f);
+        tRT.sizeDelta = new Vector2(110f, 40f);
 
-    private void SubmitChatInput()
-    {
-        if (chatInputField == null) return;
-        string message = chatInputField.text.Trim();
-        if (string.IsNullOrEmpty(message)) return;
-        SendChatMessage(message);
-        chatInputField.text = string.Empty;
-        chatInputField.ActivateInputField();
-    }
+        // Unread badge
+        RectTransform badgeRT = UITheme.CreateRect("UnreadBadge", tRT);
+        chatUnreadBadgeGO = badgeRT.gameObject;
+        badgeRT.anchorMin = new Vector2(1f, 1f);
+        badgeRT.anchorMax = new Vector2(1f, 1f);
+        badgeRT.pivot = new Vector2(0.5f, 0.5f);
+        badgeRT.anchoredPosition = new Vector2(-4f, -4f);
+        badgeRT.sizeDelta = new Vector2(22f, 22f);
+        Image bImg = badgeRT.gameObject.AddComponent<Image>();
+        bImg.sprite = UITheme.CircleSprite;
+        bImg.color = UITheme.AccentRedHi;
+        bImg.raycastTarget = false;
 
-    private void SendChatMessage(string message)
-    {
-        if (!PhotonNetwork.InRoom) return;
-        string sender = string.IsNullOrEmpty(PhotonNetwork.NickName) ? "Spieler" : PhotonNetwork.NickName;
-        string payload = $"[{sender}] {message}";
-
-        RaiseEventOptions options = new RaiseEventOptions { Receivers = ReceiverGroup.All };
-        SendOptions sendOptions = new SendOptions { Reliability = true };
-        PhotonNetwork.RaiseEvent(LobbyChatEventCode, payload, options, sendOptions);
-    }
-
-    private void AddChatMessage(string message)
-    {
-        chatMessages.Add(message);
-        if (chatMessages.Count > maxChatMessages)
-        {
-            chatMessages.RemoveAt(0);
-        }
-
-        if (chatLogText != null)
-        {
-            chatLogText.text = string.Join("\n", chatMessages);
-        }
-    }
-
-    public void OnEvent(EventData photonEvent)
-    {
-        if (photonEvent.Code == LobbyChatEventCode && photonEvent.CustomData is string message)
-        {
-            AddChatMessage(message);
-            if (chatPanelRoot != null && !chatPanelRoot.gameObject.activeSelf && notificationManager != null)
-            {
-                notificationManager.Notify("chat", $"Neue Nachricht: {message}");
-            }
-            return;
-        }
-
-        if (photonEvent.Code == VillagerSpawnEventCode && photonEvent.CustomData is object[] vData)
-        {
-            ReceiveVillagerSpawn(vData);
-            return;
-        }
-
-        if (photonEvent.Code == SoldierSpawnEventCode && photonEvent.CustomData is object[] sData)
-        {
-            ReceiveSoldierSpawn(sData);
-            return;
-        }
-
-        if (photonEvent.Code == BuildingDestroyEventCode && photonEvent.CustomData is object[] bData)
-        {
-            ReceiveBuildingDestroy(bData);
-            return;
-        }
-
-        if (photonEvent.Code == ShipSyncEventCode && photonEvent.CustomData is object[] shipData)
-        {
-            ReceiveShipSync(shipData);
-            return;
-        }
-
-        if (photonEvent.Code == SoldierMoveEventCode && photonEvent.CustomData is object[] moveData)
-        {
-            ReceiveSoldierMove(moveData);
-            return;
-        }
-
-        if (photonEvent.Code == BuildingDamageEventCode && photonEvent.CustomData is object[] dmgData)
-        {
-            ReceiveBuildingDamage(dmgData);
-            return;
-        }
-
-        if (photonEvent.Code == BuildingCaptureEventCode && photonEvent.CustomData is object[] capData)
-        {
-            ReceiveBuildingCapture(capData);
-            return;
-        }
-
-        if (photonEvent.Code == PierLineEventCode && photonEvent.CustomData is object[] pierData)
-        {
-            ReceivePierLine(pierData);
-            return;
-        }
-
-        if (photonEvent.Code == WorldStateRequestEventCode)
-        {
-            if (PhotonNetwork.IsMasterClient)
-            {
-                SendWorldStateToPlayer(photonEvent.Sender);
-            }
-            return;
-        }
-
-        if (photonEvent.Code == WorldStateResponseEventCode && photonEvent.CustomData is ExitGames.Client.Photon.Hashtable stateData)
-        {
-            ReceiveWorldState(stateData);
-            return;
-        }
-    }
-
-    private void ReceiveVillagerSpawn(object[] data)
-    {
-        if (VillagerManager.Instance == null) return;
-        float islandX = (float)data[0];
-        float islandY = (float)data[1];
-        for (int i = 2; i + 2 < data.Length; i += 3)
-        {
-            Villager.Role role = (Villager.Role)(int)data[i];
-            float vx = (float)data[i + 1];
-            float vy = (float)data[i + 2];
-            VillagerManager.Instance.SpawnVillagerAt(new Vector2(vx, vy), role, false);
-        }
-    }
-
-    private void ReceiveSoldierSpawn(object[] data)
-    {
-        int netId = (int)data[0];
-        SoldierType type = (SoldierType)(int)data[1];
-        float px = (float)data[2];
-        float py = (float)data[3];
-        SpawnRemoteSoldier(new Vector3(px, py, 0f), type, netId);
-    }
-
-    private void SpawnRemoteSoldier(Vector3 position, SoldierType type, int netId = 0)
-    {
-        GameObject solObj = new GameObject($"Remote_{type}");
-        solObj.transform.position = position;
-        var sr = solObj.AddComponent<SpriteRenderer>();
-        sr.sortingOrder = 21;
-        solObj.AddComponent<BoxCollider2D>().size = new Vector2(1f, 1f);
-        var s = solObj.AddComponent<Soldier>();
-        s.netId = netId;
-        s.soldierType = type;
-        s.team = Team.Player;
-        s.moveSpeed = 1.5f;
-        FogRevealer fr = solObj.AddComponent<FogRevealer>();
-        fr.radius = 4f;
-        fr.isLocalPlayer = false;
-    }
-
-    private void ReceiveBuildingDestroy(object[] data)
-    {
-        string buildingName = (string)data[0];
-        float bx = (float)data[1];
-        float by = (float)data[2];
-        Vector3 bPos = new Vector3(bx, by, -0.21f);
-        var allBuildings = FindObjectsByType<BuildingInstance>();
-        foreach (var b in allBuildings)
-        {
-            if (b == null) continue;
-            if (b.data != null && b.data.buildingName == buildingName &&
-                Vector3.Distance(b.transform.position, bPos) < 0.5f)
-            {
-                Destroy(b.gameObject);
-                return;
-            }
-        }
-    }
-
-    private void ReceiveShipSync(object[] data)
-    {
-        float spawnX = (float)data[0];
-        float spawnY = (float)data[1];
-        float posX = (float)data[2];
-        float posY = (float)data[3];
-        float rot = (float)data[4];
-
-        Ship[] ships = FindObjectsByType<Ship>();
-        Vector2Int searchOrigin = new Vector2Int(Mathf.RoundToInt(spawnX), Mathf.RoundToInt(spawnY));
-        foreach (Ship ship in ships)
-        {
-            if (ship.spawnOrigin == searchOrigin)
-            {
-                ship.transform.position = new Vector3(posX, posY, ship.transform.position.z);
-                ship.transform.rotation = Quaternion.Euler(0f, 0f, rot);
-                return;
-            }
-        }
-    }
-
-    private void ReceiveSoldierMove(object[] data)
-    {
-        int netId = (int)data[0];
-        float px = (float)data[1];
-        float py = (float)data[2];
-
-        foreach (Soldier s in Soldier.ActiveSoldiers)
-        {
-            if (s.netId == netId)
-            {
-                s.transform.position = new Vector3(px, py, s.transform.position.z);
-                return;
-            }
-        }
-    }
-
-    private void ReceiveBuildingDamage(object[] data)
-    {
-        string buildingName = (string)data[0];
-        float bx = (float)data[1];
-        float by = (float)data[2];
-        int amount = (int)data[3];
-        Vector3 bPos = new Vector3(bx, by, -0.21f);
-
-        var allBuildings = FindObjectsByType<BuildingInstance>();
-        foreach (var b in allBuildings)
-        {
-            if (b == null) continue;
-            if (b.data != null && b.data.buildingName == buildingName &&
-                Vector3.Distance(b.transform.position, bPos) < 0.5f)
-            {
-                b.TakeDamage(amount);
-                return;
-            }
-        }
-    }
-
-    private void ReceiveBuildingCapture(object[] data)
-    {
-        string buildingName = (string)data[0];
-        float bx = (float)data[1];
-        float by = (float)data[2];
-        Vector3 bPos = new Vector3(bx, by, -0.21f);
-
-        var allBuildings = FindObjectsByType<BuildingInstance>();
-        BuildingInstance wb = null;
-        foreach (var b in allBuildings)
-        {
-            if (b == null) continue;
-            if (b.data != null && b.data.buildingName == buildingName &&
-                Vector3.Distance(b.transform.position, bPos) < 0.5f)
-            {
-                wb = b;
-                break;
-            }
-        }
-
-        Vector2Int origin;
-        if (wb != null)
-        {
-            origin = new Vector2Int(Mathf.RoundToInt(wb.transform.position.x), Mathf.RoundToInt(wb.transform.position.y));
-        }
-        else
-        {
-            origin = new Vector2Int(Mathf.RoundToInt(bx), Mathf.RoundToInt(by));
-        }
-
-        var islandCells = BuildingManager.FloodFillIsland(origin);
-        foreach (var b in allBuildings)
-        {
-            if (b == null || b == wb) continue;
-            Vector2Int bGrid = new Vector2Int(Mathf.RoundToInt(b.transform.position.x), Mathf.RoundToInt(b.transform.position.y));
-            if (islandCells.Contains(bGrid))
-            {
-                b.isLocal = !b.isLocal;
-                b.UpdateHealthBar();
-            }
-        }
-    }
-
-    private void ReceivePierLine(object[] data)
-    {
-        if (BuildingManager.Instance == null) return;
-        if (data.Length < 4) return;
-
-        float sx = (float)data[0];
-        float sy = (float)data[1];
-        float ex = (float)data[2];
-        float ey = (float)data[3];
-
-        Vector2Int start = new Vector2Int(Mathf.RoundToInt(sx), Mathf.RoundToInt(sy));
-        Vector2Int end = new Vector2Int(Mathf.RoundToInt(ex), Mathf.RoundToInt(ey));
-
-        List<Vector2Int> cells = GetPierLineCells(start, end);
-        foreach (Vector2Int cell in cells)
-        {
-            BuildingManager.Instance.PlaceStegAt(new Vector2(cell.x, cell.y), false, true);
-        }
-    }
-
-    private List<Vector2Int> GetPierLineCells(Vector2Int start, Vector2Int end)
-    {
-        List<Vector2Int> cells = new List<Vector2Int>();
-        int x = start.x, y = start.y;
-        int dx = Mathf.Abs(end.x - start.x);
-        int dy = -Mathf.Abs(end.y - start.y);
-        int sx = start.x < end.x ? 1 : -1;
-        int sy = start.y < end.y ? 1 : -1;
-        int err = dx + dy;
-
-        while (true)
-        {
-            cells.Add(new Vector2Int(x, y));
-            if (x == end.x && y == end.y) break;
-            int e2 = 2 * err;
-            if (e2 >= dy) { err += dy; x += sx; }
-            if (e2 <= dx) { err += dx; y += sy; }
-        }
-        return cells;
-    }
-
-    private void CreateChatCloseButton(RectTransform parent)
-    {
-        RectTransform btnRect = CreateRect("GameChatCloseButton", parent);
-        btnRect.anchorMin = new Vector2(1f, 1f);
-        btnRect.anchorMax = new Vector2(1f, 1f);
-        btnRect.pivot = new Vector2(1f, 1f);
-        btnRect.anchoredPosition = new Vector2(-10f, -8f);
-        btnRect.sizeDelta = new Vector2(28f, 28f);
-
-        Image btnImage = btnRect.gameObject.AddComponent<Image>();
-        btnImage.color = new Color(0.16f, 0.20f, 0.26f, 0.95f);
-        btnImage.raycastTarget = true;
-
-        Button closeBtn = btnRect.gameObject.AddComponent<Button>();
-        closeBtn.targetGraphic = btnImage;
-        closeBtn.onClick.AddListener(CloseChatPanel);
-
-        TextMeshProUGUI txt = CreateCenteredButtonText(btnRect.transform, "X");
-        txt.fontSize = 16f;
-        txt.color = new Color(0.90f, 0.84f, 0.60f, 1f);
-        txt.raycastTarget = false;
-
-        btnRect.SetAsLastSibling();
-    }
-
-    private void CreateChatToggleIcon(Transform canvasTransform)
-    {
-        RectTransform iconRect = CreateRect("ChatToggleIcon", canvasTransform);
-        iconRect.anchorMin = new Vector2(0.04f, 0.02f);
-        iconRect.anchorMax = new Vector2(0.04f, 0.02f);
-        iconRect.pivot = new Vector2(0f, 0f);
-        iconRect.anchoredPosition = Vector2.zero;
-        iconRect.sizeDelta = new Vector2(56f, 56f);
-
-        Image iconImage = iconRect.gameObject.AddComponent<Image>();
-        iconImage.raycastTarget = true;
-
-        Texture2D chatTex = Resources.Load<Texture2D>("chat-icon");
-        Sprite chatSprite = chatTex != null ? Sprite.Create(chatTex, new Rect(0, 0, chatTex.width, chatTex.height), new Vector2(0.5f, 0.5f)) : null;
-        if (chatSprite != null)
-        {
-            iconImage.sprite = chatSprite;
-            iconImage.preserveAspect = true;
-        }
-        else
-        {
-            iconImage.color = new Color(0.16f, 0.20f, 0.26f, 0.95f);
-            TextMeshProUGUI fallback = CreateCenteredButtonText(iconRect, "Chat");
-            fallback.fontSize = 12f;
-        }
-
-        Button toggleBtn = iconRect.gameObject.AddComponent<Button>();
-        toggleBtn.targetGraphic = iconImage;
-        toggleBtn.onClick.AddListener(ToggleChatPanel);
-
-        chatToggleIcon = iconRect.gameObject;
+        chatUnreadCountText = UITheme.CreateText(badgeRT, "Count", "0", 11f, Color.white, TextAlignmentOptions.Center, FontStyles.Bold);
+        chatUnreadCountText.rectTransform.anchorMin = Vector2.zero;
+        chatUnreadCountText.rectTransform.anchorMax = Vector2.one;
+        chatUnreadCountText.rectTransform.offsetMin = Vector2.zero;
+        chatUnreadCountText.rectTransform.offsetMax = Vector2.zero;
+        chatUnreadBadgeGO.SetActive(false);
     }
 
     private void ToggleChatPanel()
     {
-        if (chatPanelRoot == null || chatToggleIcon == null) return;
+        if (chatPanelRoot == null || chatToggleButtonGO == null) return;
         bool show = !chatPanelRoot.gameObject.activeSelf;
         chatPanelRoot.gameObject.SetActive(show);
-        chatToggleIcon.SetActive(!show);
+        chatToggleButtonGO.SetActive(!show);
 
-        if (show && chatInputField != null)
+        if (show)
         {
-            chatInputField.ActivateInputField();
+            unreadChatCount = 0;
+            UpdateUnreadBadge();
+            if (chatInputField != null) chatInputField.ActivateInputField();
         }
     }
 
     private void CloseChatPanel()
     {
         if (chatPanelRoot != null) chatPanelRoot.gameObject.SetActive(false);
-        if (chatToggleIcon != null) chatToggleIcon.SetActive(true);
+        if (chatToggleButtonGO != null) chatToggleButtonGO.SetActive(true);
     }
 
-    private void Update()
+    private void UpdateUnreadBadge()
     {
-        if (chatPanelRoot == null || chatToggleIcon == null) return;
-        if (Keyboard.current == null || !Keyboard.current.tKey.wasPressedThisFrame) return;
+        if (chatUnreadBadgeGO == null) return;
+        chatUnreadBadgeGO.SetActive(unreadChatCount > 0);
+        if (chatUnreadCountText != null)
+            chatUnreadCountText.text = unreadChatCount > 9 ? "9+" : unreadChatCount.ToString();
+    }
 
-        ToggleChatPanel();
+    private void SubmitChatInput()
+    {
+        if (chatInputField == null) return;
+        string msg = chatInputField.text.Trim();
+        if (string.IsNullOrEmpty(msg)) return;
 
-        if (chatPanelRoot.gameObject.activeSelf && chatInputField != null)
+        int actor = NetEvents.LocalActorNumber;
+        string hex = PlayerColorUtility.GetHexForActor(actor, true);
+        string sender = string.IsNullOrEmpty(PhotonNetwork.NickName) ? $"Spieler {actor}" : PhotonNetwork.NickName;
+        string formatted = $"<color=#{hex}><b>{sender}:</b></color> {msg}";
+
+        if (PhotonNetwork.InRoom)
         {
-            chatInputField.ActivateInputField();
-        }
-    }
-
-    private TextMeshProUGUI CreateInputText(RectTransform parent, string value, bool isPlaceholder = false)
-    {
-        RectTransform rect = CreateRect(isPlaceholder ? "Placeholder" : "InputText", parent);
-        rect.anchorMin = Vector2.zero;
-        rect.anchorMax = Vector2.one;
-        rect.offsetMin = new Vector2(8f, 6f);
-        rect.offsetMax = new Vector2(-8f, -6f);
-
-        TextMeshProUGUI text = rect.gameObject.AddComponent<TextMeshProUGUI>();
-        text.text = value;
-        text.fontSize = 14f;
-        text.alignment = TextAlignmentOptions.Left;
-        text.color = isPlaceholder ? new Color(0.68f, 0.68f, 0.68f, 1f) : new Color(0.95f, 0.95f, 0.95f, 1f);
-        text.enableWordWrapping = false;
-        return text;
-    }
-
-    private RectTransform CreateRect(string name, Transform parent)
-    {
-        GameObject go = new GameObject(name, typeof(RectTransform));
-        go.transform.SetParent(parent, false);
-        return go.GetComponent<RectTransform>();
-    }
-
-    private TextMeshProUGUI CreateStaticLabel(RectTransform parent, string textValue, float size, Vector2 pos, Vector2 height)
-    {
-        RectTransform rect = CreateRect(textValue + "_Label", parent);
-        rect.anchorMin = new Vector2(0f, 1f);
-        rect.anchorMax = new Vector2(1f, 1f);
-        rect.pivot = new Vector2(0.5f, 1f);
-        rect.anchoredPosition = pos;
-        rect.sizeDelta = height;
-
-        TextMeshProUGUI text = rect.gameObject.AddComponent<TextMeshProUGUI>();
-        text.text = textValue;
-        text.fontSize = size;
-        text.fontStyle = FontStyles.Bold;
-        text.alignment = TextAlignmentOptions.TopLeft;
-        text.color = new Color(0.90f, 0.84f, 0.60f, 1f);
-        text.enableWordWrapping = true;
-        return text;
-    }
-
-    private TextMeshProUGUI CreateCenteredButtonText(Transform parent, string value)
-    {
-        RectTransform rect = CreateRect("Text", parent);
-        rect.anchorMin = Vector2.zero;
-        rect.anchorMax = Vector2.one;
-        rect.offsetMin = Vector2.zero;
-        rect.offsetMax = Vector2.zero;
-
-        TextMeshProUGUI text = rect.gameObject.AddComponent<TextMeshProUGUI>();
-        text.text = value;
-        text.alignment = TextAlignmentOptions.Center;
-        text.fontStyle = FontStyles.Bold;
-        text.color = new Color(0.96f, 0.96f, 0.96f, 1f);
-        return text;
-    }
-
-    public override void OnPlayerEnteredRoom(Player newPlayer)
-    {
-        UpdateStatusText();
-        Debug.Log($"{newPlayer.NickName} joined the room.");
-
-        if (IslandManager.Instance != null && IslandManager.Instance.IsGenerated && BuildingManager.Instance != null)
-        {
-            int newIndex = -1;
-            Player[] players = PhotonNetwork.PlayerList;
-            for (int i = 0; i < players.Length; i++)
-            {
-                if (players[i].ActorNumber == newPlayer.ActorNumber)
-                {
-                    newIndex = i;
-                    break;
-                }
-            }
-
-            if (newIndex >= 0)
-            {
-                Vector2 pos = IslandManager.Instance.GetIslandPosition(newIndex);
-                BuildingManager.Instance.SpawnMainWarehouse(pos, false);
-                Debug.Log($"[GameManager] Spawned warehouse for late-joiner {newPlayer.NickName} (island {newIndex})");
-            }
-        }
-    }
-
-    public override void OnPlayerLeftRoom(Player otherPlayer)
-    {
-        UpdateStatusText();
-        Debug.Log($"{otherPlayer.NickName} left the room.");
-    }
-
-    public void ReturnToMenu()
-    {
-        if (PhotonNetwork.IsConnected)
-        {
-            PhotonNetwork.Disconnect();
+            NetEvents.RaiseReliable(NetEvents.Chat, formatted, ReceiverGroup.All);
         }
         else
         {
-            UnityEngine.SceneManagement.SceneManager.LoadScene(SceneNames.StartMenuScene);
+            AddChatMessage(formatted);
+        }
+
+        chatInputField.text = string.Empty;
+        chatInputField.ActivateInputField();
+    }
+
+    private void AddChatMessage(string msg)
+    {
+        chatMessages.Add(msg);
+        while (chatMessages.Count > MaxChatMessages) chatMessages.RemoveAt(0);
+        if (chatLogText != null)
+        {
+            chatLogText.text = string.Join("\n", chatMessages);
+            Canvas.ForceUpdateCanvases();
+            if (chatScrollRect != null) chatScrollRect.verticalNormalizedPosition = 0f;
         }
     }
 
-    public override void OnDisconnected(DisconnectCause cause)
+    private static string StripRichText(string input)
     {
-        Debug.Log($"Disconnected from Photon. Cause: {cause}");
-        UnityEngine.SceneManagement.SceneManager.LoadScene(SceneNames.StartMenuScene);
-    }
-
-    private void SpawnInitialSoldiers()
-    {
-        Vector3 spawnPos;
-        Warehouse wh = FindAnyObjectByType<Warehouse>();
-        if (wh != null)
-        {
-            spawnPos = wh.transform.position + new Vector3(2f, 0f, 0f);
-        }
-        else if (IslandManager.Instance != null)
-        {
-            Vector2 islandPos = IslandManager.Instance.GetIslandPosition(0);
-            spawnPos = new Vector3(islandPos.x + 2f, islandPos.y, 0f);
-        }
-        else
-        {
-            return;
-        }
-
-        SoldierType[] types = { SoldierType.Spear, SoldierType.Shield, SoldierType.Sword, SoldierType.Bow };
-
-        foreach (var type in types)
-        {
-            for (int i = 0; i < 2; i++)
-            {
-                GameObject solObj = new GameObject($"Init_{type}_{i}");
-                Vector3 offset = new Vector3(i * 1.2f, (int)type * 1.2f, 0f);
-                solObj.transform.position = spawnPos + offset;
-
-                var sr = solObj.AddComponent<SpriteRenderer>();
-                sr.sortingOrder = 21;
-                solObj.AddComponent<BoxCollider2D>().size = new Vector2(1f, 1f);
-
-                var s = solObj.AddComponent<Soldier>();
-                s.soldierType = type;
-                s.team = Team.Player;
-                s.moveSpeed = 1.5f;
-            }
-        }
-
-        Debug.Log("[GameManager] 8 Start-Soldaten gespawnt (2 pro Typ).");
-
-        SyncInitialSoldiers(spawnPos, types);
-    }
-
-    private void SyncInitialSoldiers(Vector3 basePos, SoldierType[] types)
-    {
-        if (!PhotonNetwork.InRoom) return;
-        List<object> data = new List<object>();
-        data.Add(basePos.x);
-        data.Add(basePos.y);
-        foreach (var type in types)
-        {
-            for (int i = 0; i < 2; i++)
-            {
-                data.Add((int)type);
-                data.Add(i * 1.2f);
-                data.Add((int)type * 1.2f);
-            }
-        }
-        ExitGames.Client.Photon.SendOptions sendOpts = new ExitGames.Client.Photon.SendOptions { Reliability = true };
-        PhotonNetwork.RaiseEvent(SoldierSpawnEventCode, data.ToArray(),
-            new Photon.Realtime.RaiseEventOptions { Receivers = Photon.Realtime.ReceiverGroup.Others }, sendOpts);
-    }
-
-    private void RequestWorldState()
-    {
-        Debug.Log("[GameManager] Requesting world state from MasterClient...");
-        PhotonNetwork.RaiseEvent(WorldStateRequestEventCode, null, 
-            new RaiseEventOptions { Receivers = ReceiverGroup.MasterClient }, 
-            SendOptions.SendReliable);
-    }
-
-    private void SendWorldStateToPlayer(Player targetPlayer)
-    {
-        ExitGames.Client.Photon.Hashtable state = new ExitGames.Client.Photon.Hashtable();
-
-        // 1. Buildings (excluding MyWarehouse, EnemyWarehouse)
-        List<object> buildingsList = new List<object>();
-        BuildingInstance[] allBuildings = FindObjectsByType<BuildingInstance>();
-        foreach (var b in allBuildings)
-        {
-            if (b == null) continue;
-            // Skip main warehouses (they are spawned by the late-joiner's SpawnPlayer loop)
-            if (b.isPreBuiltLodging || b.name == "MyWarehouse" || b.name == "EnemyWarehouse") continue;
-
-            buildingsList.Add(b.data != null ? b.data.buildingName : b.name);
-            buildingsList.Add(b.transform.position.x);
-            buildingsList.Add(b.transform.position.y);
-            buildingsList.Add(Mathf.RoundToInt(b.transform.rotation.eulerAngles.z));
-            buildingsList.Add(b.footprintWidthOverride);
-            buildingsList.Add(b.footprintHeightOverride);
-        }
-        state.Add((byte)0, buildingsList.ToArray());
-
-        // 2. Stegs (that do not have a BuildingInstance on the same gameobject)
-        List<object> stegsList = new List<object>();
-        Steg[] allStegs = FindObjectsByType<Steg>();
-        foreach (var s in allStegs)
-        {
-            if (s == null) continue;
-            if (s.GetComponent<BuildingInstance>() != null) continue; // Skip if part of a building
-
-            stegsList.Add(s.transform.position.x);
-            stegsList.Add(s.transform.position.y);
-        }
-        state.Add((byte)1, stegsList.ToArray());
-
-        // 3. Villagers
-        List<object> villagersList = new List<object>();
-        Villager[] allVillagers = FindObjectsByType<Villager>();
-        foreach (var v in allVillagers)
-        {
-            if (v == null) continue;
-            villagersList.Add((int)v.role);
-            villagersList.Add(v.transform.position.x);
-            villagersList.Add(v.transform.position.y);
-        }
-        state.Add((byte)2, villagersList.ToArray());
-
-        // 4. Soldiers
-        List<object> soldiersList = new List<object>();
-        foreach (var s in Soldier.ActiveSoldiers)
-        {
-            if (s == null) continue;
-            soldiersList.Add(s.netId);
-            soldiersList.Add((int)s.soldierType);
-            soldiersList.Add(s.transform.position.x);
-            soldiersList.Add(s.transform.position.y);
-        }
-        state.Add((byte)3, soldiersList.ToArray());
-
-        // Send to targetPlayer only
-        RaiseEventOptions opts = new RaiseEventOptions { TargetActors = new int[] { targetPlayer.ActorNumber } };
-        PhotonNetwork.RaiseEvent(WorldStateResponseEventCode, state, opts, SendOptions.SendReliable);
-        Debug.Log($"[GameManager] Sent world state to late-joiner: {targetPlayer.NickName}");
-    }
-
-    private void ReceiveWorldState(ExitGames.Client.Photon.Hashtable stateData)
-    {
-        Debug.Log("[GameManager] Received world state. Spawning entities...");
-
-        // 1. Spawning buildings
-        if (stateData.TryGetValue((byte)0, out object buildingsObj) && buildingsObj is object[] buildings)
-        {
-            for (int i = 0; i + 5 < buildings.Length; i += 6)
-            {
-                string name = (string)buildings[i];
-                float x = (float)buildings[i + 1];
-                float y = (float)buildings[i + 2];
-                int rot = (int)buildings[i + 3];
-                int w = (int)buildings[i + 4];
-                int h = (int)buildings[i + 5];
-
-                if (BuildingManager.Instance != null)
-                {
-                    BuildingData bData = BuildingManager.Instance.GetBuildingDataByName(name);
-                    if (bData != null)
-                    {
-                        BuildingManager.Instance.SpawnBuilding(bData, new Vector2(x, y), false, rot, w, h);
-                    }
-                }
-            }
-        }
-
-        // 2. Spawning stegs
-        if (stateData.TryGetValue((byte)1, out object stegsObj) && stegsObj is object[] stegs)
-        {
-            for (int i = 0; i + 1 < stegs.Length; i += 2)
-            {
-                float x = (float)stegs[i];
-                float y = (float)stegs[i + 1];
-                if (BuildingManager.Instance != null)
-                {
-                    BuildingManager.Instance.PlaceStegAt(new Vector2(x, y), false, true);
-                }
-            }
-        }
-
-        // 3. Spawning villagers
-        if (stateData.TryGetValue((byte)2, out object villagersObj) && villagersObj is object[] villagers)
-        {
-            for (int i = 0; i + 2 < villagers.Length; i += 3)
-            {
-                Villager.Role role = (Villager.Role)(int)villagers[i];
-                float x = (float)villagers[i + 1];
-                float y = (float)villagers[i + 2];
-                if (VillagerManager.Instance != null)
-                {
-                    VillagerManager.Instance.SpawnVillagerAt(new Vector2(x, y), role, false);
-                }
-            }
-        }
-
-        // 4. Spawning soldiers
-        if (stateData.TryGetValue((byte)3, out object soldiersObj) && soldiersObj is object[] soldiers)
-        {
-            for (int i = 0; i + 3 < soldiers.Length; i += 4)
-            {
-                int netId = (int)soldiers[i];
-                SoldierType type = (SoldierType)(int)soldiers[i + 1];
-                float x = (float)soldiers[i + 2];
-                float y = (float)soldiers[i + 3];
-                SpawnRemoteSoldier(new Vector3(x, y, 0f), type, netId);
-            }
-        }
-
-        Debug.Log("[GameManager] World state spawned successfully.");
+        return System.Text.RegularExpressions.Regex.Replace(input ?? "", "<.*?>", string.Empty);
     }
 }
-
-
-
-

@@ -1,75 +1,93 @@
 using UnityEngine;
 
+/// <summary>
+/// Fog of War vision revealer. Automatically explores terrain as mobile units (soldiers, ships) move!
+/// </summary>
 public class FogRevealer : MonoBehaviour
 {
-    public float radius = 5f;
+    public float radius = 6f;
     public bool isLocalPlayer = true;
+
     private GameObject maskObj;
+    private Material maskMat;
+    private Vector2 lastExploredPos;
     private static Texture2D maskCircleTexture;
 
     private void Start()
     {
-        CreateMask();
         if (isLocalPlayer)
         {
-            FogProjector.RegisterExploration(transform.position, radius);
+            CreateMask();
+            lastExploredPos = transform.position;
+            FogProjector.RegisterExploration(lastExploredPos, radius);
+        }
+    }
+
+    private void Update()
+    {
+        if (!isLocalPlayer)
+        {
+            if (maskObj != null && maskObj.activeSelf) maskObj.SetActive(false);
+            return;
+        }
+
+        if (maskObj == null) CreateMask();
+        else if (!maskObj.activeSelf) maskObj.SetActive(true);
+
+        Vector2 pos = transform.position;
+        if (Vector2.Distance(pos, lastExploredPos) >= 2.2f)
+        {
+            lastExploredPos = pos;
+            FogProjector.RegisterExploration(pos, radius);
         }
     }
 
     private void CreateMask()
     {
-        if (!isLocalPlayer) return;
+        if (!isLocalPlayer || maskObj != null) return;
 
         maskObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
         maskObj.name = "MaskIndicator";
-        maskObj.transform.SetParent(transform);
+        maskObj.transform.SetParent(transform, false);
         maskObj.transform.localPosition = Vector3.zero;
-        maskObj.transform.localScale = new Vector3(radius * 2.5f, radius * 2.5f, 1);
-        
-        maskObj.layer = 31;
-        
-        Renderer rend = maskObj.GetComponent<Renderer>();
-        Shader maskShader = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Color");
-        if (maskShader == null)
-        {
-            Debug.LogWarning("[FogRevealer] Kein geeigneter Shader für die Maske gefunden. Verwende Standardmaterial.");
-            rend.material = new Material(Shader.Find("Sprites/Default"));
-        }
-        else
-        {
-            rend.material = new Material(maskShader);
-        }
 
-        rend.material.mainTexture = GetMaskCircleTexture();
-        rend.material.color = Color.white;
-        rend.material.renderQueue = 3000;
-        
+        // Compensate for parent scale so mask radius is exact in world units!
+        Vector3 ps = transform.localScale;
+        float invX = Mathf.Abs(ps.x) > 0.01f ? 1f / ps.x : 1f;
+        float invY = Mathf.Abs(ps.y) > 0.01f ? 1f / ps.y : 1f;
+        float diameter = radius * 2.1f;
+        maskObj.transform.localScale = new Vector3(diameter * invX, diameter * invY, 1f);
+        maskObj.layer = 31;
+
         Destroy(maskObj.GetComponent<MeshCollider>());
+        Renderer rend = maskObj.GetComponent<Renderer>();
+        Shader maskShader = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default");
+        maskMat = new Material(maskShader);
+        maskMat.mainTexture = GetMaskCircleTexture();
+        maskMat.color = Color.white;
+        maskMat.renderQueue = 3000;
+        rend.sharedMaterial = maskMat;
     }
 
-    private Texture2D GetMaskCircleTexture()
+    private static Texture2D GetMaskCircleTexture()
     {
         if (maskCircleTexture != null) return maskCircleTexture;
 
-        int size = 128;
+        const int size = 128;
         maskCircleTexture = new Texture2D(size, size, TextureFormat.RGBA32, false);
         maskCircleTexture.wrapMode = TextureWrapMode.Clamp;
 
         Color[] pixels = new Color[size * size];
-        Vector2 center = new Vector2(size / 2f, size / 2f);
-        float radiusPx = size / 2f;
-        float edgeWidth = 2f;
+        Vector2 center = new Vector2(size * 0.5f, size * 0.5f);
+        float radiusPx = size * 0.5f;
+        float feather = 14f;
 
         for (int y = 0; y < size; y++)
         {
             for (int x = 0; x < size; x++)
             {
                 float dist = Vector2.Distance(new Vector2(x + 0.5f, y + 0.5f), center);
-                float alpha = dist <= radiusPx ? 1f : 0f;
-                if (dist > radiusPx - edgeWidth && dist <= radiusPx)
-                {
-                    alpha = 1f - ((dist - (radiusPx - edgeWidth)) / edgeWidth);
-                }
+                float alpha = Mathf.Clamp01((radiusPx - dist) / feather);
                 pixels[y * size + x] = new Color(1f, 1f, 1f, alpha);
             }
         }
@@ -81,15 +99,23 @@ public class FogRevealer : MonoBehaviour
 
     private void OnEnable()
     {
-        if (maskObj != null) maskObj.SetActive(true);
+        FogProjector.AddRevealer(this);
+        if (maskObj != null) maskObj.SetActive(isLocalPlayer);
         if (isLocalPlayer)
         {
-            FogProjector.RegisterExploration(transform.position, radius);
+            lastExploredPos = transform.position;
+            FogProjector.RegisterExploration(lastExploredPos, radius);
         }
     }
 
     private void OnDisable()
     {
+        FogProjector.RemoveRevealer(this);
         if (maskObj != null) maskObj.SetActive(false);
+    }
+
+    private void OnDestroy()
+    {
+        if (maskMat != null) Destroy(maskMat);
     }
 }

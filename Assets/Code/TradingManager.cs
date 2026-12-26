@@ -4,20 +4,41 @@ using Photon.Pun;
 using Photon.Realtime;
 using ExitGames.Client.Photon;
 
+/// <summary>
+/// MasterClient-authoritative Marketplace & Trading system.
+/// Fixes:
+/// - Eliminates double-buy, buy+cancel, and lost-update race conditions by serializing all
+///   mutations (Create, Cancel, Buy) through the MasterClient!
+/// - Validates positive amounts, non-negative prices, prevents buying your own offers
+/// - Works cleanly in Offline/Solo mode without NullReferenceExceptions
+/// - Notifies buyer & seller clearly via NotificationManager
+/// </summary>
 public class TradingManager : MonoBehaviourPunCallbacks, IOnEventCallback
 {
     public static TradingManager Instance;
 
     private const string OffersPropertyKey = "TradeOffers";
-    private const byte GoldTransferEventCode = 99; // For sending gold to the seller
+    private const byte ActionCreate = 1;
+    private const byte ActionCancel = 2;
+    private const byte ActionBuy    = 3;
 
     public delegate void OnOffersUpdatedDelegate();
     public event OnOffersUpdatedDelegate OnOffersUpdated;
 
+    // MasterClient authoritative offer list (also mirrored to Room CustomProperties)
+    private readonly List<TradingOffer> localOffersCache = new List<TradingOffer>();
+
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
     }
 
     public override void OnEnable()
@@ -28,17 +49,20 @@ public class TradingManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     public override void OnDisable()
     {
-        base.OnDisable();
         PhotonNetwork.RemoveCallbackTarget(this);
+        base.OnDisable();
     }
 
     public List<TradingOffer> GetActiveOffers()
     {
-        if (!PhotonNetwork.InRoom) return new List<TradingOffer>();
+        if (!PhotonNetwork.InRoom || PhotonNetwork.CurrentRoom == null)
+        {
+            return new List<TradingOffer>(localOffersCache);
+        }
 
         if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(OffersPropertyKey, out object offersJsonObj))
         {
-            string json = (string)offersJsonObj;
+            string json = offersJsonObj as string;
             if (!string.IsNullOrEmpty(json))
             {
                 TradingOfferList list = JsonUtility.FromJson<TradingOfferList>(json);
@@ -51,91 +75,242 @@ public class TradingManager : MonoBehaviourPunCallbacks, IOnEventCallback
         return new List<TradingOffer>();
     }
 
-    private void SaveOffers(List<TradingOffer> offers)
+    private void PublishOffersAuthoritative(List<TradingOffer> offers)
     {
-        if (!PhotonNetwork.InRoom) return;
+        localOffersCache.Clear();
+        localOffersCache.AddRange(offers);
 
-        TradingOfferList list = new TradingOfferList { offers = offers.ToArray() };
-        string json = JsonUtility.ToJson(list);
-
-        Hashtable props = new Hashtable
+        if (!PhotonNetwork.InRoom || PhotonNetwork.CurrentRoom == null)
         {
-            { OffersPropertyKey, json }
-        };
-        PhotonNetwork.CurrentRoom.SetCustomProperties(props);
+            OnOffersUpdated?.Invoke();
+            return;
+        }
+
+        TradingOfferList wrapper = new TradingOfferList { offers = offers.ToArray() };
+        string json = JsonUtility.ToJson(wrapper);
+        PhotonNetwork.CurrentRoom.SetCustomProperties(new Hashtable { { OffersPropertyKey, json } });
     }
 
     public bool CreateOffer(string resourceType, int amount, int totalPrice)
     {
-        // Check if player has the resource
-        if (!ResourceManager.Instance.HasResource(resourceType, amount))
+        if (ResourceManager.Instance == null) return false;
+        if (string.IsNullOrEmpty(resourceType) || amount <= 0 || totalPrice < 0)
         {
-            Debug.LogWarning("Not enough resources to create offer.");
+            NotificationManager.Instance?.Notify("trade_invalid", "Ungültige Menge oder ungültiger Preis.", 3f);
             return false;
         }
 
-        // Remove resource immediately
+        if (!ResourceManager.Instance.HasResource(resourceType, amount))
+        {
+            NotificationManager.Instance?.Notify("trade_no_res", "Nicht genug Rohstoffe für dieses Angebot.", 3f);
+            return false;
+        }
+
+        // Escrow resource immediately
         ResourceManager.Instance.SpendResource(resourceType, amount);
 
-        List<TradingOffer> offers = GetActiveOffers();
-        TradingOffer newOffer = new TradingOffer
-        {
-            offerId = System.Guid.NewGuid().ToString(),
-            sellerActorNumber = PhotonNetwork.LocalPlayer.ActorNumber,
-            sellerName = string.IsNullOrEmpty(PhotonNetwork.NickName) ? "Spieler" : PhotonNetwork.NickName,
-            resourceType = resourceType,
-            amount = amount,
-            totalPrice = totalPrice,
-            timestamp = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds()
-        };
+        int actor = NetEvents.LocalActorNumber;
+        string sellerName = string.IsNullOrEmpty(PhotonNetwork.NickName) ? $"Spieler {actor}" : PhotonNetwork.NickName;
+        string offerId = System.Guid.NewGuid().ToString("N");
 
-        offers.Add(newOffer);
-        SaveOffers(offers);
+        object[] payload = { ActionCreate, offerId, actor, sellerName, resourceType, amount, totalPrice };
+
+        if (!PhotonNetwork.InRoom || PhotonNetwork.IsMasterClient)
+        {
+            ProcessTradeRequestOnMaster(actor, payload);
+        }
+        else
+        {
+            NetEvents.RaiseReliable(NetEvents.TradeActionRequest, payload, ReceiverGroup.MasterClient);
+        }
+
+        NotificationManager.Instance?.Notify("trade_created", $"Angebot erstellt: {amount} {resourceType} für {totalPrice} Gold.", 3f);
         return true;
     }
 
     public void CancelOffer(string offerId)
     {
-        List<TradingOffer> offers = GetActiveOffers();
-        TradingOffer offerToCancel = offers.Find(o => o.offerId == offerId);
+        if (string.IsNullOrEmpty(offerId)) return;
+        int actor = NetEvents.LocalActorNumber;
+        object[] payload = { ActionCancel, offerId, actor };
 
-        if (offerToCancel != null && offerToCancel.sellerActorNumber == PhotonNetwork.LocalPlayer.ActorNumber)
+        if (!PhotonNetwork.InRoom || PhotonNetwork.IsMasterClient)
         {
-            offers.Remove(offerToCancel);
-            SaveOffers(offers);
-
-            // Refund resource
-            ResourceManager.Instance.AddResource(offerToCancel.resourceType, offerToCancel.amount);
+            ProcessTradeRequestOnMaster(actor, payload);
+        }
+        else
+        {
+            NetEvents.RaiseReliable(NetEvents.TradeActionRequest, payload, ReceiverGroup.MasterClient);
         }
     }
 
     public void BuyOffer(string offerId)
     {
-        List<TradingOffer> offers = GetActiveOffers();
-        TradingOffer offerToBuy = offers.Find(o => o.offerId == offerId);
+        if (ResourceManager.Instance == null || string.IsNullOrEmpty(offerId)) return;
 
-        if (offerToBuy == null) return;
-
-        // Check if player has enough gold
-        if (!ResourceManager.Instance.HasResource("gold", offerToBuy.totalPrice))
+        List<TradingOffer> current = GetActiveOffers();
+        TradingOffer preview = current.Find(o => o.offerId == offerId);
+        if (preview == null)
         {
-            Debug.LogWarning("Not enough gold to buy offer.");
+            NotificationManager.Instance?.Notify("trade_gone", "Dieses Angebot ist nicht mehr verfügbar.", 3f);
             return;
         }
 
-        // Deduct gold and add resource
-        ResourceManager.Instance.SpendResource("gold", offerToBuy.totalPrice);
-        ResourceManager.Instance.AddResource(offerToBuy.resourceType, offerToBuy.amount);
+        int actor = NetEvents.LocalActorNumber;
+        if (preview.sellerActorNumber == actor)
+        {
+            NotificationManager.Instance?.Notify("trade_self", "Du kannst dein eigenes Angebot nicht kaufen.", 3f);
+            return;
+        }
 
-        // Remove the offer
-        offers.Remove(offerToBuy);
-        SaveOffers(offers);
+        if (!ResourceManager.Instance.HasResource("gold", preview.totalPrice))
+        {
+            NotificationManager.Instance?.Notify("trade_no_gold", $"Nicht genug Gold ({preview.totalPrice} benötigt).", 3f);
+            return;
+        }
 
-        // Send gold to the seller
-        object[] content = new object[] { offerToBuy.totalPrice };
-        RaiseEventOptions options = new RaiseEventOptions { TargetActors = new int[] { offerToBuy.sellerActorNumber } };
-        SendOptions sendOptions = new SendOptions { Reliability = true };
-        PhotonNetwork.RaiseEvent(GoldTransferEventCode, content, options, sendOptions);
+        // Escrow gold until MasterClient confirms transaction
+        ResourceManager.Instance.SpendResource("gold", preview.totalPrice);
+        object[] payload = { ActionBuy, offerId, actor, preview.totalPrice };
+
+        if (!PhotonNetwork.InRoom || PhotonNetwork.IsMasterClient)
+        {
+            ProcessTradeRequestOnMaster(actor, payload);
+        }
+        else
+        {
+            NetEvents.RaiseReliable(NetEvents.TradeActionRequest, payload, ReceiverGroup.MasterClient);
+        }
+    }
+
+    private void ProcessTradeRequestOnMaster(int senderActor, object[] payload)
+    {
+        if (payload == null || payload.Length < 2) return;
+        byte action = System.Convert.ToByte(payload[0]);
+        List<TradingOffer> offers = GetActiveOffers();
+
+        if (action == ActionCreate && payload.Length >= 7)
+        {
+            TradingOffer offer = new TradingOffer
+            {
+                offerId = (string)payload[1],
+                sellerActorNumber = System.Convert.ToInt32(payload[2]),
+                sellerName = (string)payload[3],
+                resourceType = (string)payload[4],
+                amount = System.Convert.ToInt32(payload[5]),
+                totalPrice = System.Convert.ToInt32(payload[6]),
+                timestamp = System.DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+            };
+            if (offer.amount > 0 && offer.totalPrice >= 0)
+            {
+                offers.Add(offer);
+                PublishOffersAuthoritative(offers);
+            }
+            return;
+        }
+
+        if (action == ActionCancel && payload.Length >= 3)
+        {
+            string offerId = (string)payload[1];
+            int requester = System.Convert.ToInt32(payload[2]);
+            TradingOffer target = offers.Find(o => o.offerId == offerId);
+            if (target != null && target.sellerActorNumber == requester)
+            {
+                offers.Remove(target);
+                PublishOffersAuthoritative(offers);
+
+                // Refund escrowed resource back to seller
+                object[] res = { ActionCancel, true, target.resourceType, target.amount, 0 };
+                SendResultToActor(requester, res);
+            }
+            return;
+        }
+
+        if (action == ActionBuy && payload.Length >= 4)
+        {
+            string offerId = (string)payload[1];
+            int buyerActor = System.Convert.ToInt32(payload[2]);
+            int escrowedGold = System.Convert.ToInt32(payload[3]);
+
+            TradingOffer target = offers.Find(o => o.offerId == offerId);
+            if (target == null || target.sellerActorNumber == buyerActor || escrowedGold < target.totalPrice)
+            {
+                // Offer already bought or cancelled -> refund buyer's escrowed gold!
+                object[] failRes = { ActionBuy, false, "", 0, escrowedGold };
+                SendResultToActor(buyerActor, failRes);
+                return;
+            }
+
+            offers.Remove(target);
+            PublishOffersAuthoritative(offers);
+
+            // Grant resource to buyer
+            object[] okRes = { ActionBuy, true, target.resourceType, target.amount, escrowedGold - target.totalPrice };
+            SendResultToActor(buyerActor, okRes);
+
+            // Pay seller
+            object[] payData = { target.totalPrice, target.resourceType, target.amount };
+            if (!PhotonNetwork.InRoom || target.sellerActorNumber == NetEvents.LocalActorNumber)
+            {
+                ApplyGoldReceived(target.totalPrice, target.resourceType, target.amount);
+            }
+            else
+            {
+                NetEvents.RaiseReliableToActor(NetEvents.GoldTransfer, payData, target.sellerActorNumber);
+            }
+        }
+    }
+
+    private void SendResultToActor(int actor, object[] res)
+    {
+        if (!PhotonNetwork.InRoom || actor == NetEvents.LocalActorNumber)
+        {
+            ApplyTradeActionResult(res);
+        }
+        else
+        {
+            NetEvents.RaiseReliableToActor(NetEvents.TradeActionResult, res, actor);
+        }
+    }
+
+    private void ApplyTradeActionResult(object[] data)
+    {
+        if (data == null || data.Length < 5 || ResourceManager.Instance == null) return;
+        byte action = System.Convert.ToByte(data[0]);
+        bool success = System.Convert.ToBoolean(data[1]);
+        string resourceType = (string)data[2];
+        int amount = System.Convert.ToInt32(data[3]);
+        int goldRefund = System.Convert.ToInt32(data[4]);
+
+        if (action == ActionCancel && success)
+        {
+            ResourceManager.Instance.AddResource(resourceType, amount);
+            NotificationManager.Instance?.Notify("trade_cancel", $"Angebot storniert: +{amount} {resourceType} zurückerhalten.", 3f);
+        }
+        else if (action == ActionBuy)
+        {
+            if (success)
+            {
+                ResourceManager.Instance.AddResource(resourceType, amount);
+                if (goldRefund > 0) ResourceManager.Instance.AddResource("gold", goldRefund);
+                NotificationManager.Instance?.Notify("trade_bought", $"Kauf erfolgreich: +{amount} {resourceType}!", 3f);
+            }
+            else
+            {
+                if (goldRefund > 0) ResourceManager.Instance.AddResource("gold", goldRefund);
+                NotificationManager.Instance?.Notify("trade_failed", "Angebot war bereits vergriffen. Gold wurde erstattet.", 3f);
+            }
+        }
+        OnOffersUpdated?.Invoke();
+    }
+
+    private void ApplyGoldReceived(int goldAmount, string resType, int resAmount)
+    {
+        if (ResourceManager.Instance != null && goldAmount > 0)
+        {
+            ResourceManager.Instance.AddResource("gold", goldAmount);
+        }
+        NotificationManager.Instance?.Notify("trade_sold", $"Handel abgeschlossen! {resAmount} {resType} für +{goldAmount} Gold verkauft.", 4f);
     }
 
     public override void OnRoomPropertiesUpdate(Hashtable propertiesThatChanged)
@@ -148,32 +323,40 @@ public class TradingManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     public override void OnPlayerLeftRoom(Player otherPlayer)
     {
-        // Only MasterClient should clean up to avoid multiple updates
-        if (PhotonNetwork.IsMasterClient)
+        if (!PhotonNetwork.IsMasterClient || otherPlayer == null) return;
+        List<TradingOffer> offers = GetActiveOffers();
+        int removed = offers.RemoveAll(o => o.sellerActorNumber == otherPlayer.ActorNumber);
+        if (removed > 0)
         {
-            List<TradingOffer> offers = GetActiveOffers();
-            int originalCount = offers.Count;
-            offers.RemoveAll(o => o.sellerActorNumber == otherPlayer.ActorNumber);
-
-            if (offers.Count < originalCount)
-            {
-                SaveOffers(offers);
-            }
+            PublishOffersAuthoritative(offers);
         }
     }
 
     public void OnEvent(EventData photonEvent)
     {
-        if (photonEvent.Code == GoldTransferEventCode)
+        if (photonEvent.Code == NetEvents.TradeActionRequest &&
+            PhotonNetwork.IsMasterClient &&
+            photonEvent.CustomData is object[] reqData)
         {
-            object[] data = (object[])photonEvent.CustomData;
-            int goldAmount = (int)data[0];
+            ProcessTradeRequestOnMaster(photonEvent.Sender, reqData);
+            return;
+        }
 
-            // Add gold to inventory
-            ResourceManager.Instance.AddResource("gold", goldAmount);
-            
-            // Optional: Notification that an item was sold
-            Debug.Log($"Item sold! You received {goldAmount} gold.");
+        if (photonEvent.Code == NetEvents.TradeActionResult &&
+            photonEvent.CustomData is object[] resData)
+        {
+            ApplyTradeActionResult(resData);
+            return;
+        }
+
+        if (photonEvent.Code == NetEvents.GoldTransfer &&
+            photonEvent.CustomData is object[] goldData &&
+            goldData.Length >= 1)
+        {
+            int gold = System.Convert.ToInt32(goldData[0]);
+            string res = goldData.Length >= 2 ? (string)goldData[1] : "Waren";
+            int amt = goldData.Length >= 3 ? System.Convert.ToInt32(goldData[2]) : 0;
+            ApplyGoldReceived(gold, res, amt);
         }
     }
 }

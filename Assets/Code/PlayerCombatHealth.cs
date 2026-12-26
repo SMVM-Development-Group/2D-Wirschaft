@@ -19,10 +19,9 @@ public class PlayerCombatHealth : MonoBehaviourPun
 
     public void TakeDamage(int damage)
     {
-        currentHP -= Mathf.Max(0, damage);
+        currentHP = Mathf.Max(0, currentHP - Mathf.Max(0, damage));
         if (currentHP <= 0)
         {
-            currentHP = 0;
             Die();
         }
     }
@@ -30,6 +29,6 @@ public class PlayerCombatHealth : MonoBehaviourPun
     private void Die()
     {
         gameObject.SetActive(false);
-        NotificationManager.Instance?.Notify("player_defeated", "Ein Spieler wurde vom Turm ausgeschaltet.", 6f);
+        NotificationManager.Instance?.Notify("player_defeated", "Ein Spieler wurde ausgeschaltet.", 6f, NotificationType.Combat);
     }
 }

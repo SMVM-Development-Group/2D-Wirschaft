@@ -3,180 +3,235 @@ using UnityEngine.UI;
 using TMPro;
 using Photon.Pun;
 
+/// <summary>
+/// Network-synchronized Day/Night cycle & HUD Clock.
+/// Fixes:
+/// - Synchronizes day & hour deterministically from PhotonNetwork.Time + GameStartTime
+/// - Guards against cycleDuration <= 0 and missing singleton return
+/// - Updates clock text only when the displayed minute changes (zero per-frame allocs)
+/// - Uses Player_UI canvas layers when available (eliminates Start() canvas race condition)
+/// - Non-blocking raycastTarget = false on both overlay and clock card
+/// </summary>
 public class DayNightManager : MonoBehaviour
 {
     public static DayNightManager Instance;
 
     [Header("Day-Night Cycle Settings")]
-    public float cycleDuration = 90f; // 90 seconds for a full 24h day-night cycle
-    public float currentHour = 8f;   // Start at 8:00 AM
+    public float cycleDuration = 90f;
+    public float currentHour = 8f;
     public int currentDay = 1;
 
     [Header("Night Overlay Color")]
-    public Color nightColor = new Color(0.04f, 0.04f, 0.15f, 0.45f); // Indigo blue night color
+    public Color nightColor = new Color(0.03f, 0.05f, 0.16f, 0.44f);
 
     private Image nightOverlay;
     private TextMeshProUGUI txtClockDay;
     private TextMeshProUGUI txtClockTime;
+    private Image phaseDot;
     private GameObject clockPanel;
+
+    private double syncedStartPhotonTime = -1.0;
+    private float localElapsedSeconds = 0f;
+    private float gameSpeedMultiplier = 1f;
+    private int lastDisplayedDay = -1;
+    private int lastDisplayedMinute = -1;
+    private bool uiBuilt;
 
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
     }
 
     private void Start()
     {
         ApplyLobbySettings();
-        CreateNightOverlay();
-        CreateClockUI();
+        TryBuildUI();
     }
 
     private void ApplyLobbySettings()
     {
-        if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.DayLength, out object durationObj))
+        if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom != null)
         {
-            cycleDuration = System.Convert.ToSingle(durationObj);
+            var props = PhotonNetwork.CurrentRoom.CustomProperties;
+            if (props.TryGetValue(LobbySettingsKeys.DayLength, out object durationObj))
+            {
+                cycleDuration = Mathf.Max(15f, System.Convert.ToSingle(durationObj));
+            }
+            if (props.TryGetValue(LobbySettingsKeys.GameSpeed, out object speedObj))
+            {
+                gameSpeedMultiplier = Mathf.Clamp(System.Convert.ToSingle(speedObj), 0.25f, 4f);
+            }
+            if (props.TryGetValue(LobbySettingsKeys.GameStartTime, out object startTimeObj))
+            {
+                syncedStartPhotonTime = System.Convert.ToDouble(startTimeObj);
+            }
         }
+        cycleDuration = Mathf.Max(15f, cycleDuration);
     }
 
     private void Update()
     {
-        // Advance time
-        currentHour += (Time.deltaTime / cycleDuration) * 24f;
-        if (currentHour >= 24f)
+        if (!uiBuilt) TryBuildUI();
+
+        if (PhotonNetwork.InRoom && syncedStartPhotonTime > 0.0)
         {
-            currentHour -= 24f;
-            currentDay++;
+            double elapsed = PhotonNetwork.Time - syncedStartPhotonTime;
+            if (elapsed < 0.0) elapsed = 0.0;
+            // Start match at 08:00 AM on Day 1
+            double totalHours = 8.0 + (elapsed * gameSpeedMultiplier / cycleDuration) * 24.0;
+            currentDay = 1 + (int)(totalHours / 24.0);
+            currentHour = (float)(totalHours % 24.0);
+        }
+        else
+        {
+            localElapsedSeconds += Time.deltaTime;
+            float totalHours = 8f + (localElapsedSeconds / Mathf.Max(15f, cycleDuration)) * 24f;
+            currentDay = 1 + Mathf.FloorToInt(totalHours / 24f);
+            currentHour = totalHours % 24f;
         }
 
-        // Apply night overlay alpha
         if (nightOverlay != null)
         {
-            float targetAlpha = GetNightAlpha();
             Color col = nightColor;
-            col.a = targetAlpha;
+            col.a = GetNightAlpha();
             nightOverlay.color = col;
         }
 
-        // Update Clock UI
-        UpdateClockText();
+        UpdateClockTextIfChanged();
     }
+
+    public bool IsNight() => currentHour >= 20f || currentHour < 6f;
 
     private float GetNightAlpha()
     {
-        // 6:00 to 8:00 - Sunrise (Fade out)
         if (currentHour >= 6f && currentHour < 8f)
-        {
             return Mathf.Lerp(nightColor.a, 0f, (currentHour - 6f) / 2f);
-        }
-        // 8:00 to 17:00 - Day (Clear)
-        else if (currentHour >= 8f && currentHour < 17f)
-        {
+        if (currentHour >= 8f && currentHour < 17f)
             return 0f;
-        }
-        // 17:00 to 19:00 - Sunset (Fade in)
-        else if (currentHour >= 17f && currentHour < 19f)
-        {
-            return Mathf.Lerp(0f, nightColor.a, (currentHour - 17f) / 2f);
-        }
-        // 19:00 to 6:00 - Night (Dark)
-        else
-        {
-            return nightColor.a;
-        }
+        if (currentHour >= 17f && currentHour < 19.5f)
+            return Mathf.Lerp(0f, nightColor.a, (currentHour - 17f) / 2.5f);
+        return nightColor.a;
     }
 
-    private void CreateNightOverlay()
+    private void TryBuildUI()
     {
-        Canvas canvas = FindAnyObjectByType<Canvas>();
-        if (canvas == null) return;
+        Transform overlayParent = Player_UI.Instance != null ? Player_UI.Instance.LayerWorldOverlay : null;
+        Transform hudParent = Player_UI.Instance != null ? Player_UI.Instance.LayerHUD : null;
 
-        // Create overlay GameObject
-        GameObject overlayGO = new GameObject("NightOverlay", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        overlayGO.transform.SetParent(canvas.transform, false);
-        overlayGO.transform.SetAsFirstSibling(); // Put behind other UI elements
+        if (overlayParent == null || hudParent == null)
+        {
+            Canvas canvas = FindAnyObjectByType<Canvas>();
+            if (canvas == null) return;
+            overlayParent = canvas.transform;
+            hudParent = canvas.transform;
+        }
 
-        RectTransform rect = overlayGO.GetComponent<RectTransform>();
+        CreateNightOverlay(overlayParent);
+        CreateClockUI(hudParent);
+        uiBuilt = true;
+        UpdateClockTextIfChanged(force: true);
+    }
+
+    private void CreateNightOverlay(Transform parent)
+    {
+        if (nightOverlay != null) return;
+        RectTransform rect = UITheme.CreateRect("NightOverlay", parent);
+        rect.SetAsFirstSibling();
         rect.anchorMin = Vector2.zero;
         rect.anchorMax = Vector2.one;
-        rect.sizeDelta = Vector2.zero;
+        rect.offsetMin = Vector2.zero;
+        rect.offsetMax = Vector2.zero;
 
-        nightOverlay = overlayGO.GetComponent<Image>();
-        nightOverlay.color = new Color(0, 0, 0, 0);
-        nightOverlay.raycastTarget = false; // MUST be false so players can click through it!
+        nightOverlay = rect.gameObject.AddComponent<Image>();
+        nightOverlay.color = new Color(0f, 0f, 0f, 0f);
+        nightOverlay.raycastTarget = false;
     }
 
-    private void CreateClockUI()
+    private void CreateClockUI(Transform parent)
     {
-        Canvas canvas = FindAnyObjectByType<Canvas>();
-        if (canvas == null) return;
-
-        // Create medieval styled dark box in top right
-        clockPanel = new GameObject("ClockPanel", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
-        clockPanel.transform.SetParent(canvas.transform, false);
-
-        RectTransform panelRT = clockPanel.GetComponent<RectTransform>();
+        if (clockPanel != null) return;
+        RectTransform panelRT = UITheme.CreateRect("ClockPanel", parent);
+        clockPanel = panelRT.gameObject;
         panelRT.anchorMin = new Vector2(1f, 1f);
         panelRT.anchorMax = new Vector2(1f, 1f);
         panelRT.pivot = new Vector2(1f, 1f);
-        panelRT.sizeDelta = new Vector2(160f, 65f);
-        panelRT.anchoredPosition = new Vector2(-20f, -80f); // Positioned nicely below resource bar
+        panelRT.sizeDelta = new Vector2(186f, 64f);
+        panelRT.anchoredPosition = new Vector2(-16f, -74f);
 
-        // Setup background styling
-        Image bgImg = clockPanel.GetComponent<Image>();
-        bgImg.color = new Color(0.12f, 0.08f, 0.04f, 0.95f); // Sleek dark brown matching other UI
-        
-        var outline = clockPanel.AddComponent<Outline>();
-        outline.effectColor = new Color(0.72f, 0.52f, 0.18f, 1f); // Gold outline
-        outline.effectDistance = new Vector2(2f, -2f);
+        Image bg = UITheme.ApplyPanelStyle(clockPanel, UITheme.PanelBg, UITheme.BorderGoldSoft, true);
+        bg.raycastTarget = false;
 
-        // Text: Day
-        GameObject dayTextGO = new GameObject("DayText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        dayTextGO.transform.SetParent(clockPanel.transform, false);
-        txtClockDay = dayTextGO.GetComponent<TextMeshProUGUI>();
-        txtClockDay.fontSize = 13f;
-        txtClockDay.alignment = TextAlignmentOptions.Center;
-        txtClockDay.color = new Color(0.9f, 0.78f, 0.52f, 0.85f); // Gold-parchment text color
-        txtClockDay.fontStyle = FontStyles.Bold;
+        // Sun/Moon indicator dot
+        RectTransform dotRT = UITheme.CreateRect("PhaseDot", panelRT);
+        dotRT.anchorMin = new Vector2(0f, 0.5f);
+        dotRT.anchorMax = new Vector2(0f, 0.5f);
+        dotRT.pivot = new Vector2(0f, 0.5f);
+        dotRT.anchoredPosition = new Vector2(14f, 0f);
+        dotRT.sizeDelta = new Vector2(16f, 16f);
+        phaseDot = dotRT.gameObject.AddComponent<Image>();
+        phaseDot.sprite = UITheme.CircleSprite;
+        phaseDot.color = UITheme.AccentGold;
+        phaseDot.raycastTarget = false;
 
-        RectTransform dayRT = dayTextGO.GetComponent<RectTransform>();
-        dayRT.anchorMin = new Vector2(0f, 0.6f);
-        dayRT.anchorMax = new Vector2(1f, 1f);
-        dayRT.sizeDelta = Vector2.zero;
+        txtClockDay = UITheme.CreateText(panelRT, "DayText", "TAG 1", 12f, UITheme.TextGold, TextAlignmentOptions.Left, FontStyles.Bold, false);
+        txtClockDay.rectTransform.anchorMin = new Vector2(0f, 0.55f);
+        txtClockDay.rectTransform.anchorMax = new Vector2(1f, 0.94f);
+        txtClockDay.rectTransform.offsetMin = new Vector2(40f, 0f);
+        txtClockDay.rectTransform.offsetMax = new Vector2(-12f, 0f);
 
-        // Text: Time
-        GameObject timeTextGO = new GameObject("TimeText", typeof(RectTransform), typeof(CanvasRenderer), typeof(TextMeshProUGUI));
-        timeTextGO.transform.SetParent(clockPanel.transform, false);
-        txtClockTime = timeTextGO.GetComponent<TextMeshProUGUI>();
-        txtClockTime.fontSize = 18f;
-        txtClockTime.alignment = TextAlignmentOptions.Center;
-        txtClockTime.color = new Color(1.0f, 0.95f, 0.75f, 1f); // Bright ivory text color
-        txtClockTime.fontStyle = FontStyles.Bold;
-
-        RectTransform timeRT = timeTextGO.GetComponent<RectTransform>();
-        timeRT.anchorMin = new Vector2(0f, 0f);
-        timeRT.anchorMax = new Vector2(1f, 0.6f);
-        timeRT.sizeDelta = Vector2.zero;
+        txtClockTime = UITheme.CreateText(panelRT, "TimeText", "08:00 (Morgen)", 15f, UITheme.TextPrimary, TextAlignmentOptions.Left, FontStyles.Bold, false);
+        txtClockTime.rectTransform.anchorMin = new Vector2(0f, 0.08f);
+        txtClockTime.rectTransform.anchorMax = new Vector2(1f, 0.56f);
+        txtClockTime.rectTransform.offsetMin = new Vector2(40f, 0f);
+        txtClockTime.rectTransform.offsetMax = new Vector2(-12f, 0f);
     }
 
-    private void UpdateClockText()
+    private void UpdateClockTextIfChanged(bool force = false)
     {
         if (txtClockDay == null || txtClockTime == null) return;
 
         int hour = Mathf.FloorToInt(currentHour);
         int minute = Mathf.FloorToInt((currentHour - hour) * 60f);
+        int totalMin = hour * 60 + minute;
+
+        if (!force && currentDay == lastDisplayedDay && totalMin == lastDisplayedMinute) return;
+        lastDisplayedDay = currentDay;
+        lastDisplayedMinute = totalMin;
 
         txtClockDay.text = $"TAG {currentDay}";
 
-        string timePeriod = "";
-        if (currentHour >= 6f && currentHour < 10f) timePeriod = "Morgen";
-        else if (currentHour >= 10f && currentHour < 14f) timePeriod = "Mittag";
-        else if (currentHour >= 14f && currentHour < 18f) timePeriod = "Nachmittag";
-        else if (currentHour >= 18f && currentHour < 22f) timePeriod = "Abend";
-        else timePeriod = "Nacht";
+        string period;
+        Color dotColor;
+        if (currentHour >= 6f && currentHour < 10f)
+        {
+            period = "Morgen";
+            dotColor = new Color(1.0f, 0.80f, 0.42f);
+        }
+        else if (currentHour >= 10f && currentHour < 17f)
+        {
+            period = "Tag";
+            dotColor = new Color(1.0f, 0.90f, 0.35f);
+        }
+        else if (currentHour >= 17f && currentHour < 20f)
+        {
+            period = "Abend";
+            dotColor = new Color(0.95f, 0.52f, 0.28f);
+        }
+        else
+        {
+            period = "Nacht";
+            dotColor = new Color(0.55f, 0.72f, 1.0f);
+        }
 
-        txtClockTime.text = $"{hour:00}:{minute:00} <size=11>({timePeriod})</size>";
+        txtClockTime.text = $"{hour:00}:{minute:00}  <size=11><color=#94A3B8>{period}</color></size>";
+        if (phaseDot != null) phaseDot.color = dotColor;
     }
 }

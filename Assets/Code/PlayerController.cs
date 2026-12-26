@@ -16,26 +16,22 @@ public class PlayerController : MonoBehaviourPun
 
     private void Update()
     {
-        // Only control our own player and not bots
-        if (!photonView.IsMine || gameObject.name.Contains("Dummy")) return;
-
-        // Block movement if a sub-menu is open
-        if (Player_UI.Instance != null && Player_UI.Instance.IsSubMenuOpen) return;
-        
-        // Optional: Block if mouse is over UI (useful for clicking/scrolling)
-        if (UnityEngine.EventSystems.EventSystem.current != null && UnityEngine.EventSystems.EventSystem.current.IsPointerOverGameObject()) return;
-
+        if (photonView != null && !photonView.IsMine) return;
+        if (gameObject.name.Contains("Dummy")) return;
+        if (UITheme.IsTypingInInputField()) return;
+        if (Player_UI.Instance != null && (Player_UI.Instance.IsSubMenuOpen || Player_UI.Instance.IsBlockingModalOpen)) return;
+        if (UITheme.IsPointerOverUI()) return;
         if (Keyboard.current == null) return;
 
-        float moveX = 0;
-        float moveY = 0;
+        float moveX = 0f;
+        float moveY = 0f;
 
-        if (Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed) moveY = 1;
-        if (Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed) moveY = -1;
-        if (Keyboard.current.aKey.isPressed || Keyboard.current.leftArrowKey.isPressed) moveX = -1;
-        if (Keyboard.current.dKey.isPressed || Keyboard.current.rightArrowKey.isPressed) moveX = 1;
+        if (Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed) moveY = 1f;
+        if (Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed) moveY = -1f;
+        if (Keyboard.current.aKey.isPressed || Keyboard.current.leftArrowKey.isPressed) moveX = -1f;
+        if (Keyboard.current.dKey.isPressed || Keyboard.current.rightArrowKey.isPressed) moveX = 1f;
 
-        Vector3 move = new Vector3(moveX, moveY, 0).normalized;
+        Vector3 move = new Vector3(moveX, moveY, 0f).normalized;
         transform.position += move * moveSpeed * Time.deltaTime;
     }
 }

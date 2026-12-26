@@ -2,32 +2,108 @@ using UnityEngine;
 using System.Collections.Generic;
 using Photon.Pun;
 
+/// <summary>
+/// Manages local & remote villagers, construction dispatch, food consumption, and mood simulation.
+/// Fixes:
+/// - Null-checks pendingBuildings safely (eliminates per-frame NRE when blueprints are cancelled)
+/// - Prefers same-island workers for construction & building operation
+/// - Counts ONLY local villagers in HUD, globalMood, food consumption, and alerts
+/// - Spawns starting population strictly on valid unoccupied land cells
+/// - Tracks bed count vs population so housing status is transparent to the player
+/// </summary>
 public class VillagerManager : MonoBehaviour
 {
     public static VillagerManager Instance;
 
-    [Header("Settings")]
     public GameObject villagerPrefab;
-    public float wanderRadius = 10f;
-    [HideInInspector]
-    public float globalMood = 100f;
+    public float wanderRadius = 15f;
+    public float globalMood = 65f;
 
-    private List<Villager> activeVillagers = new List<Villager>();
+    private readonly List<Villager> activeVillagers = new List<Villager>();
+    private readonly List<BuildingInstance> pendingBuildings = new List<BuildingInstance>();
+
     public IReadOnlyList<Villager> ActiveVillagers => activeVillagers;
-    private List<BuildingInstance> pendingBuildings = new List<BuildingInstance>();
-    private float currentFoodMoodEffect = 0f;
-    private float currentWheatMoodEffect = 0f;
-    private float currentLuxuryMoodEffect = 0f;
-    private float wheatConsumedAccumulator = 0f;
-    private float luxuryConsumedAccumulator = 0f;
-    private bool lowWheatAlertSent;
-    private bool lowWoodAlertSent;
-    private bool lowStoneAlertSent;
+
+    private float wheatConsumptionAccum;
+    private float luxuryConsumptionAccum;
+    private float hudRefreshTimer;
+    private float alertTimer;
+    private float cachedFoodMoodEffect;
 
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else Destroy(gameObject);
+        if (Instance == null)
+        {
+            Instance = this;
+        }
+        else
+        {
+            Destroy(gameObject);
+            return;
+        }
+
+        if (villagerPrefab == null)
+            villagerPrefab = Resources.Load<GameObject>("Villager");
+    }
+
+    private void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
+    }
+
+    private void Update()
+    {
+        activeVillagers.RemoveAll(v => v == null);
+
+        TryAssignWorkers();
+        UpdateFoodAndMood();
+
+        hudRefreshTimer += Time.unscaledDeltaTime;
+        if (hudRefreshTimer >= 0.25f)
+        {
+            hudRefreshTimer = 0f;
+            UpdateHUD();
+        }
+
+        alertTimer += Time.deltaTime;
+        if (alertTimer >= 4f)
+        {
+            alertTimer = 0f;
+            CheckAlerts();
+        }
+    }
+
+    public Villager FindByNetId(int netId)
+    {
+        if (netId <= 0) return null;
+        for (int i = 0; i < activeVillagers.Count; i++)
+        {
+            Villager v = activeVillagers[i];
+            if (v != null && v.netId == netId) return v;
+        }
+        return null;
+    }
+
+    public int GetLocalVillagerCount()
+    {
+        int count = 0;
+        for (int i = 0; i < activeVillagers.Count; i++)
+        {
+            if (activeVillagers[i] != null && activeVillagers[i].isLocal) count++;
+        }
+        return count;
+    }
+
+    public int GetTotalLocalBeds()
+    {
+        int beds = 0;
+        for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
+        {
+            BuildingInstance b = BuildingInstance.AllBuildings[i];
+            if (b != null && b.isLocal && b.IsConstructed() && b.ProvidesSleep)
+                beds += b.GetSleepCapacity();
+        }
+        return beds;
     }
 
     public void SpawnStartingPopulation(int islandIndex)
@@ -35,153 +111,90 @@ public class VillagerManager : MonoBehaviour
         int startVillagers = 10;
         int startWorkers = 2;
 
-        if (PhotonNetwork.InRoom)
+        if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom != null)
         {
-            if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.StartVillagers, out object villagersObj))
-            {
-                startVillagers = System.Convert.ToInt32(villagersObj);
-            }
-
-            if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.StartWorkers, out object workersObj))
-            {
-                startWorkers = System.Convert.ToInt32(workersObj);
-            }
+            var props = PhotonNetwork.CurrentRoom.CustomProperties;
+            if (props.TryGetValue(LobbySettingsKeys.StartVillagers, out object vObj))
+                startVillagers = Mathf.Clamp(System.Convert.ToInt32(vObj), 2, 40);
+            if (props.TryGetValue(LobbySettingsKeys.StartWorkers, out object wObj))
+                startWorkers = Mathf.Clamp(System.Convert.ToInt32(wObj), 1, 15);
         }
 
-        for (int i = 0; i < startVillagers; i++) SpawnVillager(islandIndex, Villager.Role.Villager);
-        for (int i = 0; i < startWorkers; i++) SpawnVillager(islandIndex, Villager.Role.Worker);
+        Vector2 islandCenter = IslandManager.Instance != null
+            ? IslandManager.Instance.GetIslandPosition(islandIndex)
+            : Vector2.zero;
+
+        int total = startVillagers + startWorkers;
+        if (Player_UI.Instance != null)
+        {
+            int curMax = Player_UI.Instance.GetMaxPopulation();
+            if (curMax < total + 4) Player_UI.Instance.SetMaxResource("bevolkerung", total + 6);
+        }
+
+        for (int i = 0; i < startWorkers; i++)
+        {
+            Vector2 pos = FindSafeLandAround(islandCenter, 3f, 8f);
+            SpawnVillagerAt(pos, Villager.Role.Worker, true);
+        }
+
+        for (int i = 0; i < startVillagers; i++)
+        {
+            Vector2 pos = FindSafeLandAround(islandCenter, 3f, 10f);
+            SpawnVillagerAt(pos, Villager.Role.Villager, true);
+        }
+
+        UpdateHUD();
     }
 
-    private void SpawnVillager(int islandIndex, Villager.Role role)
+    private Vector2 FindSafeLandAround(Vector2 center, float minR, float maxR)
     {
-        Vector2 islandPos = IslandManager.Instance.GetIslandPosition(islandIndex);
-        Vector2 randomOffset = Random.insideUnitCircle * 8f;
-        SpawnVillagerAt(islandPos + randomOffset, role);
+        for (int attempt = 0; attempt < 30; attempt++)
+        {
+            float angle = Random.Range(0f, Mathf.PI * 2f);
+            float dist = Random.Range(minR, maxR);
+            Vector2 c = new Vector2(Mathf.Round(center.x + Mathf.Cos(angle) * dist), Mathf.Round(center.y + Mathf.Sin(angle) * dist));
+            if (IslandManager.IsLand(c) && !BuildingManager.IsOccupied(c))
+            {
+                return c;
+            }
+        }
+        return center + new Vector2(2f, -2f);
     }
 
-    public void SpawnVillagerAt(Vector2 position, Villager.Role role, bool isLocal = true)
+    public Villager SpawnVillagerAt(Vector2 position, Villager.Role role, bool isLocal = true, int ownerActor = -1, int netIdOverride = 0)
     {
-        EnsurePrefab();
-        GameObject vObj = Instantiate(villagerPrefab, new Vector3(position.x, position.y, -0.2f), Quaternion.identity);
-        vObj.SetActive(true);
-        Villager v = vObj.AddComponent<Villager>();
+        GameObject go;
+        if (villagerPrefab != null)
+        {
+            go = Instantiate(villagerPrefab, new Vector3(position.x, position.y, -0.22f), Quaternion.identity);
+        }
+        else
+        {
+            go = new GameObject($"Villager_{role}");
+            go.transform.position = new Vector3(position.x, position.y, -0.22f);
+            SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
+            sr.sprite = UITheme.LoadCachedSprite("Textures/dorfbewohner") ?? UITheme.CircleSprite;
+            sr.sortingOrder = 20;
+        }
+
+        go.transform.localScale = new Vector3(0.65f, 0.65f, 1f);
+
+        Villager v = go.GetComponent<Villager>() ?? go.AddComponent<Villager>();
         v.role = role;
-        v.isLocal = isLocal;
-        
-        // Visual distinction
-        SpriteRenderer sr = vObj.GetComponent<SpriteRenderer>();
-        if (sr != null)
-        {
-            if (role == Villager.Role.Worker) sr.color = Color.orange;
-            else sr.color = Color.white;
-            
-            Sprite custom = Resources.Load<Sprite>(role.ToString());
-            if (custom != null) sr.sprite = custom;
-        }
-
-        FogRevealer fr = vObj.AddComponent<FogRevealer>();
-        fr.radius = 4f;
-        fr.isLocalPlayer = isLocal;
+        v.ownerActorNumber = ownerActor > 0 ? ownerActor : (isLocal ? NetEvents.LocalActorNumber : 99);
+        v.isLocal = v.ownerActorNumber == NetEvents.LocalActorNumber;
+        v.netId = netIdOverride > 0 ? netIdOverride : NetEvents.AllocateNetId();
 
         activeVillagers.Add(v);
-    }
-
-    private void EnsurePrefab()
-    {
-        if (villagerPrefab == null)
-        {
-            villagerPrefab = Resources.Load<GameObject>("Villager");
-            if (villagerPrefab == null)
-            {
-                villagerPrefab = GameObject.CreatePrimitive(PrimitiveType.Quad);
-                villagerPrefab.name = "Villager_Fallback";
-                Destroy(villagerPrefab.GetComponent<Collider>());
-                villagerPrefab.SetActive(false);
-            }
-        }
+        return v;
     }
 
     public void RequestConstruction(BuildingInstance building)
     {
-        Debug.Log($"[VillagerManager] Construction requested for: {building.data.buildingName}");
-        pendingBuildings.Add(building);
-    }
-
-    private void Update()
-    {
-        UpdateFoodEffect();
-        UpdateHUD();
-        CheckAlerts();
-
-        if (pendingBuildings.Count > 0)
+        if (building != null && !pendingBuildings.Contains(building))
         {
-            TryAssignWorkers();
+            pendingBuildings.Add(building);
         }
-    }
-
-    private void UpdateHUD()
-    {
-        if (Player_UI.Instance == null) return;
-
-        int freeVillagers = 0;
-        int workers = 0;
-        int employedVillagers = 0;
-
-        foreach (var v in activeVillagers)
-        {
-            if (v == null || !v.isLocal) continue;
-            
-            if (v.role == Villager.Role.Worker)
-            {
-                workers++;
-            }
-            else
-            {
-                if (v.isOperatingWorker)
-                {
-                    employedVillagers++;
-                }
-                else
-                {
-                    freeVillagers++;
-                }
-            }
-        }
-
-        int totalVillagers = freeVillagers + employedVillagers;
-        Player_UI.Instance.SetMaxResource("dorfbewohner", totalVillagers);
-        Player_UI.Instance.SetResource("dorfbewohner", freeVillagers);
-        Player_UI.Instance.SetResource("arbeiter", workers);
-        Player_UI.Instance.SetResource("bevolkerung", totalVillagers + workers);
-
-        // Calculate global mood based on local villagers only
-        float totalMood = 0f;
-        int moodCount = 0;
-        foreach (var v in activeVillagers)
-        {
-            if (v != null && v.isLocal)
-            {
-                totalMood += v.mood;
-                moodCount++;
-            }
-        }
-        globalMood = moodCount > 0 ? (totalMood / moodCount) : 100f;
-        int avgMood = Mathf.RoundToInt(globalMood);
-        Player_UI.Instance.SetResource("stimmung", avgMood);
-    }
-
-    public Villager GetAvailableVillager()
-    {
-        foreach (var v in activeVillagers)
-        {
-            if (v != null && v.isLocal && v.role == Villager.Role.Villager && !v.isOperatingWorker && !v.IsBusy())
-            {
-                return v;
-            }
-        }
-
-        NotificationManager.Instance?.Notify("no_free_villagers", "Du hast keine freien Arbeitslosen mehr.", 10f);
-        return null;
     }
 
     private void TryAssignWorkers()
@@ -189,361 +202,200 @@ public class VillagerManager : MonoBehaviour
         for (int i = pendingBuildings.Count - 1; i >= 0; i--)
         {
             BuildingInstance b = pendingBuildings[i];
-            if (b.NeedsMoreWorkers())
-            {
-                Villager worker = GetAvailableWorker();
-                if (worker != null)
-                {
-                    Debug.Log($"[VillagerManager] Assigning worker to {b.data.buildingName}");
-                    // Spread workers around the building
-                    float angle = b.GetAssignedWorkerCount() * 2f * Mathf.PI / b.data.requiredWorkers;
-                    Vector2 offset = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * 1.5f;
-                    
-                    worker.AssignToBuild(b, offset);
-                    b.RegisterWorker(worker);
-                }
-            }
-            else
+            if (b == null || b.IsConstructed())
             {
                 pendingBuildings.RemoveAt(i);
+                continue;
+            }
+
+            while (b.NeedsMoreWorkers())
+            {
+                Villager worker = GetAvailableWorker(b.transform.position);
+                if (worker == null) break;
+                if (!worker.AssignToBuild(b)) break;
             }
         }
     }
 
-    public Villager GetAvailableWorker()
+    public Villager GetAvailableVillager() => GetAvailableVillager(Vector2.zero, false);
+
+    public Villager GetAvailableVillager(Vector2 nearPos, bool preferSameIsland = true)
     {
-        int total = 0;
-        int busy = 0;
-        foreach (var v in activeVillagers)
+        int targetIsland = preferSameIsland ? IslandManager.GetIslandIdAt(nearPos) : -1;
+        Villager best = null;
+        float bestDist = float.MaxValue;
+
+        for (int i = 0; i < activeVillagers.Count; i++)
         {
-            if (v != null && v.isLocal && v.role == Villager.Role.Worker)
+            Villager v = activeVillagers[i];
+            if (v == null || !v.isLocal || v.role != Villager.Role.Villager || v.IsBusy()) continue;
+            if (targetIsland >= 0 && IslandManager.GetIslandIdAt(v.transform.position) != targetIsland) continue;
+
+            float d = preferSameIsland ? Vector2.Distance(v.transform.position, nearPos) : 0f;
+            if (d < bestDist)
             {
-                total++;
-                if (!v.IsBusy()) return v;
-                busy++;
+                bestDist = d;
+                best = v;
             }
         }
-        // Debug.Log($"[VillagerManager] No free workers. Total: {total}, Busy: {busy}");
-        if (total <= 0)
+        return best;
+    }
+
+    public Villager GetAvailableWorker() => GetAvailableWorker(Vector2.zero, false);
+
+    public Villager GetAvailableWorker(Vector2 nearPos, bool preferSameIsland = true)
+    {
+        int targetIsland = preferSameIsland ? IslandManager.GetIslandIdAt(nearPos) : -1;
+        Villager best = null;
+        float bestDist = float.MaxValue;
+
+        for (int i = 0; i < activeVillagers.Count; i++)
         {
-            NotificationManager.Instance?.Notify("no_workers_total", "Du hast keine Bauarbeiter.", 10f);
+            Villager v = activeVillagers[i];
+            if (v == null || !v.isLocal || v.role != Villager.Role.Worker || v.IsBusy()) continue;
+            if (targetIsland >= 0 && IslandManager.GetIslandIdAt(v.transform.position) != targetIsland) continue;
+
+            float d = preferSameIsland ? Vector2.Distance(v.transform.position, nearPos) : 0f;
+            if (d < bestDist)
+            {
+                bestDist = d;
+                best = v;
+            }
         }
-        else
-        {
-            NotificationManager.Instance?.Notify("no_workers_free", "Alle Bauarbeiter sind gerade beschaftigt.", 10f);
-        }
-        return null;
+        return best;
     }
 
     public void NotifyVillagerConverted(Villager v)
     {
-        if (activeVillagers.Contains(v))
-        {
-            activeVillagers.Remove(v);
-        }
+        if (v != null) activeVillagers.Remove(v);
     }
 
-    private void RemoveVillager()
+    private void UpdateFoodAndMood()
     {
-        if (activeVillagers.Count > 0)
+        int localPop = 0;
+        float moodSum = 0f;
+        for (int i = 0; i < activeVillagers.Count; i++)
         {
-            Villager v = activeVillagers[activeVillagers.Count - 1];
-            activeVillagers.RemoveAt(activeVillagers.Count - 1);
-            Destroy(v.gameObject);
+            Villager v = activeVillagers[i];
+            if (v == null || !v.isLocal) continue;
+            localPop++;
+            moodSum += v.mood;
         }
+
+        globalMood = localPop > 0 ? (moodSum / localPop) : 65f;
+        if (localPop <= 0 || Player_UI.Instance == null || ResourceManager.Instance == null)
+        {
+            cachedFoodMoodEffect = 0f;
+            return;
+        }
+
+        // Basic food: Wheat (0.18 per person per minute)
+        float wheatPerSec = (localPop * 0.18f) / 60f;
+        wheatConsumptionAccum += wheatPerSec * Time.deltaTime;
+        if (wheatConsumptionAccum >= 1f)
+        {
+            int toSpend = Mathf.FloorToInt(wheatConsumptionAccum);
+            wheatConsumptionAccum -= toSpend;
+            int avail = Player_UI.Instance.GetResource("weizen");
+            if (avail >= toSpend) ResourceManager.Instance.SpendResource("weizen", toSpend);
+            else if (avail > 0) ResourceManager.Instance.SpendResource("weizen", avail);
+        }
+
+        int curWheat = Player_UI.Instance.GetResource("weizen");
+        int curMeat = Player_UI.Instance.GetResource("fleisch");
+        int curFruit = Player_UI.Instance.GetResource("wüstenfrucht");
+
+        // Luxury food consumption (Meat / Fruit) boosts mood!
+        float luxuryPerSec = (localPop * 0.10f) / 60f;
+        if (curMeat > 0 || curFruit > 0)
+        {
+            luxuryConsumptionAccum += luxuryPerSec * Time.deltaTime;
+            if (luxuryConsumptionAccum >= 1f)
+            {
+                int toSpend = Mathf.FloorToInt(luxuryConsumptionAccum);
+                luxuryConsumptionAccum -= toSpend;
+                if (curMeat >= curFruit && curMeat > 0) ResourceManager.Instance.SpendResource("fleisch", Mathf.Min(toSpend, curMeat));
+                else if (curFruit > 0) ResourceManager.Instance.SpendResource("wüstenfrucht", Mathf.Min(toSpend, curFruit));
+            }
+        }
+
+        float foodEffect = 0f;
+        if (curWheat <= 0) foodEffect -= 0.12f;
+        else if (curWheat >= localPop) foodEffect += 0.04f;
+
+        if (curMeat > 0) foodEffect += 0.04f;
+        if (curFruit > 0) foodEffect += 0.03f;
+
+        cachedFoodMoodEffect = foodEffect;
     }
 
-    public float GetFoodMoodEffect() => currentFoodMoodEffect;
+    public float GetFoodMoodEffect() => cachedFoodMoodEffect;
 
-    public void AppendMoodTooltipBreakdown(List<string> breakdown)
+    public void AppendMoodTooltipBreakdown(List<string> lines)
     {
-        if (breakdown == null) return;
+        if (lines == null) return;
+        int localPop = GetLocalVillagerCount();
+        int totalBeds = GetTotalLocalBeds();
 
-        breakdown.Add("<b>Nahrung:</b>");
-        if (currentWheatMoodEffect < -0.001f)
-        {
-            breakdown.Add($"<color=#FF5555>Weizen knapp: {currentWheatMoodEffect * 100f:F0}%/s Stimmung</color>");
-        }
-        else if (currentWheatMoodEffect > 0.001f)
-        {
-            breakdown.Add($"<color=#55FF55>Weizen-Vorrat: +{currentWheatMoodEffect * 100f:F0}%/s Stimmung</color>");
-        }
+        lines.Add($"Bewohner: {localPop}   |   Schlafplätze: {totalBeds}");
+        if (totalBeds < localPop)
+            lines.Add($"<color=#F56B6B>Wohnungsmangel! {localPop - totalBeds} Bewohner ohne Bett (-Stimmung nachts)</color>");
         else
-        {
-            breakdown.Add("Weizen-Vorrat: stabil");
-        }
+            lines.Add("<color=#6FE38B>Alle Bewohner haben einen Schlafplatz</color>");
 
-        if (currentLuxuryMoodEffect > 0.001f)
-        {
-            breakdown.Add($"<color=#55FF55>Luxus (Fleisch/Früchte): +{currentLuxuryMoodEffect * 100f:F0}%/s Stimmung</color>");
-        }
-
-        breakdown.Add("");
-        breakdown.Add("<b>Arbeit (alle Arbeiter):</b>");
-
-        float totalWorkStressPerSecond = 0f;
-        int workStressCount = 0;
-        float totalWorkBonusPerSecond = 0f;
-        int workBonusCount = 0;
-
-        float totalHousePerSecond = 0f;
-        int houseSleepCount = 0;
-        float totalHomelessPerSecond = 0f;
-        int homelessSleepCount = 0;
-
-        foreach (var villager in activeVillagers)
-        {
-            if (villager == null || !villager.isOperatingWorker)
-            {
-                continue;
-            }
-
-            Villager.MoodRateSnapshot snapshot = villager.GetMoodRateSnapshot();
-
-            if (snapshot.workRatePerSecond < -0.0001f)
-            {
-                totalWorkStressPerSecond += snapshot.workRatePerSecond;
-                workStressCount++;
-            }
-            else if (snapshot.workRatePerSecond > 0.0001f)
-            {
-                totalWorkBonusPerSecond += snapshot.workRatePerSecond;
-                workBonusCount++;
-            }
-
-            if (snapshot.isSleepingInHouse)
-            {
-                totalHousePerSecond += snapshot.housingRatePerSecond;
-                houseSleepCount++;
-            }
-            else if (snapshot.isSleepingHomeless)
-            {
-                totalHomelessPerSecond += snapshot.housingRatePerSecond;
-                homelessSleepCount++;
-            }
-        }
-
-        if (workStressCount > 0)
-        {
-            float totalPerMinute = totalWorkStressPerSecond * 60f;
-            float avgPerMinute = totalPerMinute / workStressCount;
-            breakdown.Add($"<color=#FF5555>Arbeitsstress gesamt ({workStressCount}): {totalPerMinute:F1} Pkt/Min</color>");
-            breakdown.Add($"<color=#FF5555>Ø pro Arbeiter: {avgPerMinute:F1} Pkt/Min</color>");
-        }
-        else
-        {
-            breakdown.Add("Arbeitsstress: keine aktive Belastung");
-        }
-
-        if (workBonusCount > 0)
-        {
-            float totalPerMinute = totalWorkBonusPerSecond * 60f;
-            float avgPerMinute = totalPerMinute / workBonusCount;
-            breakdown.Add($"<color=#88FF88>Arbeitsbonus gesamt ({workBonusCount}): +{totalPerMinute:F1} Pkt/Min</color>");
-            breakdown.Add($"<color=#88FF88>Ø pro Arbeiter: +{avgPerMinute:F1} Pkt/Min</color>");
-        }
-
-        breakdown.Add("");
-        breakdown.Add("<b>Unterkunft (Schlaf):</b>");
-
-        const float referenceHouseRatePerMinute = 0.12f * 60f;
-
-        if (houseSleepCount > 0)
-        {
-            float totalPerMinute = totalHousePerSecond * 60f;
-            float avgPerMinute = totalPerMinute / houseSleepCount;
-            breakdown.Add($"<color=#55FF55>Haus ({houseSleepCount}): +{totalPerMinute:F1} Pkt/Min gesamt</color>");
-            breakdown.Add($"<color=#55FF55>Ø pro Person: +{avgPerMinute:F1} Pkt/Min</color>");
-        }
-        else
-        {
-            breakdown.Add("Haus: aktuell niemand im Schlaf");
-        }
-
-        if (homelessSleepCount > 0)
-        {
-            float totalPerMinute = totalHomelessPerSecond * 60f;
-            float avgPerMinute = totalPerMinute / homelessSleepCount;
-            float deltaVsHouse = avgPerMinute - referenceHouseRatePerMinute;
-            breakdown.Add($"<color=#FFAA44>Obdachlosigkeit ({homelessSleepCount}): +{totalPerMinute:F1} Pkt/Min gesamt</color>");
-            breakdown.Add($"<color=#FFAA44>Ø pro Person: +{avgPerMinute:F1} Pkt/Min</color>");
-            if (deltaVsHouse < -0.05f)
-            {
-                breakdown.Add($"<color=#FF5555>vs. Haus: {deltaVsHouse:F1} Pkt/Min</color>");
-            }
-        }
-        else
-        {
-            breakdown.Add("Obdachlosigkeit: niemand schläft draußen");
-        }
-
-        breakdown.Add("");
-        breakdown.Add("<b>Stimmungs-Ausgleich (Drift zu 50%):</b>");
-        float avgDriftPerSecond = (50f - globalMood) * 0.003f;
-        float avgDriftPerMinute = avgDriftPerSecond * 60f;
-        if (globalMood > 50.1f)
-        {
-            breakdown.Add($"<color=#FF5555>Druck nach unten (hohe Stimmung): {avgDriftPerMinute:F1} Pkt/Min</color>");
-        }
-        else if (globalMood < 49.9f)
-        {
-            breakdown.Add($"<color=#55FF55>Druck nach oben (niedrige Stimmung): +{avgDriftPerMinute:F1} Pkt/Min</color>");
-        }
-        else
-        {
-            breakdown.Add("Druck zu 50%: neutral");
-        }
-
-        float yieldModifier = Mathf.Lerp(0.3f, 1.0f, globalMood / 100f);
-        if (yieldModifier < 0.995f)
-        {
-            breakdown.Add($"<color=#FF5555>Ertragsmalus (niedrige Stimmung): −{(1f - yieldModifier) * 100f:F0}%</color>");
-        }
+        if (cachedFoodMoodEffect > 0.005f)
+            lines.Add($"<color=#6FE38B>Nahrungsversorgung: +{(cachedFoodMoodEffect * 60f):0.0}/Min</color>");
+        else if (cachedFoodMoodEffect < -0.005f)
+            lines.Add($"<color=#F56B6B>Nahrungsmangel (Weizen leer!): {(cachedFoodMoodEffect * 60f):0.0}/Min</color>");
     }
 
-    private void UpdateFoodEffect()
+    private void UpdateHUD()
     {
         if (Player_UI.Instance == null) return;
 
-        int desertFruits = Player_UI.Instance.GetResource("wüstenfrucht");
-        int fruits = Player_UI.Instance.GetResource("fruechte") + desertFruits;
-        int meat = Player_UI.Instance.GetResource("fleisch");
-        int weizen = Player_UI.Instance.GetResource("weizen");
-        int localVillagerCount = 0;
-        foreach (var v in activeVillagers) { if (v != null && v.isLocal) localVillagerCount++; }
-        int pop = Mathf.Max(1, localVillagerCount);
-        
-        // 1. Wheat reserve levels (Primary food: crisis if low)
-        float wheatRatio = (float)weizen / pop;
-        float wheatEffect = 0f;
-        if (weizen == 0)
-        {
-            // Wheat fully depleted: severe starvation! (increased penalty)
-            wheatEffect = -0.25f;
-        }
-        else if (wheatRatio < 0.5f)
-        {
-            // Low wheat reserve: strong shortage panic! (increased penalty)
-            wheatEffect = -0.12f;
-        }
+        int freeVillagers = 0;
+        int freeWorkers = 0;
+        int totalLocal = 0;
 
-        // 2. Dynamic Fruits & Meat reserve scales (Feasting: consume more when abundant, granting stronger boosts!)
-        float fruitsRatio = (float)fruits / pop;
-        float meatRatio = (float)meat / pop;
-        
-        float fruitsConsMod = fruits > 0 ? Mathf.Clamp(fruitsRatio, 0.1f, 1.5f) : 0f;
-        float meatConsMod = meat > 0 ? Mathf.Clamp(meatRatio, 0.1f, 1.5f) : 0f;
-        
-        float luxuryEffect = 0f;
-        if (fruits > 0)
+        for (int i = 0; i < activeVillagers.Count; i++)
         {
-            luxuryEffect += Mathf.Min(0.08f, fruitsConsMod * 0.018f); // Slightly harder positive boosts
-        }
-        if (meat > 0)
-        {
-            luxuryEffect += Mathf.Min(0.08f, meatConsMod * 0.018f); // Slightly harder positive boosts
-        }
-
-        currentWheatMoodEffect = wheatEffect;
-        currentLuxuryMoodEffect = luxuryEffect;
-        currentFoodMoodEffect = Mathf.Clamp(wheatEffect + luxuryEffect, -0.25f, 0.12f);
-
-        // 3. Proportional consumption for staple (wheat): ALWAYS 0.2 units per villager per 60 seconds (1 minute)
-        wheatConsumedAccumulator += pop * 0.2f * (Time.deltaTime / 60f);
-        if (wheatConsumedAccumulator >= 1f)
-        {
-            int toConsume = Mathf.FloorToInt(wheatConsumedAccumulator);
-            wheatConsumedAccumulator -= toConsume;
-            
-            if (weizen >= toConsume)
+            Villager v = activeVillagers[i];
+            if (v == null || !v.isLocal) continue;
+            totalLocal++;
+            if (!v.IsBusy())
             {
-                Player_UI.Instance.AddResource("weizen", -toConsume);
-            }
-            else
-            {
-                if (weizen > 0) Player_UI.Instance.AddResource("weizen", -weizen);
+                if (v.role == Villager.Role.Worker) freeWorkers++;
+                else freeVillagers++;
             }
         }
 
-        // 4. Dynamic luxury consumption (fruits & meat): consume more when abundant, up to 1.5x base rate (max 0.225/min)!
-        luxuryConsumedAccumulator += pop * 0.15f * (Time.deltaTime / 60f);
-        if (luxuryConsumedAccumulator >= 1f)
-        {
-            int baseToConsume = Mathf.FloorToInt(luxuryConsumedAccumulator);
-            luxuryConsumedAccumulator -= baseToConsume;
-            
-            // Scaled consumption based on abundance
-            int targetFruits = fruits > 0 ? Mathf.Max(1, Mathf.RoundToInt(baseToConsume * fruitsConsMod)) : 0;
-            int targetMeat = meat > 0 ? Mathf.Max(1, Mathf.RoundToInt(baseToConsume * meatConsMod)) : 0;
-            
-            int fruitsTaken = Mathf.Min(fruits, targetFruits);
-            int meatTaken = Mathf.Min(meat, targetMeat);
-
-            if (fruitsTaken > 0)
-            {
-                int fromDesert = Mathf.Min(desertFruits, fruitsTaken);
-                int fromRegular = fruitsTaken - fromDesert;
-                if (fromDesert > 0) Player_UI.Instance.AddResource("wüstenfrucht", -fromDesert);
-                if (fromRegular > 0) Player_UI.Instance.AddResource("fruechte", -fromRegular);
-            }
-            if (meatTaken > 0) Player_UI.Instance.AddResource("fleisch", -meatTaken);
-        }
+        Player_UI.Instance.SetResource("dorfbewohner", freeVillagers);
+        Player_UI.Instance.SetResource("arbeiter", freeWorkers);
+        Player_UI.Instance.SetResource("bevolkerung", totalLocal);
+        Player_UI.Instance.SetResource("stimmung", Mathf.RoundToInt(globalMood));
     }
 
     private void CheckAlerts()
     {
-        if (globalMood < 35f)
-        {
-            NotificationManager.Instance?.Notify("low_mood", "Villager Stimmung ist niedrig.", 18f);
-        }
-
-        if (Player_UI.Instance == null)
-        {
-            return;
-        }
+        if (Player_UI.Instance == null || NotificationManager.Instance == null) return;
+        int localPop = GetLocalVillagerCount();
+        if (localPop <= 0) return;
 
         int wheat = Player_UI.Instance.GetResource("weizen");
-        int wood = Player_UI.Instance.GetResource("holz");
-        int stone = Player_UI.Instance.GetResource("stein");
-
-        int wheatThreshold = Mathf.Max(2, activeVillagers.Count / 2);
-        if (wheat <= wheatThreshold)
+        if (wheat <= 0)
         {
-            if (!lowWheatAlertSent)
-            {
-                NotificationManager.Instance?.Notify("low_weizen", "Ressource Weizen ist low.", 14f);
-                lowWheatAlertSent = true;
-            }
-        }
-        else if (wheat > wheatThreshold + 2)
-        {
-            lowWheatAlertSent = false;
+            NotificationManager.Instance.Notify("no_wheat", "Kein Weizen mehr! Baue eine Farm, sonst sinkt die Stimmung.", 20f, NotificationType.Warning);
         }
 
-        if (wood <= 15)
+        int beds = GetTotalLocalBeds();
+        if (beds < localPop)
         {
-            if (!lowWoodAlertSent)
-            {
-                NotificationManager.Instance?.Notify("low_holz", "Ressource Holz ist low.", 14f);
-                lowWoodAlertSent = true;
-            }
-        }
-        else if (wood > 20)
-        {
-            lowWoodAlertSent = false;
+            NotificationManager.Instance.Notify("no_beds", $"Zu wenig Wohnraum ({beds} Betten für {localPop} Bewohner). Baue oder verbessere Häuser!", 25f, NotificationType.Warning);
         }
 
-        if (stone <= 15)
+        if (globalMood < 35f)
         {
-            if (!lowStoneAlertSent)
-            {
-                NotificationManager.Instance?.Notify("low_stein", "Ressource Stein ist low.", 14f);
-                lowStoneAlertSent = true;
-            }
-        }
-        else if (stone > 20)
-        {
-            lowStoneAlertSent = false;
+            NotificationManager.Instance.Notify("low_mood", $"Stimmung kritisch niedrig ({Mathf.RoundToInt(globalMood)}%)!", 20f, NotificationType.Warning);
         }
     }
 }

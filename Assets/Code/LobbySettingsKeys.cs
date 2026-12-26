@@ -9,4 +9,6 @@ public static class LobbySettingsKeys
     public const string DebugMode = "DebugMode";
     public const string GameStarted = "GameStarted";
     public const string InitialPlayerCount = "InitialPlayerCount";
+    public const string GameStartTime = "GameStartTime";
+    public const string IslandAssignments = "IslandAssignments";
 }

@@ -1,811 +1,704 @@
 using System.Collections.Generic;
-using Photon.Pun;
-using Photon.Realtime;
-using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
+using UnityEngine.SceneManagement;
+using TMPro;
+using Photon.Pun;
+using Photon.Realtime;
+using ExitGames.Client.Photon;
 
+/// <summary>
+/// Clean, resilient Start Menu & Photon Lobby browser.
+/// Fixes:
+/// - Deadlock when returning from LobbyScene while already connected to Photon
+/// - Conflicting non-MasterClient PhotonNetwork.LoadLevel with AutomaticallySyncScene
+/// - Stale/empty player name when joining directly from room list
+/// - Missing GameStarted in CustomRoomPropertiesForLobby
+/// - Stale room list count & missing reconnect recovery on disconnect
+/// - Time.timeScale reset when returning from accelerated matches
+/// </summary>
 public class MainMenu : MonoBehaviourPunCallbacks
 {
-    [Header("UI References - Inputs")]
+    [Header("UI References (Preserved Scene Bindings)")]
     [SerializeField] private TMP_InputField playerNameInput;
     [SerializeField] private TMP_InputField roomNameInput;
     [SerializeField] private TMP_Dropdown maxPlayersDropdown;
-
-    [Header("UI References - Buttons")]
     [SerializeField] private Button createRoomButton;
     [SerializeField] private Button joinRandomButton;
     [SerializeField] private Button joinByNameButton;
-
-    [Header("UI References - Status")]
     [SerializeField] private TextMeshProUGUI statusText;
     [SerializeField] private Button testLobbyButton;
 
     private const string PlayerNamePrefKey = "PlayerName";
-    private readonly byte[] maxPlayersOptions = { 2, 4, 6, 8 };
+    private const int DefaultMaxPlayers = 4;
 
-    private readonly Color bgColor = new Color(0.07f, 0.09f, 0.11f, 1f);
-    private readonly Color panelColor = new Color(0.13f, 0.10f, 0.07f, 0.92f);
-    private readonly Color accentColor = new Color(0.85f, 0.68f, 0.29f, 1f);
-    private readonly Color textColor = new Color(0.94f, 0.90f, 0.80f, 1f);
+    private readonly Dictionary<string, RoomInfo> cachedRoomList = new Dictionary<string, RoomInfo>();
+
+    // Runtime polished UI references
     private TMP_InputField runtimePlayerNameInput;
     private TMP_InputField runtimeRoomNameInput;
-    private TMP_Dropdown runtimeMaxPlayersDropdown;
+    private Button runtimeCreateBtn;
+    private Button runtimeJoinRandomBtn;
+    private Button runtimeJoinByNameBtn;
+    private Button runtimeTestLobbyBtn;
+    private Button runtimeOfflineBtn;
+    private Button runtimeReconnectBtn;
+    private Button[] maxPlayerButtons;
+    private int selectedMaxPlayers = DefaultMaxPlayers;
+
     private TextMeshProUGUI runtimeStatusText;
-    private CanvasGroup runtimeMenuCanvasGroup;
-    private List<RoomInfo> cachedRoomList = new List<RoomInfo>();
-    private RectTransform roomListPanel;
-    private Transform roomListContent;
-    private TextMeshProUGUI roomListStatusText;
+    private Image statusDotImage;
+    private RectTransform roomListContent;
+    private TextMeshProUGUI roomListHeaderText;
+    private TextMeshProUGUI roomListEmptyText;
+    private bool isJoiningOrCreating;
 
     private void Start()
     {
+        Time.timeScale = 1f;
         PhotonNetwork.AutomaticallySyncScene = true;
-        LoadPlayerName();
-        BuildRuntimeMenu();
-        SetUIInteractable(false);
-        SetStatus("Verbinde mit Photon...");
-        PhotonNetwork.ConnectUsingSettings();
+        PhotonNetwork.OfflineMode = false;
+
+        LoadSavedPlayerName();
+        BuildPolishedMenu();
+        SetConnectionActionsInteractable(false);
+
+        InitializePhotonConnection();
     }
+
+    private void InitializePhotonConnection()
+    {
+        cachedRoomList.Clear();
+        RefreshRoomListUI();
+
+        ClientState state = PhotonNetwork.NetworkClientState;
+        if (PhotonNetwork.InRoom)
+        {
+            SetStatus("Verlasse vorherigen Raum...", UITheme.TextWarning);
+            PhotonNetwork.LeaveRoom();
+            return;
+        }
+
+        if (PhotonNetwork.InLobby)
+        {
+            SetStatus("Verbunden mit Photon-Lobby. Bereit!", UITheme.TextPositive);
+            SetConnectionActionsInteractable(true);
+            return;
+        }
+
+        if (state == ClientState.ConnectedToMasterServer)
+        {
+            SetStatus("Trete Lobby bei...", UITheme.TextWarning);
+            PhotonNetwork.JoinLobby();
+            return;
+        }
+
+        if (state == ClientState.ConnectingToMasterServer ||
+            state == ClientState.ConnectingToNameServer ||
+            state == ClientState.Authenticating ||
+            state == ClientState.JoiningLobby ||
+            state == ClientState.DisconnectingFromGameServer)
+        {
+            SetStatus("Verbinde mit Photon-Server...", UITheme.TextWarning);
+            return;
+        }
+
+        SetStatus("Verbinde mit Photon...", UITheme.TextWarning);
+        if (!PhotonNetwork.ConnectUsingSettings())
+        {
+            SetStatus("Verbindung konnte nicht gestartet werden.", UITheme.TextNegative);
+            ShowReconnectButton(true);
+        }
+    }
+
+    private void LoadSavedPlayerName()
+    {
+        string saved = PlayerPrefs.GetString(PlayerNamePrefKey, "");
+        if (string.IsNullOrWhiteSpace(saved))
+        {
+            saved = "Spieler" + Random.Range(100, 999);
+        }
+
+        if (playerNameInput != null) playerNameInput.text = saved;
+        PhotonNetwork.NickName = saved;
+    }
+
+    private string GetCurrentPlayerName()
+    {
+        string name = runtimePlayerNameInput != null
+            ? runtimePlayerNameInput.text
+            : (playerNameInput != null ? playerNameInput.text : PhotonNetwork.NickName);
+        return (name ?? string.Empty).Trim();
+    }
+
+    private string GetCurrentRoomName()
+    {
+        string name = runtimeRoomNameInput != null
+            ? runtimeRoomNameInput.text
+            : (roomNameInput != null ? roomNameInput.text : string.Empty);
+        return (name ?? string.Empty).Trim();
+    }
+
+    private bool PreparePlayerName()
+    {
+        string name = GetCurrentPlayerName();
+        if (string.IsNullOrEmpty(name))
+        {
+            SetStatus("Bitte gib zuerst einen Spielernamen ein.", UITheme.TextNegative);
+            return false;
+        }
+
+        PhotonNetwork.NickName = name;
+        PlayerPrefs.SetString(PlayerNamePrefKey, name);
+        PlayerPrefs.Save();
+
+        if (playerNameInput != null) playerNameInput.text = name;
+        return true;
+    }
+
+    // ── Photon Callbacks ─────────────────────────────────────────────────────
 
     public override void OnConnectedToMaster()
     {
-        SetStatus("Verbinde mit Lobby-Dienst...");
-        PhotonNetwork.JoinLobby();
+        isJoiningOrCreating = false;
+        ShowReconnectButton(false);
+        SetStatus("Mit Master-Server verbunden. Trete Lobby bei...", UITheme.TextWarning);
+        if (!PhotonNetwork.InLobby)
+        {
+            PhotonNetwork.JoinLobby();
+        }
     }
 
     public override void OnJoinedLobby()
     {
-        SetStatus("Verbunden. Erstelle eine Lobby oder tritt einer Runde bei.");
-        SetUIInteractable(true);
+        isJoiningOrCreating = false;
+        cachedRoomList.Clear();
+        RefreshRoomListUI();
+        ShowReconnectButton(false);
+        SetStatus("Bereit! Erstelle eine Lobby oder tritt einer bei.", UITheme.TextPositive);
+        SetConnectionActionsInteractable(true);
+    }
+
+    public override void OnLeftRoom()
+    {
+        cachedRoomList.Clear();
+        RefreshRoomListUI();
+        if (PhotonNetwork.NetworkClientState == ClientState.ConnectedToMasterServer)
+        {
+            PhotonNetwork.JoinLobby();
+        }
     }
 
     public override void OnDisconnected(DisconnectCause cause)
     {
-        SetStatus($"Verbindung getrennt: {cause}");
-        SetUIInteractable(false);
-    }
+        isJoiningOrCreating = false;
+        cachedRoomList.Clear();
+        RefreshRoomListUI();
+        SetConnectionActionsInteractable(false);
 
-    private void LoadPlayerName()
-    {
-        if (PlayerPrefs.HasKey(PlayerNamePrefKey))
+        if (cause == DisconnectCause.DisconnectByClientLogic)
         {
-            playerNameInput.text = PlayerPrefs.GetString(PlayerNamePrefKey);
+            SetStatus("Getrennt. Klicke 'Neu verbinden' für Online-Spiele.", UITheme.TextSecondary);
         }
-    }
-
-    private void SetUIInteractable(bool isInteractable)
-    {
-        if (createRoomButton != null) createRoomButton.interactable = isInteractable;
-        if (joinRandomButton != null) joinRandomButton.interactable = isInteractable;
-        if (joinByNameButton != null) joinByNameButton.interactable = isInteractable;
-        if (playerNameInput != null) playerNameInput.interactable = isInteractable;
-        if (roomNameInput != null) roomNameInput.interactable = isInteractable;
-        if (maxPlayersDropdown != null) maxPlayersDropdown.interactable = isInteractable;
-        if (testLobbyButton != null) testLobbyButton.interactable = isInteractable;
-
-        if (runtimePlayerNameInput != null) runtimePlayerNameInput.interactable = isInteractable;
-        if (runtimeRoomNameInput != null) runtimeRoomNameInput.interactable = isInteractable;
-        if (runtimeMaxPlayersDropdown != null) runtimeMaxPlayersDropdown.interactable = isInteractable;
-
-        if (runtimeMenuCanvasGroup != null)
+        else
         {
-            runtimeMenuCanvasGroup.interactable = isInteractable;
-            runtimeMenuCanvasGroup.blocksRaycasts = isInteractable;
-            runtimeMenuCanvasGroup.alpha = isInteractable ? 1f : 0.72f;
+            SetStatus($"Verbindung getrennt ({cause}).", UITheme.TextNegative);
         }
 
-        if (roomListPanel != null)
-        {
-            CanvasGroup roomListCg = roomListPanel.GetComponent<CanvasGroup>();
-            if (roomListCg == null) roomListCg = roomListPanel.gameObject.AddComponent<CanvasGroup>();
-            roomListCg.interactable = isInteractable;
-            roomListCg.blocksRaycasts = isInteractable;
-            roomListCg.alpha = isInteractable ? 1f : 0.6f;
-        }
-    }
-
-    private bool EnsureReadyForMatchmaking()
-    {
-        if (PhotonNetwork.IsConnectedAndReady)
-        {
-            return true;
-        }
-
-        SetStatus("Noch nicht mit Photon verbunden. Bitte kurz warten...");
-        return false;
-    }
-
-    private void SetStatus(string message)
-    {
-        if (statusText != null)
-        {
-            statusText.text = message;
-        }
-
-        if (runtimeStatusText != null)
-        {
-            runtimeStatusText.text = message;
-        }
-    }
-
-    private bool SetupPlayerName()
-    {
-        string playerName = playerNameInput.text.Trim();
-        if (string.IsNullOrEmpty(playerName))
-        {
-            SetStatus("Bitte gib erst einen Spielernamen ein.");
-            return false;
-        }
-
-        PhotonNetwork.LocalPlayer.NickName = playerName;
-        PlayerPrefs.SetString(PlayerNamePrefKey, playerName);
-        PlayerPrefs.Save();
-        return true;
-    }
-
-    public void OnCreateRoomButtonClicked()
-    {
-        if (!EnsureReadyForMatchmaking() || !SetupPlayerName()) return;
-
-        string roomName = roomNameInput.text.Trim();
-        if (string.IsNullOrEmpty(roomName))
-        {
-            SetStatus("Bitte gib einen Lobby-Namen ein.");
-            return;
-        }
-
-        byte selectedMaxPlayers = GetSelectedMaxPlayers();
-        int seed = Random.Range(1, 1000000);
-        RoomOptions roomOptions = new RoomOptions
-        {
-            MaxPlayers = selectedMaxPlayers,
-            IsOpen = true,
-            IsVisible = true,
-            CustomRoomProperties = new ExitGames.Client.Photon.Hashtable { 
-                { LobbySettingsKeys.WorldSize, "Standard" },
-                { LobbySettingsKeys.MapSeed, seed } 
-            },
-            CustomRoomPropertiesForLobby = new[] { LobbySettingsKeys.WorldSize, LobbySettingsKeys.MapSeed }
-        };
-
-        SetStatus($"Erstelle Lobby '{roomName}'...");
-        SetUIInteractable(false);
-        PhotonNetwork.CreateRoom(roomName, roomOptions);
-    }
-
-    private byte GetSelectedMaxPlayers()
-    {
-        if (runtimeMaxPlayersDropdown != null)
-        {
-            return maxPlayersOptions[Mathf.Clamp(runtimeMaxPlayersDropdown.value, 0, maxPlayersOptions.Length - 1)];
-        }
-
-        if (maxPlayersDropdown != null)
-        {
-            return maxPlayersOptions[Mathf.Clamp(maxPlayersDropdown.value, 0, maxPlayersOptions.Length - 1)];
-        }
-
-        return maxPlayersOptions[0];
-    }
-
-    public void OnJoinByNameButtonClicked()
-    {
-        if (!EnsureReadyForMatchmaking() || !SetupPlayerName()) return;
-
-        string roomName = roomNameInput.text.Trim();
-        if (string.IsNullOrEmpty(roomName))
-        {
-            SetStatus("Bitte gib den Namen der Lobby ein.");
-            return;
-        }
-
-        SetStatus($"Trete Lobby '{roomName}' bei...");
-        SetUIInteractable(false);
-        PhotonNetwork.JoinRoom(roomName);
-    }
-
-    public void OnJoinRandomButtonClicked()
-    {
-        if (!EnsureReadyForMatchmaking() || !SetupPlayerName()) return;
-
-        SetStatus("Suche eine offene Lobby...");
-        SetUIInteractable(false);
-        PhotonNetwork.JoinRandomRoom();
-    }
-
-    public void OnTestLobbyButtonClicked()
-    {
-        if (!EnsureReadyForMatchmaking() || !SetupPlayerName()) return;
-
-        string roomName = "TestRoom_" + Random.Range(1000, 9999);
-        int seed = Random.Range(1, 1000000);
-        RoomOptions roomOptions = new RoomOptions
-        {
-            MaxPlayers = 4,
-            IsOpen = true,
-            IsVisible = false,
-            CustomRoomProperties = new ExitGames.Client.Photon.Hashtable { 
-                { "TestMode", true },
-                { LobbySettingsKeys.MapSeed, seed },
-                { LobbySettingsKeys.DebugMode, true }
-            },
-            CustomRoomPropertiesForLobby = new[] { "TestMode", LobbySettingsKeys.MapSeed, LobbySettingsKeys.DebugMode }
-        };
-
-        SetStatus("Erstelle Test-Lobby...");
-        SetUIInteractable(false);
-        PhotonNetwork.CreateRoom(roomName, roomOptions);
+        ShowReconnectButton(true);
     }
 
     public override void OnRoomListUpdate(List<RoomInfo> roomList)
     {
+        if (roomList == null) return;
+
         foreach (RoomInfo room in roomList)
         {
-            if (room.RemovedFromList)
+            if (room.RemovedFromList || !room.IsOpen || !room.IsVisible || room.PlayerCount <= 0)
             {
-                cachedRoomList.RemoveAll(r => r.Name == room.Name);
+                cachedRoomList.Remove(room.Name);
             }
             else
             {
-                int index = cachedRoomList.FindIndex(r => r.Name == room.Name);
-                if (index >= 0)
-                    cachedRoomList[index] = room;
-                else
-                    cachedRoomList.Add(room);
+                cachedRoomList[room.Name] = room;
             }
         }
+
         RefreshRoomListUI();
     }
 
     public override void OnJoinedRoom()
     {
-        Debug.Log($"[MainMenu] OnJoinedRoom: Raum={PhotonNetwork.CurrentRoom.Name}, Spieler={PhotonNetwork.CurrentRoom.PlayerCount}/{PhotonNetwork.CurrentRoom.MaxPlayers}");
+        isJoiningOrCreating = false;
+        SetStatus($"Raum '{PhotonNetwork.CurrentRoom.Name}' beigetreten!", UITheme.TextPositive);
 
-        bool gameStarted = false;
-        if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.GameStarted, out object gs))
+        // With AutomaticallySyncScene = true, ONLY the MasterClient should trigger LoadLevel.
+        // Non-MasterClients automatically follow MasterClient's current scene!
+        if (PhotonNetwork.IsMasterClient)
         {
-            gameStarted = (bool)gs;
-        }
+            bool gameStarted = false;
+            if (PhotonNetwork.CurrentRoom.CustomProperties != null &&
+                PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.GameStarted, out object startedObj))
+            {
+                gameStarted = startedObj is bool b && b;
+            }
 
-        if (gameStarted)
-        {
-            SetStatus("Spiel läuft bereits. Trete laufender Runde bei...");
-            PhotonNetwork.LoadLevel(SceneNames.GameScene);
+            PhotonNetwork.LoadLevel(gameStarted ? SceneNames.GameScene : SceneNames.LobbyScene);
         }
         else
         {
-            SetStatus("Lobby gefunden. Wechsle in den Warteraum...");
-            PhotonNetwork.LoadLevel(SceneNames.LobbyScene);
+            SetStatus("Synchronisiere Szene mit Host...", UITheme.TextGold);
         }
-    }
-
-    public override void OnJoinRoomFailed(short returnCode, string message)
-    {
-        SetStatus($"Beitritt fehlgeschlagen: {message}");
-        SetUIInteractable(true);
-    }
-
-    public override void OnJoinRandomFailed(short returnCode, string message)
-    {
-        SetStatus("Keine offene Lobby gefunden. Erstelle einfach eine neue.");
-        SetUIInteractable(true);
     }
 
     public override void OnCreateRoomFailed(short returnCode, string message)
     {
-        SetStatus($"Lobby konnte nicht erstellt werden: {message}");
-        SetUIInteractable(true);
+        isJoiningOrCreating = false;
+        SetStatus($"Raum konnte nicht erstellt werden: {message}", UITheme.TextNegative);
+        SetConnectionActionsInteractable(true);
     }
 
-    private void BuildRuntimeMenu()
+    public override void OnJoinRoomFailed(short returnCode, string message)
+    {
+        isJoiningOrCreating = false;
+        SetStatus($"Beitritt fehlgeschlagen: {message}", UITheme.TextNegative);
+        SetConnectionActionsInteractable(true);
+    }
+
+    public override void OnJoinRandomFailed(short returnCode, string message)
+    {
+        isJoiningOrCreating = false;
+        SetStatus("Kein offener Raum gefunden. Erstelle einfach einen neuen!", UITheme.TextWarning);
+        SetConnectionActionsInteractable(true);
+    }
+
+    // ── Public Button Callbacks (Scene-Wired Compatible) ─────────────────────
+
+    public void OnCreateRoomButtonClicked()
+    {
+        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!PreparePlayerName()) return;
+
+        string roomName = GetCurrentRoomName();
+        if (string.IsNullOrEmpty(roomName))
+        {
+            roomName = "Insel_" + Random.Range(1000, 9999);
+            if (runtimeRoomNameInput != null) runtimeRoomNameInput.text = roomName;
+        }
+
+        int maxPlayers = Mathf.Clamp(selectedMaxPlayers, 2, 8);
+        RoomOptions opts = new RoomOptions
+        {
+            MaxPlayers = (byte)maxPlayers,
+            IsVisible = true,
+            IsOpen = true,
+            CleanupCacheOnLeave = true,
+            CustomRoomProperties = new Hashtable
+            {
+                { LobbySettingsKeys.WorldSize, "Standard" },
+                { LobbySettingsKeys.MapSeed, Random.Range(1, 9999999) },
+                { LobbySettingsKeys.GameSpeed, 1f },
+                { LobbySettingsKeys.DayLength, 90f },
+                { LobbySettingsKeys.StartVillagers, 10 },
+                { LobbySettingsKeys.StartWorkers, 2 },
+                { LobbySettingsKeys.DebugMode, false },
+                { LobbySettingsKeys.GameStarted, false }
+            },
+            CustomRoomPropertiesForLobby = new[]
+            {
+                LobbySettingsKeys.WorldSize,
+                LobbySettingsKeys.GameStarted
+            }
+        };
+
+        isJoiningOrCreating = true;
+        SetConnectionActionsInteractable(false);
+        SetStatus($"Erstelle Lobby '{roomName}'...", UITheme.TextGold);
+        PhotonNetwork.CreateRoom(roomName, opts, TypedLobby.Default);
+    }
+
+    public void OnJoinRandomButtonClicked()
+    {
+        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!PreparePlayerName()) return;
+
+        isJoiningOrCreating = true;
+        SetConnectionActionsInteractable(false);
+        SetStatus("Suche zufällige Lobby...", UITheme.TextGold);
+        PhotonNetwork.JoinRandomRoom();
+    }
+
+    public void OnJoinByNameButtonClicked()
+    {
+        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!PreparePlayerName()) return;
+
+        string roomName = GetCurrentRoomName();
+        if (string.IsNullOrEmpty(roomName))
+        {
+            SetStatus("Bitte gib einen Raumnamen ein.", UITheme.TextNegative);
+            return;
+        }
+
+        isJoiningOrCreating = true;
+        SetConnectionActionsInteractable(false);
+        SetStatus($"Trete '{roomName}' bei...", UITheme.TextGold);
+        PhotonNetwork.JoinRoom(roomName);
+    }
+
+    public void OnTestLobbyButtonClicked()
+    {
+        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!PreparePlayerName()) return;
+
+        string roomName = "Test_" + Random.Range(1000, 9999);
+        RoomOptions opts = new RoomOptions
+        {
+            MaxPlayers = 4,
+            IsVisible = false,
+            IsOpen = true,
+            CleanupCacheOnLeave = true,
+            CustomRoomProperties = new Hashtable
+            {
+                { "TestMode", true },
+                { LobbySettingsKeys.WorldSize, "Standard" },
+                { LobbySettingsKeys.MapSeed, Random.Range(1, 9999999) },
+                { LobbySettingsKeys.GameSpeed, 1f },
+                { LobbySettingsKeys.DayLength, 90f },
+                { LobbySettingsKeys.StartVillagers, 10 },
+                { LobbySettingsKeys.StartWorkers, 2 },
+                { LobbySettingsKeys.DebugMode, true },
+                { LobbySettingsKeys.GameStarted, false }
+            },
+            CustomRoomPropertiesForLobby = new[]
+            {
+                LobbySettingsKeys.WorldSize,
+                LobbySettingsKeys.GameStarted
+            }
+        };
+
+        isJoiningOrCreating = true;
+        SetConnectionActionsInteractable(false);
+        SetStatus("Starte Test-Lobby (mit Debug-Ressourcen & Dummy-Gegner)...", UITheme.TextGold);
+        PhotonNetwork.CreateRoom(roomName, opts, TypedLobby.Default);
+    }
+
+    public void OnOfflineSoloClicked()
+    {
+        if (!PreparePlayerName()) return;
+        if (PhotonNetwork.IsConnected)
+        {
+            PhotonNetwork.Disconnect();
+        }
+        PhotonNetwork.OfflineMode = true;
+        RoomOptions opts = new RoomOptions
+        {
+            MaxPlayers = 1,
+            CustomRoomProperties = new Hashtable
+            {
+                { "TestMode", true },
+                { LobbySettingsKeys.WorldSize, "Standard" },
+                { LobbySettingsKeys.MapSeed, Random.Range(1, 9999999) },
+                { LobbySettingsKeys.GameSpeed, 1f },
+                { LobbySettingsKeys.DayLength, 90f },
+                { LobbySettingsKeys.StartVillagers, 10 },
+                { LobbySettingsKeys.StartWorkers, 2 },
+                { LobbySettingsKeys.DebugMode, false },
+                { LobbySettingsKeys.GameStarted, true },
+                { LobbySettingsKeys.InitialPlayerCount, 2 }
+            }
+        };
+        PhotonNetwork.CreateRoom("Solo_Offline", opts);
+    }
+
+    private void JoinRoomFromList(string roomName)
+    {
+        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!PreparePlayerName()) return;
+
+        isJoiningOrCreating = true;
+        SetConnectionActionsInteractable(false);
+        SetStatus($"Trete '{roomName}' bei...", UITheme.TextGold);
+        PhotonNetwork.JoinRoom(roomName);
+    }
+
+    private void OnReconnectClicked()
+    {
+        ShowReconnectButton(false);
+        InitializePhotonConnection();
+    }
+
+    // ── Procedural Polished UI Construction ──────────────────────────────────
+
+    private void BuildPolishedMenu()
     {
         Canvas canvas = FindAnyObjectByType<Canvas>();
         if (canvas == null)
         {
-            return;
+            GameObject cgo = new GameObject("MenuCanvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+            canvas = cgo.GetComponent<Canvas>();
         }
 
-        // Fix: Make sure canvas is always overlay so camera FOV doesn't clip/hide it
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        CanvasScaler scaler = canvas.GetComponent<CanvasScaler>();
-        if (scaler != null)
+        CanvasScaler scaler = canvas.GetComponent<CanvasScaler>() ?? canvas.gameObject.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920f, 1080f);
+        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+        scaler.matchWidthOrHeight = 0.5f;
+
+        // Hide legacy scene UI elements cleanly without breaking their serialized references
+        HideLegacyChildren(canvas.transform);
+
+        RectTransform root = UITheme.CreateRect("PolishedMainMenuRoot", canvas.transform);
+        root.anchorMin = Vector2.zero;
+        root.anchorMax = Vector2.one;
+        root.offsetMin = Vector2.zero;
+        root.offsetMax = Vector2.zero;
+
+        // Background
+        Image bg = root.gameObject.AddComponent<Image>();
+        Sprite bgSprite = UITheme.LoadCachedSprite("Textures/background");
+        if (bgSprite != null)
         {
-            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
-            scaler.referenceResolution = new Vector2(1920, 1080);
+            bg.sprite = bgSprite;
+            bg.color = new Color(0.45f, 0.48f, 0.54f, 1f);
+            bg.preserveAspect = false;
+        }
+        else
+        {
+            bg.color = new Color(0.05f, 0.08f, 0.12f, 1f);
         }
 
-        HideOriginalUi();
-        EnsureBackdrop(canvas.transform, "MainMenuBackdrop");
-        EnsureTitle(canvas.transform, "MainMenuTitle", "ISLES OF WEALTH", new Vector2(0f, -60f));
-        RemoveExistingRuntimeMenu(canvas.transform);
+        // Soft dark vignette overlay
+        RectTransform vignette = UITheme.CreateRect("Vignette", root);
+        vignette.anchorMin = Vector2.zero;
+        vignette.anchorMax = Vector2.one;
+        vignette.offsetMin = Vector2.zero;
+        vignette.offsetMax = Vector2.zero;
+        Image vigImg = vignette.gameObject.AddComponent<Image>();
+        vigImg.color = new Color(0.03f, 0.05f, 0.08f, 0.58f);
+        vigImg.raycastTarget = false;
 
-        RectTransform root = CreateRect("MainMenuRuntimeRoot", canvas.transform);
-        root.anchorMin = new Vector2(0.5f, 0.5f);
-        root.anchorMax = new Vector2(0.5f, 0.5f);
-        root.pivot = new Vector2(0.5f, 0.5f);
-        root.anchoredPosition = new Vector2(-230f, 0f);
-        root.sizeDelta = new Vector2(480f, 500f);
+        // Header banner
+        RectTransform header = UITheme.CreateRect("Header", root);
+        header.anchorMin = new Vector2(0.05f, 0.85f);
+        header.anchorMax = new Vector2(0.95f, 0.96f);
+        header.offsetMin = Vector2.zero;
+        header.offsetMax = Vector2.zero;
 
-        Image panel = root.gameObject.AddComponent<Image>();
-        panel.color = panelColor;
-        Outline outline = root.gameObject.AddComponent<Outline>();
-        outline.effectColor = accentColor;
-        outline.effectDistance = new Vector2(2f, -2f);
+        TextMeshProUGUI title = UITheme.CreateText(header, "Title", "INSELHERRSCHER", 52f, UITheme.TextGold, TextAlignmentOptions.Left, FontStyles.Bold);
+        title.rectTransform.anchorMin = new Vector2(0f, 0.35f);
+        title.rectTransform.anchorMax = new Vector2(0.65f, 1f);
+        title.rectTransform.offsetMin = Vector2.zero;
+        title.rectTransform.offsetMax = Vector2.zero;
 
-        VerticalLayoutGroup layout = root.gameObject.AddComponent<VerticalLayoutGroup>();
-        layout.padding = new RectOffset(24, 24, 24, 24);
-        layout.spacing = 14f;
-        layout.childAlignment = TextAnchor.UpperCenter;
-        layout.childForceExpandHeight = false;
-        layout.childForceExpandWidth = true;
+        TextMeshProUGUI subtitle = UITheme.CreateText(header, "Subtitle", "2D Aufbau-, Handels- & Echtzeitstrategie im Multiplayer", 18f, UITheme.TextSecondary, TextAlignmentOptions.Left);
+        subtitle.rectTransform.anchorMin = new Vector2(0f, 0f);
+        subtitle.rectTransform.anchorMax = new Vector2(0.65f, 0.38f);
+        subtitle.rectTransform.offsetMin = Vector2.zero;
+        subtitle.rectTransform.offsetMax = Vector2.zero;
 
-        CreateRuntimeLabel(root, "Spiele deinen Inselstaat, eröffne eine Lobby und starte direkt in eine neue Runde.", 18f, 56f, new Color(0.86f, 0.89f, 0.90f, 1f));
-        runtimePlayerNameInput = CreateRuntimeInput(root, "SPIELERNAME", playerNameInput != null ? playerNameInput.text : "");
-        runtimeRoomNameInput = CreateRuntimeInput(root, "LOBBYNAME", roomNameInput != null ? roomNameInput.text : "");
-        runtimeMaxPlayersDropdown = CreateRuntimeDropdown(root, "MAX. SPIELER", new[] { "2", "4", "6", "8" }, maxPlayersDropdown != null ? maxPlayersDropdown.value : 1);
+        // Status pill top-right
+        RectTransform statusPill = UITheme.CreateRect("StatusPill", header);
+        statusPill.anchorMin = new Vector2(0.58f, 0.2f);
+        statusPill.anchorMax = new Vector2(1f, 0.82f);
+        statusPill.offsetMin = Vector2.zero;
+        statusPill.offsetMax = Vector2.zero;
+        UITheme.ApplyPanelStyle(statusPill.gameObject, UITheme.PanelBg, UITheme.BorderGoldSoft, true);
 
-        CreateRuntimeButton(root, "LOBBY ERSTELLEN", new Color(0.27f, 0.42f, 0.24f, 1f), OnRuntimeCreateRoom);
-        CreateRuntimeButton(root, "PER NAME BEITRETEN", new Color(0.30f, 0.24f, 0.15f, 1f), OnRuntimeJoinByName);
-        CreateRuntimeButton(root, "OFFENE LOBBY FINDEN", new Color(0.19f, 0.24f, 0.30f, 1f), OnRuntimeJoinRandom);
-        CreateRuntimeButton(root, "TEST-LOBBY", new Color(0.20f, 0.21f, 0.24f, 1f), OnRuntimeTestLobby, 48f);
+        RectTransform dotRT = UITheme.CreateRect("StatusDot", statusPill);
+        dotRT.anchorMin = new Vector2(0f, 0.5f);
+        dotRT.anchorMax = new Vector2(0f, 0.5f);
+        dotRT.pivot = new Vector2(0f, 0.5f);
+        dotRT.anchoredPosition = new Vector2(16f, 0f);
+        dotRT.sizeDelta = new Vector2(14f, 14f);
+        statusDotImage = dotRT.gameObject.AddComponent<Image>();
+        statusDotImage.sprite = UITheme.CircleSprite;
+        statusDotImage.color = UITheme.TextWarning;
 
-        runtimeStatusText = CreateRuntimeLabel(root, "", 16f, 50f, new Color(0.87f, 0.89f, 0.90f, 1f));
-        root.gameObject.AddComponent<MainMenuStatusMirror>().Initialize(statusText, runtimeStatusText);
+        runtimeStatusText = UITheme.CreateText(statusPill, "StatusLabel", "Verbinde...", 16f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
+        runtimeStatusText.rectTransform.anchorMin = Vector2.zero;
+        runtimeStatusText.rectTransform.anchorMax = Vector2.one;
+        runtimeStatusText.rectTransform.offsetMin = new Vector2(40f, 4f);
+        runtimeStatusText.rectTransform.offsetMax = new Vector2(-14f, -4f);
 
-        runtimeMenuCanvasGroup = root.gameObject.AddComponent<CanvasGroup>();
-        runtimeMenuCanvasGroup.interactable = false;
-        runtimeMenuCanvasGroup.blocksRaycasts = false;
-        runtimeMenuCanvasGroup.alpha = 0.72f;
-
-        BuildRoomListPanel(canvas.transform);
+        // Two-column main content
+        BuildLeftActionCard(root);
+        BuildRightRoomBrowserCard(root);
     }
 
-    private void HideOriginalUi()
+    private void BuildLeftActionCard(RectTransform root)
     {
-        if (playerNameInput != null) playerNameInput.gameObject.SetActive(false);
-        if (roomNameInput != null) roomNameInput.gameObject.SetActive(false);
-        if (maxPlayersDropdown != null) maxPlayersDropdown.gameObject.SetActive(false);
-        if (createRoomButton != null) createRoomButton.gameObject.SetActive(false);
-        if (joinRandomButton != null) joinRandomButton.gameObject.SetActive(false);
-        if (joinByNameButton != null) joinByNameButton.gameObject.SetActive(false);
-        if (testLobbyButton != null) testLobbyButton.gameObject.SetActive(false);
-        if (statusText != null) statusText.gameObject.SetActive(false);
-    }
+        RectTransform card = UITheme.CreateRect("LeftActionCard", root);
+        card.anchorMin = new Vector2(0.05f, 0.08f);
+        card.anchorMax = new Vector2(0.45f, 0.82f);
+        card.offsetMin = Vector2.zero;
+        card.offsetMax = Vector2.zero;
+        UITheme.ApplyPanelStyle(card.gameObject, UITheme.PanelBg, UITheme.BorderGold);
 
-    private void RemoveExistingRuntimeMenu(Transform parent)
-    {
-        Transform existing = parent.Find("MainMenuRuntimeRoot");
-        if (existing != null)
-        {
-            Destroy(existing.gameObject);
-        }
-    }
-
-    private void OnRuntimeCreateRoom()
-    {
-        SyncRuntimeFieldsToOriginals();
-        OnCreateRoomButtonClicked();
-    }
-
-    private void OnRuntimeJoinByName()
-    {
-        SyncRuntimeFieldsToOriginals();
-        OnJoinByNameButtonClicked();
-    }
-
-    private void OnRuntimeJoinRandom()
-    {
-        SyncRuntimeFieldsToOriginals();
-        OnJoinRandomButtonClicked();
-    }
-
-    private void OnRuntimeTestLobby()
-    {
-        SyncRuntimeFieldsToOriginals();
-        OnTestLobbyButtonClicked();
-    }
-
-    private void SyncRuntimeFieldsToOriginals()
-    {
-        if (playerNameInput != null && runtimePlayerNameInput != null)
-        {
-            playerNameInput.text = runtimePlayerNameInput.text;
-        }
-
-        if (roomNameInput != null && runtimeRoomNameInput != null)
-        {
-            roomNameInput.text = runtimeRoomNameInput.text;
-        }
-
-        if (maxPlayersDropdown != null && runtimeMaxPlayersDropdown != null)
-        {
-            maxPlayersDropdown.value = runtimeMaxPlayersDropdown.value;
-        }
-    }
-
-    private void EnsureBackdrop(Transform parent, string objectName)
-    {
-        Transform existing = parent.Find(objectName);
-        if (existing != null)
-        {
-            return;
-        }
-
-        GameObject backdrop = new GameObject(objectName, typeof(RectTransform), typeof(Image));
-        backdrop.transform.SetParent(parent, false);
-        RectTransform rt = backdrop.GetComponent<RectTransform>();
-        rt.anchorMin = Vector2.zero;
-        rt.anchorMax = Vector2.one;
-        rt.offsetMin = Vector2.zero;
-        rt.offsetMax = Vector2.zero;
-        Image image = backdrop.GetComponent<Image>();
-        image.color = bgColor;
-        backdrop.transform.SetAsFirstSibling();
-    }
-
-    private void EnsureTitle(Transform parent, string objectName, string textValue, Vector2 anchoredPos)
-    {
-        Transform existing = parent.Find(objectName);
-        if (existing == null)
-        {
-            GameObject titleGo = new GameObject(objectName, typeof(RectTransform), typeof(TextMeshProUGUI));
-            titleGo.transform.SetParent(parent, false);
-            RectTransform rt = titleGo.GetComponent<RectTransform>();
-            rt.anchorMin = new Vector2(0.5f, 1f);
-            rt.anchorMax = new Vector2(0.5f, 1f);
-            rt.pivot = new Vector2(0.5f, 1f);
-            rt.anchoredPosition = anchoredPos;
-            rt.sizeDelta = new Vector2(900f, 90f);
-            TextMeshProUGUI text = titleGo.GetComponent<TextMeshProUGUI>();
-            text.text = textValue;
-            text.fontSize = 40f;
-            text.fontStyle = FontStyles.Bold;
-            text.alignment = TextAlignmentOptions.Center;
-            text.color = textColor;
-            return;
-        }
-
-        TextMeshProUGUI existingText = existing.GetComponent<TextMeshProUGUI>();
-        if (existingText != null)
-        {
-            existingText.text = textValue;
-        }
-    }
-
-    private void ApplyPanel(GameObject go, Color fill)
-    {
-        Image image = go.GetComponent<Image>();
-        if (image == null) image = go.AddComponent<Image>();
-        image.color = fill;
-        Outline outline = go.GetComponent<Outline>() ?? go.AddComponent<Outline>();
-        outline.effectColor = accentColor;
-        outline.effectDistance = new Vector2(2f, -2f);
-    }
-
-    private RectTransform CreateRect(string name, Transform parent)
-    {
-        GameObject go = new GameObject(name, typeof(RectTransform));
-        go.transform.SetParent(parent, false);
-        return go.GetComponent<RectTransform>();
-    }
-
-    private TMP_InputField CreateRuntimeInput(RectTransform parent, string label, string value)
-    {
-        GameObject wrapper = new GameObject(label + "_Wrapper", typeof(RectTransform), typeof(LayoutElement));
-        wrapper.transform.SetParent(parent, false);
-        wrapper.GetComponent<LayoutElement>().minHeight = 72f;
-
-        CreateCaption(wrapper.transform, label);
-
-        GameObject bg = new GameObject(label + "_Input", typeof(RectTransform), typeof(Image));
-        bg.transform.SetParent(wrapper.transform, false);
-        RectTransform bgRt = bg.GetComponent<RectTransform>();
-        bgRt.anchorMin = new Vector2(0f, 0f);
-        bgRt.anchorMax = new Vector2(1f, 0f);
-        bgRt.pivot = new Vector2(0.5f, 0f);
-        bgRt.anchoredPosition = Vector2.zero;
-        bgRt.sizeDelta = new Vector2(0f, 50f);
-        ApplyPanel(bg, panelColor);
-
-        GameObject textArea = new GameObject("TextArea", typeof(RectTransform));
-        textArea.transform.SetParent(bg.transform, false);
-        RectTransform taRt = textArea.GetComponent<RectTransform>();
-        taRt.anchorMin = new Vector2(0f, 0f);
-        taRt.anchorMax = new Vector2(1f, 1f);
-        taRt.offsetMin = new Vector2(14f, 8f);
-        taRt.offsetMax = new Vector2(-14f, -8f);
-
-        GameObject placeholderGo = new GameObject("Placeholder", typeof(RectTransform), typeof(TextMeshProUGUI));
-        placeholderGo.transform.SetParent(textArea.transform, false);
-        RectTransform phRt = placeholderGo.GetComponent<RectTransform>();
-        phRt.anchorMin = Vector2.zero;
-        phRt.anchorMax = Vector2.one;
-        phRt.offsetMin = Vector2.zero;
-        phRt.offsetMax = Vector2.zero;
-        TextMeshProUGUI placeholder = placeholderGo.GetComponent<TextMeshProUGUI>();
-        placeholder.text = label;
-        placeholder.fontSize = 18f;
-        placeholder.color = new Color(0.73f, 0.67f, 0.58f, 1f);
-
-        GameObject textGo = new GameObject("Text", typeof(RectTransform), typeof(TextMeshProUGUI));
-        textGo.transform.SetParent(textArea.transform, false);
-        RectTransform txRt = textGo.GetComponent<RectTransform>();
-        txRt.anchorMin = Vector2.zero;
-        txRt.anchorMax = Vector2.one;
-        txRt.offsetMin = Vector2.zero;
-        txRt.offsetMax = Vector2.zero;
-        TextMeshProUGUI text = textGo.GetComponent<TextMeshProUGUI>();
-        text.fontSize = 20f;
-        text.color = textColor;
-
-        TMP_InputField input = bg.AddComponent<TMP_InputField>();
-        input.textViewport = taRt;
-        input.textComponent = text;
-        input.placeholder = placeholder;
-        input.text = value;
-        return input;
-    }
-
-    private TMP_Dropdown CreateRuntimeDropdown(RectTransform parent, string label, string[] options, int selectedIndex)
-    {
-        GameObject wrapper = new GameObject(label + "_Wrapper", typeof(RectTransform), typeof(LayoutElement));
-        wrapper.transform.SetParent(parent, false);
-        wrapper.GetComponent<LayoutElement>().minHeight = 72f;
-
-        CreateCaption(wrapper.transform, label);
-
-        GameObject bg = new GameObject(label + "_Dropdown", typeof(RectTransform), typeof(Image));
-        bg.transform.SetParent(wrapper.transform, false);
-        RectTransform bgRt = bg.GetComponent<RectTransform>();
-        bgRt.anchorMin = new Vector2(0f, 0f);
-        bgRt.anchorMax = new Vector2(1f, 0f);
-        bgRt.pivot = new Vector2(0.5f, 0f);
-        bgRt.anchoredPosition = Vector2.zero;
-        bgRt.sizeDelta = new Vector2(0f, 50f);
-        ApplyPanel(bg, panelColor);
-
-        GameObject labelGo = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
-        labelGo.transform.SetParent(bg.transform, false);
-        RectTransform lblRt = labelGo.GetComponent<RectTransform>();
-        lblRt.anchorMin = Vector2.zero;
-        lblRt.anchorMax = Vector2.one;
-        lblRt.offsetMin = new Vector2(14f, 8f);
-        lblRt.offsetMax = new Vector2(-40f, -8f);
-        TextMeshProUGUI caption = labelGo.GetComponent<TextMeshProUGUI>();
-        caption.fontSize = 20f;
-        caption.color = textColor;
-
-        GameObject arrowGo = new GameObject("Arrow", typeof(RectTransform), typeof(TextMeshProUGUI));
-        arrowGo.transform.SetParent(bg.transform, false);
-        RectTransform arrRt = arrowGo.GetComponent<RectTransform>();
-        arrRt.anchorMin = new Vector2(1f, 0.5f);
-        arrRt.anchorMax = new Vector2(1f, 0.5f);
-        arrRt.pivot = new Vector2(1f, 0.5f);
-        arrRt.anchoredPosition = new Vector2(-14f, 0f);
-        arrRt.sizeDelta = new Vector2(24f, 24f);
-        TextMeshProUGUI arrowText = arrowGo.GetComponent<TextMeshProUGUI>();
-        arrowText.text = "v";
-        arrowText.fontSize = 18f;
-        arrowText.color = accentColor;
-        arrowText.alignment = TextAlignmentOptions.Center;
-
-        TMP_Dropdown dropdown = bg.AddComponent<TMP_Dropdown>();
-        dropdown.captionText = caption;
-        dropdown.options.Clear();
-        for (int i = 0; i < options.Length; i++)
-        {
-            dropdown.options.Add(new TMP_Dropdown.OptionData(options[i]));
-        }
-        dropdown.value = Mathf.Clamp(selectedIndex, 0, options.Length - 1);
-        dropdown.RefreshShownValue();
-        SetupDropdownTemplate(dropdown, textColor, panelColor, accentColor);
-        return dropdown;
-    }
-
-    private void SetupDropdownTemplate(TMP_Dropdown dropdown, Color textCol, Color bgCol, Color accentCol)
-    {
-        GameObject template = new GameObject("Template", typeof(RectTransform));
-        template.SetActive(false);
-        template.transform.SetParent(dropdown.transform, false);
-        RectTransform tmplRt = template.GetComponent<RectTransform>();
-        tmplRt.anchorMin = new Vector2(0f, 1f);
-        tmplRt.anchorMax = new Vector2(1f, 1f);
-        tmplRt.pivot = new Vector2(0.5f, 1f);
-        tmplRt.anchoredPosition = new Vector2(0f, 0f);
-        tmplRt.sizeDelta = new Vector2(0f, 160f);
-
-        GameObject vpGo = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(Mask));
-        vpGo.transform.SetParent(template.transform, false);
-        RectTransform vpRt = vpGo.GetComponent<RectTransform>();
-        vpRt.anchorMin = Vector2.zero;
-        vpRt.anchorMax = Vector2.one;
-        vpRt.sizeDelta = Vector2.zero;
-        Image vpImg = vpGo.GetComponent<Image>();
-        vpImg.color = bgCol;
-        vpGo.GetComponent<Mask>().showMaskGraphic = false;
-
-        GameObject contentGo = new GameObject("Content", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
-        contentGo.transform.SetParent(vpGo.transform, false);
-        RectTransform ctRt = contentGo.GetComponent<RectTransform>();
-        ctRt.anchorMin = Vector2.zero;
-        ctRt.anchorMax = Vector2.one;
-        ctRt.sizeDelta = Vector2.zero;
-        ctRt.anchoredPosition = Vector2.zero;
-        VerticalLayoutGroup vlg = contentGo.GetComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(4, 4, 4, 4);
-        vlg.spacing = 2f;
-        vlg.childAlignment = TextAnchor.UpperCenter;
+        VerticalLayoutGroup vlg = card.gameObject.AddComponent<VerticalLayoutGroup>();
+        vlg.padding = new RectOffset(28, 28, 26, 26);
+        vlg.spacing = 14f;
+        vlg.childControlWidth = true;
+        vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
-        ContentSizeFitter csf = contentGo.GetComponent<ContentSizeFitter>();
+
+        // Section: Player Name
+        CreateSectionLabel(card, "SPIELERPROFIL");
+        runtimePlayerNameInput = UITheme.CreateInputField(card, "PlayerNameInput", "Dein Spielername...", 18f, 20);
+        runtimePlayerNameInput.text = PhotonNetwork.NickName;
+        runtimePlayerNameInput.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+
+        UITheme.CreateDivider(card);
+
+        // Section: Create / Join Room
+        CreateSectionLabel(card, "LOBBY ERSTELLEN ODER BEITRETEN");
+        runtimeRoomNameInput = UITheme.CreateInputField(card, "RoomNameInput", "Raumname (leer = zufällig)...", 17f, 24);
+        runtimeRoomNameInput.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+
+        // Max players selector pills (2 / 4 / 6 / 8)
+        RectTransform maxRow = UITheme.CreateRect("MaxPlayersRow", card);
+        maxRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 42f;
+        HorizontalLayoutGroup maxHlg = maxRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        maxHlg.spacing = 8f;
+        maxHlg.childControlWidth = true;
+        maxHlg.childControlHeight = true;
+        maxHlg.childForceExpandWidth = true;
+
+        TextMeshProUGUI maxLbl = UITheme.CreateText(maxRow, "MaxLabel", "Max. Spieler:", 15f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        maxLbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 120f;
+
+        int[] counts = { 2, 4, 6, 8 };
+        maxPlayerButtons = new Button[counts.Length];
+        for (int i = 0; i < counts.Length; i++)
+        {
+            int count = counts[i];
+            Button b = UITheme.CreateButton(maxRow, $"Max_{count}", count.ToString(),
+                count == selectedMaxPlayers ? UITheme.ButtonGold : UITheme.ButtonNeutral,
+                UITheme.BorderGoldSoft, 16f, () => SelectMaxPlayers(count));
+            maxPlayerButtons[i] = b;
+        }
+
+        // Primary Create + Join By Name row
+        RectTransform primaryRow = UITheme.CreateRect("PrimaryActions", card);
+        primaryRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 54f;
+        HorizontalLayoutGroup pHlg = primaryRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        pHlg.spacing = 12f;
+        pHlg.childControlWidth = true;
+        pHlg.childControlHeight = true;
+        pHlg.childForceExpandWidth = true;
+
+        runtimeCreateBtn = UITheme.CreateButton(primaryRow, "CreateBtn", "LOBBY ERSTELLEN", UITheme.ButtonPrimary, UITheme.BorderGold, 16f, OnCreateRoomButtonClicked);
+        runtimeJoinByNameBtn = UITheme.CreateButton(primaryRow, "JoinByNameBtn", "PER NAME BEITRETEN", UITheme.AccentBlue, UITheme.BorderGoldSoft, 15f, OnJoinByNameButtonClicked);
+
+        // Quick Join Random
+        runtimeJoinRandomBtn = UITheme.CreateButton(card, "JoinRandomBtn", "ZUFÄLLIGER LOBBY BEITRETEN", UITheme.ButtonGold, UITheme.BorderGold, 16f, OnJoinRandomButtonClicked);
+        runtimeJoinRandomBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 48f;
+
+        UITheme.CreateDivider(card);
+
+        // Test & Offline Solo Row
+        CreateSectionLabel(card, "TESTEN & EINZELSPIELER");
+        RectTransform testRow = UITheme.CreateRect("TestRow", card);
+        testRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 48f;
+        HorizontalLayoutGroup tHlg = testRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        tHlg.spacing = 12f;
+        tHlg.childControlWidth = true;
+        tHlg.childControlHeight = true;
+        tHlg.childForceExpandWidth = true;
+
+        runtimeTestLobbyBtn = UITheme.CreateButton(testRow, "TestLobbyBtn", "TEST-LOBBY (ONLINE)", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 14f, OnTestLobbyButtonClicked);
+        runtimeOfflineBtn = UITheme.CreateButton(testRow, "SoloBtn", "SOLO / OFFLINE", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 14f, OnOfflineSoloClicked);
+
+        // Reconnect button (hidden unless disconnected)
+        runtimeReconnectBtn = UITheme.CreateButton(card, "ReconnectBtn", "NEU MIT SERVER VERBINDEN", UITheme.AccentAmber, UITheme.BorderGold, 15f, OnReconnectClicked);
+        runtimeReconnectBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+        runtimeReconnectBtn.gameObject.SetActive(false);
+    }
+
+    private void BuildRightRoomBrowserCard(RectTransform root)
+    {
+        RectTransform card = UITheme.CreateRect("RoomBrowserCard", root);
+        card.anchorMin = new Vector2(0.48f, 0.08f);
+        card.anchorMax = new Vector2(0.95f, 0.82f);
+        card.offsetMin = Vector2.zero;
+        card.offsetMax = Vector2.zero;
+        UITheme.ApplyPanelStyle(card.gameObject, UITheme.PanelBg, UITheme.BorderGold);
+
+        // Header bar
+        RectTransform headerBar = UITheme.CreateRect("BrowserHeader", card);
+        headerBar.anchorMin = new Vector2(0f, 1f);
+        headerBar.anchorMax = new Vector2(1f, 1f);
+        headerBar.pivot = new Vector2(0.5f, 1f);
+        headerBar.anchoredPosition = new Vector2(0f, -18f);
+        headerBar.sizeDelta = new Vector2(-48f, 36f);
+
+        roomListHeaderText = UITheme.CreateText(headerBar, "RoomHeader", "OFFENE LOBBYS (0)", 20f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        roomListHeaderText.rectTransform.anchorMin = Vector2.zero;
+        roomListHeaderText.rectTransform.anchorMax = Vector2.one;
+        roomListHeaderText.rectTransform.offsetMin = Vector2.zero;
+        roomListHeaderText.rectTransform.offsetMax = Vector2.zero;
+
+        // Scroll Area
+        RectTransform scrollRT = UITheme.CreateRect("RoomScroll", card);
+        scrollRT.anchorMin = new Vector2(0f, 0f);
+        scrollRT.anchorMax = new Vector2(1f, 1f);
+        scrollRT.offsetMin = new Vector2(24f, 24f);
+        scrollRT.offsetMax = new Vector2(-24f, -68f);
+        UITheme.ApplyPanelStyle(scrollRT.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+        scrollRT.gameObject.AddComponent<RectMask2D>();
+
+        ScrollRect scroll = scrollRT.gameObject.AddComponent<ScrollRect>();
+        scroll.horizontal = false;
+        scroll.vertical = true;
+        scroll.scrollSensitivity = 32f;
+
+        roomListContent = UITheme.CreateRect("Content", scrollRT);
+        roomListContent.anchorMin = new Vector2(0f, 1f);
+        roomListContent.anchorMax = new Vector2(1f, 1f);
+        roomListContent.pivot = new Vector2(0.5f, 1f);
+        roomListContent.anchoredPosition = Vector2.zero;
+        roomListContent.sizeDelta = Vector2.zero;
+
+        VerticalLayoutGroup listVlg = roomListContent.gameObject.AddComponent<VerticalLayoutGroup>();
+        listVlg.padding = new RectOffset(14, 14, 14, 14);
+        listVlg.spacing = 10f;
+        listVlg.childControlWidth = true;
+        listVlg.childControlHeight = true;
+        listVlg.childForceExpandWidth = true;
+        listVlg.childForceExpandHeight = false;
+
+        ContentSizeFitter csf = roomListContent.gameObject.AddComponent<ContentSizeFitter>();
         csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
-        GameObject itemGo = new GameObject("Item", typeof(RectTransform), typeof(Toggle), typeof(LayoutElement));
-        itemGo.transform.SetParent(contentGo.transform, false);
-        itemGo.GetComponent<LayoutElement>().minHeight = 40f;
-        itemGo.GetComponent<LayoutElement>().flexibleWidth = 1f;
-        RectTransform itemRt = itemGo.GetComponent<RectTransform>();
-        itemRt.anchorMin = new Vector2(0f, 0.5f);
-        itemRt.anchorMax = new Vector2(1f, 0.5f);
-        itemRt.sizeDelta = new Vector2(0f, 40f);
+        scroll.viewport = scrollRT;
+        scroll.content = roomListContent;
 
-        GameObject itemBg = new GameObject("Background", typeof(RectTransform), typeof(Image));
-        itemBg.transform.SetParent(itemGo.transform, false);
-        RectTransform ibgRt = itemBg.GetComponent<RectTransform>();
-        ibgRt.anchorMin = Vector2.zero;
-        ibgRt.anchorMax = Vector2.one;
-        ibgRt.sizeDelta = Vector2.zero;
-        Image ibgImg = itemBg.GetComponent<Image>();
-        ibgImg.color = new Color(0.2f, 0.18f, 0.15f, 1f);
-
-        GameObject itemLabel = new GameObject("Label", typeof(RectTransform), typeof(TextMeshProUGUI));
-        itemLabel.transform.SetParent(itemGo.transform, false);
-        RectTransform ilRt = itemLabel.GetComponent<RectTransform>();
-        ilRt.anchorMin = Vector2.zero;
-        ilRt.anchorMax = Vector2.one;
-        ilRt.offsetMin = new Vector2(10f, 4f);
-        ilRt.offsetMax = new Vector2(-10f, -4f);
-        TextMeshProUGUI ilText = itemLabel.GetComponent<TextMeshProUGUI>();
-        ilText.fontSize = 18f;
-        ilText.color = textCol;
-        ilText.alignment = TextAlignmentOptions.MidlineLeft;
-
-        ScrollRect sr = template.AddComponent<ScrollRect>();
-        sr.content = ctRt;
-        sr.viewport = vpRt;
-        sr.horizontal = false;
-        sr.vertical = true;
-
-        dropdown.template = tmplRt;
-        dropdown.itemText = ilText;
+        roomListEmptyText = UITheme.CreateText(scrollRT, "EmptyHint",
+            "Derzeit sind keine öffentlichen Lobbys offen.\nErstelle links eine neue Lobby oder starte im Solo-Modus!",
+            16f, UITheme.TextMuted, TextAlignmentOptions.Center);
+        roomListEmptyText.rectTransform.anchorMin = Vector2.zero;
+        roomListEmptyText.rectTransform.anchorMax = Vector2.one;
+        roomListEmptyText.rectTransform.offsetMin = new Vector2(30f, 30f);
+        roomListEmptyText.rectTransform.offsetMax = new Vector2(-30f, -30f);
     }
 
-    private void CreateRuntimeButton(RectTransform parent, string label, Color fill, UnityEngine.Events.UnityAction action, float height = 54f)
+    private void CreateSectionLabel(Transform parent, string text)
     {
-        GameObject go = new GameObject(label + "_Button", typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
-        go.transform.SetParent(parent, false);
-        go.GetComponent<LayoutElement>().minHeight = height;
-        ApplyPanel(go, fill);
-
-        TextMeshProUGUI text = CreateRuntimeLabel(go.GetComponent<RectTransform>(), label, 19f, height, textColor);
-        text.alignment = TextAlignmentOptions.Center;
-
-        Button button = go.GetComponent<Button>();
-        button.onClick.AddListener(action);
+        TextMeshProUGUI lbl = UITheme.CreateText(parent, text + "_Header", text, 13f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        lbl.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
     }
 
-    private TextMeshProUGUI CreateRuntimeLabel(RectTransform parent, string value, float fontSize, float height, Color color)
+    private void SelectMaxPlayers(int count)
     {
-        GameObject go = new GameObject(value + "_Label", typeof(RectTransform), typeof(TextMeshProUGUI), typeof(LayoutElement));
-        go.transform.SetParent(parent, false);
-        go.GetComponent<LayoutElement>().minHeight = height;
-        RectTransform rt = go.GetComponent<RectTransform>();
-        rt.anchorMin = Vector2.zero;
-        rt.anchorMax = Vector2.one;
-        rt.offsetMin = Vector2.zero;
-        rt.offsetMax = Vector2.zero;
-        TextMeshProUGUI text = go.GetComponent<TextMeshProUGUI>();
-        text.text = value;
-        text.fontSize = fontSize;
-        text.fontStyle = FontStyles.Bold;
-        text.alignment = TextAlignmentOptions.Center;
-        text.color = color;
-        text.textWrappingMode = TextWrappingModes.Normal;
-        return text;
-    }
-
-    private void CreateCaption(Transform parent, string label)
-    {
-        GameObject captionGo = new GameObject("Caption", typeof(RectTransform), typeof(TextMeshProUGUI));
-        captionGo.transform.SetParent(parent, false);
-        RectTransform rt = captionGo.GetComponent<RectTransform>();
-        rt.anchorMin = new Vector2(0f, 1f);
-        rt.anchorMax = new Vector2(1f, 1f);
-        rt.pivot = new Vector2(0.5f, 1f);
-        rt.anchoredPosition = new Vector2(0f, 0f);
-        rt.sizeDelta = new Vector2(0f, 18f);
-        TextMeshProUGUI text = captionGo.GetComponent<TextMeshProUGUI>();
-        text.text = label;
-        text.fontSize = 12f;
-        text.fontStyle = FontStyles.Bold;
-        text.color = accentColor;
-        text.alignment = TextAlignmentOptions.TopLeft;
-    }
-
-    private void BuildRoomListPanel(Transform canvasTransform)
-    {
-        roomListPanel = CreateRect("RoomListPanel", canvasTransform);
-        roomListPanel.anchorMin = new Vector2(0.5f, 0.5f);
-        roomListPanel.anchorMax = new Vector2(0.5f, 0.5f);
-        roomListPanel.pivot = new Vector2(0.5f, 0.5f);
-        roomListPanel.anchoredPosition = new Vector2(260f, 0f);
-        roomListPanel.sizeDelta = new Vector2(460f, 500f);
-
-        Image panel = roomListPanel.gameObject.AddComponent<Image>();
-        panel.color = panelColor;
-        Outline outline = roomListPanel.gameObject.AddComponent<Outline>();
-        outline.effectColor = accentColor;
-        outline.effectDistance = new Vector2(2f, -2f);
-
-        VerticalLayoutGroup vlg = roomListPanel.gameObject.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(16, 16, 16, 16);
-        vlg.spacing = 8f;
-        vlg.childAlignment = TextAnchor.UpperCenter;
-        vlg.childForceExpandHeight = false;
-        vlg.childForceExpandWidth = true;
-
-        CreateRuntimeLabel(roomListPanel, "OFFENE LOBBIES", 20f, 40f, accentColor);
-
-        RectTransform scrollRectRt = CreateRect("RoomListScrollRect", roomListPanel);
-        scrollRectRt.anchorMin = new Vector2(0f, 0f);
-        scrollRectRt.anchorMax = new Vector2(1f, 1f);
-        scrollRectRt.offsetMin = new Vector2(8f, 60f);
-        scrollRectRt.offsetMax = new Vector2(-8f, -8f);
-
-        Image scrollBg = scrollRectRt.gameObject.AddComponent<Image>();
-        scrollBg.color = new Color(0.08f, 0.09f, 0.12f, 0.6f);
-
-        RectTransform viewportRt = CreateRect("Viewport", scrollRectRt);
-        viewportRt.anchorMin = Vector2.zero;
-        viewportRt.anchorMax = Vector2.one;
-        viewportRt.sizeDelta = Vector2.zero;
-
-        Image vpImage = viewportRt.gameObject.AddComponent<Image>();
-        vpImage.color = Color.clear;
-        Mask mask = viewportRt.gameObject.AddComponent<Mask>();
-        mask.showMaskGraphic = false;
-
-        GameObject contentGo = new GameObject("Content", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter));
-        contentGo.transform.SetParent(viewportRt, false);
-        RectTransform contentRt = contentGo.GetComponent<RectTransform>();
-        contentRt.anchorMin = Vector2.zero;
-        contentRt.anchorMax = Vector2.one;
-        contentRt.sizeDelta = Vector2.zero;
-        contentRt.anchoredPosition = Vector2.zero;
-        roomListContent = contentRt;
-
-        VerticalLayoutGroup contentVlg = contentGo.GetComponent<VerticalLayoutGroup>();
-        contentVlg.padding = new RectOffset(6, 6, 6, 6);
-        contentVlg.spacing = 6f;
-        contentVlg.childAlignment = TextAnchor.UpperCenter;
-        contentVlg.childForceExpandWidth = true;
-        contentVlg.childForceExpandHeight = false;
-
-        ContentSizeFitter csf = contentGo.GetComponent<ContentSizeFitter>();
-        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-
-        ScrollRect sr = scrollRectRt.gameObject.AddComponent<ScrollRect>();
-        sr.content = contentRt;
-        sr.viewport = viewportRt;
-        sr.horizontal = false;
-        sr.vertical = true;
-        sr.movementType = ScrollRect.MovementType.Clamped;
-        sr.scrollSensitivity = 35f;
-
-        roomListStatusText = CreateRuntimeLabel(roomListPanel, "", 14f, 30f, new Color(0.7f, 0.7f, 0.7f, 1f));
-        roomListStatusText.GetComponent<LayoutElement>().minHeight = 0;
-        roomListStatusText.text = "Suche nach Lobbys...";
+        selectedMaxPlayers = count;
+        int[] counts = { 2, 4, 6, 8 };
+        if (maxPlayerButtons == null) return;
+        for (int i = 0; i < maxPlayerButtons.Length && i < counts.Length; i++)
+        {
+            UITheme.SetButtonBaseColor(maxPlayerButtons[i], counts[i] == selectedMaxPlayers ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        }
     }
 
     private void RefreshRoomListUI()
@@ -817,96 +710,120 @@ public class MainMenu : MonoBehaviourPunCallbacks
             Destroy(roomListContent.GetChild(i).gameObject);
         }
 
-        if (cachedRoomList.Count == 0)
+        int visibleCount = 0;
+        foreach (RoomInfo room in cachedRoomList.Values)
         {
-            roomListStatusText.text = "Keine offenen Lobbys gefunden.";
-            return;
+            if (room == null || room.RemovedFromList || !room.IsOpen || !room.IsVisible || room.PlayerCount <= 0)
+                continue;
+
+            visibleCount++;
+            CreateRoomRow(room);
         }
 
-        roomListStatusText.text = $"{cachedRoomList.Count} Lobbys gefunden. Klicke zum Beitreten.";
+        if (roomListHeaderText != null)
+            roomListHeaderText.text = $"OFFENE LOBBYS ({visibleCount})";
 
-        foreach (RoomInfo room in cachedRoomList)
-        {
-            if (room == null || !room.IsOpen || room.IsVisible == false) continue;
-            CreateRoomEntry(room);
-        }
+        if (roomListEmptyText != null)
+            roomListEmptyText.gameObject.SetActive(visibleCount == 0);
     }
 
-    private void CreateRoomEntry(RoomInfo room)
+    private void CreateRoomRow(RoomInfo room)
     {
-        GameObject entry = new GameObject("RoomEntry_" + room.Name, typeof(RectTransform), typeof(Image), typeof(Button), typeof(LayoutElement));
-        entry.transform.SetParent(roomListContent, false);
-
-        LayoutElement le = entry.GetComponent<LayoutElement>();
-        le.minHeight = 64f;
-        le.flexibleWidth = 1f;
-
-        RectTransform rt = entry.GetComponent<RectTransform>();
-        rt.anchorMin = new Vector2(0f, 0.5f);
-        rt.anchorMax = new Vector2(1f, 0.5f);
-        rt.sizeDelta = new Vector2(0f, 64f);
-
-        bool gameStarted = false;
-        if (room.CustomProperties.TryGetValue(LobbySettingsKeys.GameStarted, out object gs))
-            gameStarted = (bool)gs;
+        bool started = false;
+        if (room.CustomProperties != null &&
+            room.CustomProperties.TryGetValue(LobbySettingsKeys.GameStarted, out object startedObj))
+        {
+            started = startedObj is bool b && b;
+        }
 
         string worldSize = "Standard";
-        if (room.CustomProperties.TryGetValue(LobbySettingsKeys.WorldSize, out object ws))
-            worldSize = ws.ToString();
-
-        Image img = entry.GetComponent<Image>();
-        img.color = gameStarted ? new Color(0.25f, 0.20f, 0.12f, 1f) : new Color(0.16f, 0.20f, 0.16f, 1f);
-        img.raycastTarget = true;
-
-        Button btn = entry.GetComponent<Button>();
-        btn.targetGraphic = img;
-        RoomInfo capturedRoom = room;
-        btn.onClick.AddListener(() => JoinRoomFromList(capturedRoom));
-
-        GameObject textContainer = new GameObject("TextContainer", typeof(RectTransform));
-        textContainer.transform.SetParent(entry.transform, false);
-        RectTransform tcRt = textContainer.GetComponent<RectTransform>();
-        tcRt.anchorMin = Vector2.zero;
-        tcRt.anchorMax = Vector2.one;
-        tcRt.offsetMin = new Vector2(12f, 4f);
-        tcRt.offsetMax = new Vector2(-12f, -4f);
-
-        TextMeshProUGUI nameText = textContainer.AddComponent<TextMeshProUGUI>();
-        nameText.text = room.Name;
-        nameText.fontSize = 16f;
-        nameText.fontStyle = FontStyles.Bold;
-        nameText.color = textColor;
-        nameText.alignment = TextAlignmentOptions.TopLeft;
-
-        string statusLabel = gameStarted ? "Im Spiel" : "In Lobby";
-        string infoLine = $"{room.PlayerCount}/{room.MaxPlayers} Spieler  •  {worldSize}  •  {statusLabel}";
-        Color infoColor = gameStarted ? new Color(0.95f, 0.78f, 0.35f, 1f) : new Color(0.65f, 0.85f, 0.65f, 1f);
-
-        TextMeshProUGUI infoText = new GameObject("Info", typeof(RectTransform), typeof(TextMeshProUGUI)).GetComponent<TextMeshProUGUI>();
-        infoText.transform.SetParent(textContainer.transform, false);
-        RectTransform infoRt = infoText.GetComponent<RectTransform>();
-        infoRt.anchorMin = new Vector2(0f, 0f);
-        infoRt.anchorMax = new Vector2(1f, 0f);
-        infoRt.pivot = new Vector2(0f, 0f);
-        infoRt.anchoredPosition = Vector2.zero;
-        infoRt.sizeDelta = new Vector2(0f, 20f);
-        infoText.text = infoLine;
-        infoText.fontSize = 13f;
-        infoText.color = infoColor;
-        infoText.alignment = TextAlignmentOptions.BottomLeft;
-    }
-
-    private void JoinRoomFromList(RoomInfo room)
-    {
-        if (!EnsureReadyForMatchmaking() || !SetupPlayerName()) return;
-        if (room.PlayerCount >= room.MaxPlayers)
+        if (room.CustomProperties != null &&
+            room.CustomProperties.TryGetValue(LobbySettingsKeys.WorldSize, out object wsObj) && wsObj != null)
         {
-            SetStatus($"Lobby '{room.Name}' ist bereits voll ({room.PlayerCount}/{room.MaxPlayers}).");
-            return;
+            worldSize = wsObj.ToString();
         }
 
-        SetStatus($"Trete Lobby '{room.Name}' bei...");
-        SetUIInteractable(false);
-        PhotonNetwork.JoinRoom(room.Name);
+        RectTransform row = UITheme.CreateRect("Room_" + room.Name, roomListContent);
+        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 68f;
+        UITheme.ApplyPanelStyle(row.gameObject, UITheme.CardBg, started ? UITheme.AccentAmber : UITheme.BorderGoldSoft, true);
+
+        HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.padding = new RectOffset(16, 14, 10, 10);
+        hlg.spacing = 12f;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
+
+        // Name & Info column
+        RectTransform infoCol = UITheme.CreateRect("InfoCol", row);
+        LayoutElement infoLe = infoCol.gameObject.AddComponent<LayoutElement>();
+        infoLe.flexibleWidth = 1f;
+        VerticalLayoutGroup infoVlg = infoCol.gameObject.AddComponent<VerticalLayoutGroup>();
+        infoVlg.childControlWidth = true;
+        infoVlg.childControlHeight = true;
+        infoVlg.spacing = 2f;
+
+        UITheme.CreateText(infoCol, "RoomName", room.Name, 18f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        string statusTag = started ? "<color=#F5B942>Läuft (Nachjoinen)</color>" : "<color=#6FE38B>In Lobby</color>";
+        UITheme.CreateText(infoCol, "RoomMeta", $"Welt: {worldSize}   |   {statusTag}", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+
+        // Player count badge
+        TextMeshProUGUI countText = UITheme.CreateText(row, "Count", $"{room.PlayerCount}/{room.MaxPlayers}", 17f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
+        countText.gameObject.AddComponent<LayoutElement>().preferredWidth = 62f;
+
+        // Join button
+        string capturedName = room.Name;
+        bool full = room.PlayerCount >= room.MaxPlayers;
+        Button joinBtn = UITheme.CreateButton(row, "JoinBtn", full ? "VOLL" : "BEITRETEN",
+            full ? UITheme.ButtonDisabled : UITheme.ButtonPrimary,
+            UITheme.BorderGoldSoft, 14f, () => JoinRoomFromList(capturedName));
+        joinBtn.interactable = !full;
+        joinBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 120f;
+    }
+
+    private void SetConnectionActionsInteractable(bool interactable)
+    {
+        if (runtimeCreateBtn != null) runtimeCreateBtn.interactable = interactable;
+        if (runtimeJoinRandomBtn != null) runtimeJoinRandomBtn.interactable = interactable;
+        if (runtimeJoinByNameBtn != null) runtimeJoinByNameBtn.interactable = interactable;
+        if (runtimeTestLobbyBtn != null) runtimeTestLobbyBtn.interactable = interactable;
+
+        if (createRoomButton != null) createRoomButton.interactable = interactable;
+        if (joinRandomButton != null) joinRandomButton.interactable = interactable;
+        if (joinByNameButton != null) joinByNameButton.interactable = interactable;
+        if (testLobbyButton != null) testLobbyButton.interactable = interactable;
+    }
+
+    private void ShowReconnectButton(bool show)
+    {
+        if (runtimeReconnectBtn != null) runtimeReconnectBtn.gameObject.SetActive(show);
+    }
+
+    private void SetStatus(string message, Color color)
+    {
+        if (runtimeStatusText != null)
+        {
+            runtimeStatusText.text = message;
+            runtimeStatusText.color = color;
+        }
+        if (statusDotImage != null)
+        {
+            statusDotImage.color = color;
+        }
+        if (statusText != null)
+        {
+            statusText.text = message;
+        }
+    }
+
+    private void HideLegacyChildren(Transform canvasTransform)
+    {
+        for (int i = 0; i < canvasTransform.childCount; i++)
+        {
+            GameObject child = canvasTransform.GetChild(i).gameObject;
+            if (child.name == "PolishedMainMenuRoot") continue;
+            child.SetActive(false);
+        }
     }
 }
