@@ -280,7 +280,7 @@ public class BuildingInfoPanel : MonoBehaviour
         hpFillRT.offsetMin = new Vector2(2f, 2f);
         hpFillRT.offsetMax = new Vector2(-2f, -2f);
         hpFill = hpFillRT.gameObject.AddComponent<Image>();
-        hpFill.sprite = UITheme.RoundedSmallSprite;
+        hpFill.sprite = UITheme.GlossyBarSprite;
         hpFill.type = Image.Type.Filled;
         hpFill.fillMethod = Image.FillMethod.Horizontal;
         hpFill.color = UITheme.AccentGreen;
@@ -307,7 +307,7 @@ public class BuildingInfoPanel : MonoBehaviour
         progFillRT.offsetMin = new Vector2(2f, 2f);
         progFillRT.offsetMax = new Vector2(-2f, -2f);
         progressFill = progFillRT.gameObject.AddComponent<Image>();
-        progressFill.sprite = UITheme.RoundedSmallSprite;
+        progressFill.sprite = UITheme.GlossyBarSprite;
         progressFill.type = Image.Type.Filled;
         progressFill.fillMethod = Image.FillMethod.Horizontal;
         progressFill.color = UITheme.AccentGold;
@@ -513,9 +513,11 @@ public class BuildingInfoPanel : MonoBehaviour
         // House / Lodging view
         if (b.IsHouse)
         {
+            int maxLvl = (d != null && d.sleepCapacity >= 4) ? 2 : 3;
+            string tierStars = b.isPreBuiltLodging ? "" : ("  " + BuildTierStars(b.houseLevel, maxLvl));
             txtSubtitle.text = b.isPreBuiltLodging
                 ? "Hauptquartier & Insel-Lager"
-                : $"Wohnhaus Stufe {b.houseLevel}  |  {(b.IsProductionPaused ? "Pausiert" : "Aktiv")}";
+                : $"Wohnhaus Stufe {b.houseLevel}/{maxLvl}{tierStars}  |  {(b.IsProductionPaused ? "Pausiert" : "Aktiv")}";
             txtSubtitle.color = b.IsProductionPaused ? UITheme.TextWarning : UITheme.TextPositive;
 
             bool showGrowth = !b.isPreBuiltLodging;
@@ -541,8 +543,9 @@ public class BuildingInfoPanel : MonoBehaviour
                 if (canUpgrade)
                 {
                     b.GetUpgradeCost(out int uw, out int us, out int ui);
-                    string costStr = $"{uw} Holz, {us} Stein" + (ui > 0 ? $", {ui} Eisen" : "");
-                    txtUpgradeHouse.text = $"AUSBAUEN AUF STUFE {b.houseLevel + 1}  ({costStr})";
+                    string costStr = $"{uw}H, {us}S" + (ui > 0 ? $", {ui}E" : "");
+                    int bedGain = (d != null && d.sleepCapacity >= 4) ? 3 : 2;
+                    txtUpgradeHouse.text = $"AUSBAU ST. {b.houseLevel + 1} (+{bedGain} Betten, +75 HP)  [{costStr}]";
                     bool afford = ResourceManager.Instance != null && ResourceManager.Instance.CanAfford(uw, us, ui, 0);
                     UITheme.SetButtonBaseColor(btnUpgradeHouse, afford ? UITheme.ButtonGold : UITheme.ButtonDisabled);
                 }
@@ -770,5 +773,15 @@ public class BuildingInfoPanel : MonoBehaviour
         BuildingInstance toDestroy = currentBuilding;
         Hide();
         toDestroy.Demolish();
+    }
+
+    private static string BuildTierStars(int level, int maxLevel)
+    {
+        string s = "<color=#F5C84B>";
+        for (int i = 0; i < level; i++) s += "[*]";
+        s += "</color><color=#475569>";
+        for (int i = level; i < maxLevel; i++) s += "[ ]";
+        s += "</color>";
+        return s;
     }
 }

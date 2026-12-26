@@ -15,6 +15,8 @@ public class WarehouseManager : MonoBehaviour
     private readonly List<Warehouse> localWarehouses = new List<Warehouse>();
     private readonly List<Warehouse> enemyWarehouses = new List<Warehouse>();
 
+    public IReadOnlyList<Warehouse> LocalWarehouses => localWarehouses;
+
     private void Awake()
     {
         if (Instance == null)

@@ -185,6 +185,11 @@ public class VillagerManager : MonoBehaviour
         v.isLocal = v.ownerActorNumber == NetEvents.LocalActorNumber;
         v.netId = netIdOverride > 0 ? netIdOverride : NetEvents.AllocateNetId();
 
+        if (!v.isLocal)
+        {
+            FogMemory.Add(go);
+        }
+
         activeVillagers.Add(v);
         return v;
     }

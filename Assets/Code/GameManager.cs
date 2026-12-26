@@ -295,7 +295,10 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
             if (isTestMode && players.Length < 2)
             {
-                SpawnDummyOpponent();
+                if (!PhotonNetwork.OfflineMode)
+                    TestModeBootstrap.Create();
+                else
+                    SpawnDummyOpponent();
             }
         }
         else
@@ -567,6 +570,11 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         FogRevealer fr = solObj.AddComponent<FogRevealer>();
         fr.radius = type == SoldierType.Bow ? 10f : 7f;
         fr.isLocalPlayer = isLocal;
+
+        if (!isLocal)
+        {
+            FogMemory.Add(solObj);
+        }
 
         return s;
     }

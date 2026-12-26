@@ -206,11 +206,11 @@ public class Ship : MonoBehaviour
         Vector2Int destGrid = BuildingManager.ToGrid(destination);
         if (IslandManager.IsLand(destGrid))
         {
-            NotificationManager.Instance?.Notify("ship_land", "Schiffe können nur auf Wasser fahren!", 2.5f, NotificationType.Warning);
-            return;
+            destGrid = BuildingManager.FindNearestWaterCell(destGrid, 40);
+            destination = new Vector3(destGrid.x, destGrid.y, destination.z);
         }
 
-        List<Vector2> path = BuildingManager.FindWaterPath(transform.position, destination, 10000);
+        List<Vector2> path = BuildingManager.FindWaterPath(transform.position, destination, 60000);
         if (path == null || path.Count == 0)
         {
             NotificationManager.Instance?.Notify("ship_no_path", "Kein freier Seeweg zu diesem Ziel gefunden.", 3f, NotificationType.Warning);

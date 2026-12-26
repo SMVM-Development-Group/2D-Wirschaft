@@ -61,14 +61,20 @@ Shader "Custom/CloudFogShader"
                 float density = colMain.r * colDetail.r * 2.0;
                 density = saturate(density);
                 
-                // Unexplored areas must be completely opaque (alpha = 1.0) so the player cannot see through the fog!
-                // We modulate the color slightly based on density to show gorgeous dynamic cloud shapes.
-                float unexploredAlpha = lerp(0.98, 1.0, density); // Opaque base
+                // Unexplored areas must be COMPLETELY opaque (alpha = 1.0) so the player
+                // cannot see terrain, other islands or units through the fog. Even a
+                // tiny 2% leak becomes clearly visible when zoomed in close.
+                // Only the color is modulated by the cloud density.
+                float unexploredAlpha = 1.0;
                 fixed4 unexploredCol = fixed4(_CloudColor.rgb * (0.85 + 0.15 * density), unexploredAlpha);
                 
-                // Explored-but-invisible shroud is semi-transparent so the player can see the terrain, but with cloud textures.
-                float shroudAlpha = _ShroudColor.a * lerp(0.4, 1.0, density);
-                fixed4 shroudCol = fixed4(_ShroudColor.rgb * (0.8 + 0.2 * density), shroudAlpha);
+                // Explored-but-invisible shroud: einmal aufgedeckte Gebiete bleiben
+                // dauerhaft aufgedeckt — KEINE animierten Wolken mehr darueber (die
+                // rollende Wolkendecke sah aus wie frisch zurueckkommender Nebel).
+                // Nur ein leichter, statischer Dunstschleier, damit das Terrain klar
+                // erkennbar ist und sich sichtbar von unexplored unterscheidet.
+                float shroudAlpha = 0.22f;
+                fixed4 shroudCol = fixed4(0.85, 0.9, 0.95, shroudAlpha);
                 
                 // Smooth interpolation between unexplored clouds and explored shroud
                 fixed4 baseCloud = lerp(unexploredCol, shroudCol, saturate(explored));

@@ -498,6 +498,17 @@ public class MainMenu : MonoBehaviourPunCallbacks
         subtitle.rectTransform.offsetMin = Vector2.zero;
         subtitle.rectTransform.offsetMax = Vector2.zero;
 
+        // Decorative tapered gold filigree line below header
+        RectTransform goldLine = UITheme.CreateRect("HeroGoldRule", root);
+        goldLine.anchorMin = new Vector2(0.05f, 0.838f);
+        goldLine.anchorMax = new Vector2(0.95f, 0.843f);
+        goldLine.offsetMin = Vector2.zero;
+        goldLine.offsetMax = Vector2.zero;
+        Image glImg = goldLine.gameObject.AddComponent<Image>();
+        glImg.sprite = UITheme.TaperedRuleSprite;
+        glImg.color = UITheme.BorderGold;
+        glImg.raycastTarget = false;
+
         // Status pill top-right
         RectTransform statusPill = UITheme.CreateRect("StatusPill", header);
         statusPill.anchorMin = new Vector2(0.58f, 0.2f);
@@ -768,9 +779,36 @@ public class MainMenu : MonoBehaviourPunCallbacks
         string statusTag = started ? "<color=#F5B942>Läuft (Nachjoinen)</color>" : "<color=#6FE38B>In Lobby</color>";
         UITheme.CreateText(infoCol, "RoomMeta", $"Welt: {worldSize}   |   {statusTag}", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
 
-        // Player count badge
-        TextMeshProUGUI countText = UITheme.CreateText(row, "Count", $"{room.PlayerCount}/{room.MaxPlayers}", 17f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
-        countText.gameObject.AddComponent<LayoutElement>().preferredWidth = 62f;
+        // Player count + real geometric CircleSprite slot pips (guaranteed crisp, zero missing font glyphs!)
+        RectTransform countCol = UITheme.CreateRect("CountCol", row);
+        countCol.gameObject.AddComponent<LayoutElement>().preferredWidth = 98f;
+        VerticalLayoutGroup cvlg = countCol.gameObject.AddComponent<VerticalLayoutGroup>();
+        cvlg.spacing = 4f;
+        cvlg.childAlignment = TextAnchor.MiddleCenter;
+        cvlg.childControlWidth = true;
+        cvlg.childControlHeight = true;
+
+        UITheme.CreateText(countCol, "Count", $"{room.PlayerCount} / {room.MaxPlayers}", 15f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold)
+            .gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+        RectTransform pipRow = UITheme.CreateRect("Pips", countCol);
+        pipRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 10f;
+        HorizontalLayoutGroup phlg = pipRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        phlg.spacing = 4f;
+        phlg.childAlignment = TextAnchor.MiddleCenter;
+        phlg.childControlWidth = false;
+        phlg.childControlHeight = false;
+
+        int maxP = Mathf.Clamp(room.MaxPlayers, 1, 8);
+        for (int p = 0; p < maxP; p++)
+        {
+            RectTransform dot = UITheme.CreateRect("Pip_" + p, pipRow);
+            dot.sizeDelta = new Vector2(8f, 8f);
+            Image dImg = dot.gameObject.AddComponent<Image>();
+            dImg.sprite = UITheme.CircleSprite;
+            dImg.color = p < room.PlayerCount ? UITheme.AccentGold : new Color(0.22f, 0.27f, 0.34f, 0.9f);
+            dImg.raycastTarget = false;
+        }
 
         // Join button
         string capturedName = room.Name;
