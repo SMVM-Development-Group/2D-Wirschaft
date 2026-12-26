@@ -233,8 +233,8 @@ public class FogMemory : MonoBehaviour
                 Texture tex = mat != null ? mat.mainTexture : null;
                 Color col2 = mat != null ? mat.color : Color.white;
 
-                Shader sh = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Transparent");
-                Material gm = new Material(sh != null ? sh : Shader.Find("Unlit/Color"));
+                Shader sh = UITheme.FindSafeShader("Sprites/Default", "Unlit/Transparent", "Unlit/Color");
+                Material gm = new Material(sh);
                 if (tex != null) gm.mainTexture = tex;
                 gm.color = Dim(col2);
                 gr.material = gm;

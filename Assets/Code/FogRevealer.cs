@@ -61,7 +61,7 @@ public class FogRevealer : MonoBehaviour
 
         Destroy(maskObj.GetComponent<MeshCollider>());
         Renderer rend = maskObj.GetComponent<Renderer>();
-        Shader maskShader = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default");
+        Shader maskShader = UITheme.FindSafeShader("Unlit/Transparent", "Sprites/Default");
         maskMat = new Material(maskShader);
         maskMat.mainTexture = GetMaskCircleTexture();
         maskMat.color = Color.white;

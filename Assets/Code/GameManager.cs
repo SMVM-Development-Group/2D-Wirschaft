@@ -1136,9 +1136,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         chatScrollRect = scrollRT.gameObject.AddComponent<ScrollRect>();
-        chatScrollRect.horizontal = false;
-        chatScrollRect.vertical = true;
-        chatScrollRect.scrollSensitivity = 24f;
+        UITheme.ConfigureScrollRect(chatScrollRect);
 
         RectTransform contentRT = UITheme.CreateRect("Content", scrollRT);
         contentRT.anchorMin = new Vector2(0f, 1f);

@@ -23,6 +23,7 @@ public class PlacementManager : MonoBehaviour
     private BuildingData currentBuilding;
     private GameObject ghostParent;
     private readonly List<Renderer> ghostCellRenderers = new List<Renderer>();
+    private SpriteRenderer ghostPreviewSprite;
     private Material ghostMaterial;
 
     private bool isPlacing;
@@ -57,7 +58,7 @@ public class PlacementManager : MonoBehaviour
             return;
         }
 
-        Shader s = Shader.Find("Sprites/Default");
+        Shader s = UITheme.FindSafeShader("Sprites/Default", "Unlit/Texture");
         ghostMaterial = new Material(s);
         pierValidMat = new Material(s) { color = new Color(0.25f, 0.92f, 0.45f, 0.55f) };
         pierInvalidMat = new Material(s) { color = new Color(0.95f, 0.28f, 0.28f, 0.55f) };
@@ -125,6 +126,7 @@ public class PlacementManager : MonoBehaviour
             Destroy(ghostParent);
             ghostParent = null;
         }
+        ghostPreviewSprite = null;
         ghostCellRenderers.Clear();
 
         Player_UI.Instance?.HidePlacementBanner();
@@ -668,6 +670,7 @@ public class PlacementManager : MonoBehaviour
     {
         if (ghostParent != null) Destroy(ghostParent);
         ghostCellRenderers.Clear();
+        ghostPreviewSprite = null;
 
         ghostParent = new GameObject("PlacementGhost");
         float startX = -(w - 1) / 2f;
@@ -688,14 +691,60 @@ public class PlacementManager : MonoBehaviour
                 ghostCellRenderers.Add(r);
             }
         }
+
+        // Aspect-preserving translucent sprite preview centered on footprint!
+        Sprite previewSpr = ResolvePreviewSprite(currentBuilding);
+        if (previewSpr != null)
+        {
+            GameObject previewObj = new GameObject("GhostSpritePreview");
+            previewObj.transform.SetParent(ghostParent.transform, false);
+            previewObj.transform.localPosition = new Vector3(0f, 0f, -0.02f);
+            previewObj.transform.localRotation = Quaternion.Euler(0f, 0f, currentRotationDegrees);
+
+            ghostPreviewSprite = previewObj.AddComponent<SpriteRenderer>();
+            ghostPreviewSprite.sprite = previewSpr;
+            ghostPreviewSprite.sortingOrder = 36;
+
+            float baseW = currentBuilding != null ? Mathf.Max(1, currentBuilding.width) : w;
+            float baseH = currentBuilding != null ? Mathf.Max(1, currentBuilding.height) : h;
+            Vector2 sz = previewSpr.bounds.size;
+            float uni = Mathf.Min(
+                sz.x > 0.01f ? baseW / sz.x : 1f,
+                sz.y > 0.01f ? baseH / sz.y : 1f);
+            previewObj.transform.localScale = new Vector3(uni, uni, 1f);
+        }
+    }
+
+    private static Sprite ResolvePreviewSprite(BuildingData data)
+    {
+        if (data == null) return null;
+        if (data.isWarehouseType)
+        {
+            Sprite wh = UITheme.LoadCachedSprite("warehouse_texture");
+            if (wh != null) return wh;
+        }
+        if (data.prefab != null)
+        {
+            SpriteRenderer sr = data.prefab.GetComponentInChildren<SpriteRenderer>();
+            if (sr != null && sr.sprite != null) return sr.sprite;
+        }
+        return null;
     }
 
     private void UpdateGhostColor(bool valid)
     {
-        if (ghostMaterial == null) return;
-        ghostMaterial.color = valid
-            ? new Color(0.22f, 0.92f, 0.45f, 0.52f)
-            : new Color(0.95f, 0.25f, 0.25f, 0.55f);
+        if (ghostMaterial != null)
+        {
+            ghostMaterial.color = valid
+                ? new Color(0.22f, 0.92f, 0.45f, 0.42f)
+                : new Color(0.95f, 0.25f, 0.25f, 0.48f);
+        }
+        if (ghostPreviewSprite != null)
+        {
+            ghostPreviewSprite.color = valid
+                ? new Color(0.82f, 1.00f, 0.86f, 0.72f)
+                : new Color(1.00f, 0.55f, 0.55f, 0.65f);
+        }
     }
 
     private static List<Vector2Int> GetStraightOrBresenhamLine(Vector2Int start, Vector2Int end)

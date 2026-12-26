@@ -206,14 +206,18 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
 
         go.name = $"Steg_{grid.x}_{grid.y}";
-        Steg steg = go.GetComponent<Steg>() ?? go.AddComponent<Steg>();
+        Steg steg = UITheme.GetOrAdd<Steg>(go);
 
         SpriteRenderer sr = go.GetComponentInChildren<SpriteRenderer>();
         if (sr != null && sr.sprite != null)
         {
             Vector2 sz = sr.sprite.bounds.size;
-            if (sz.x > 0f && sz.y > 0f)
-                go.transform.localScale = new Vector3(1f / sz.x, 1f / sz.y, 1f);
+            float maxDim = Mathf.Max(sz.x, sz.y);
+            if (maxDim > 0.01f)
+            {
+                float uni = 1.02f / maxDim;
+                go.transform.localScale = new Vector3(uni, uni, 1f);
+            }
             sr.sortingOrder = 15;
         }
         else
@@ -221,7 +225,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             go.transform.localScale = Vector3.one;
         }
 
-        steg.Initialize(new Vector3(grid.x, grid.y, -0.21f));
+        steg.Initialize(new Vector3(grid.x, grid.y, -0.22f));
         occupiedBuildingCells.Add(grid);
         if (!isLocal) FogMemory.Add(go);
         return true;
@@ -421,8 +425,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         int resolvedNetId = netIdOverride > 0 ? netIdOverride : NetEvents.AllocateNetId();
 
         GameObject building = data.prefab != null
-            ? Instantiate(data.prefab, new Vector3(position.x, position.y, -0.21f), Quaternion.identity)
-            : CreateWarehouseQuad(position);
+            ? Instantiate(data.prefab, new Vector3(position.x, position.y, -0.25f), Quaternion.identity)
+            : CreateWarehouseSpriteObject(position, occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width, occupiedHeightOverride > 0 ? occupiedHeightOverride : data.height);
 
         building.name = $"{data.buildingName}_{resolvedNetId}";
         building.transform.rotation = Quaternion.Euler(0f, 0f, rotationDegrees);
@@ -454,16 +458,24 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (naturalH <= 0.01f) naturalH = 1f;
 
         int rot = Mathf.RoundToInt(Mathf.Repeat(rotationDegrees, 360f));
-        float scaleX = (rot == 90 || rot == 270) ? (occupiedHeight / naturalW) : (occupiedWidth / naturalW);
-        float scaleY = (rot == 90 || rot == 270) ? (occupiedWidth / naturalH) : (occupiedHeight / naturalH);
-        building.transform.localScale = new Vector3(scaleX, scaleY, 1f);
+        float targetW = (rot == 90 || rot == 270) ? occupiedHeight : occupiedWidth;
+        float targetH = (rot == 90 || rot == 270) ? occupiedWidth : occupiedHeight;
+
+        // Uniform aspect-preserving scale (eliminates stretched/distorted sprites!)
+        float uniformScale = Mathf.Min(targetW / naturalW, targetH / naturalH);
+        building.transform.localScale = new Vector3(uniformScale, uniformScale, 1f);
 
         // Remove any 3D Collider immediately so AddComponent<BoxCollider2D>() never fails!
         Collider existing3D = building.GetComponent<Collider>();
         if (existing3D != null) DestroyImmediate(existing3D);
 
-        BoxCollider2D box = building.GetComponent<BoxCollider2D>() ?? building.AddComponent<BoxCollider2D>();
-        if (box != null) box.size = new Vector2(naturalW, naturalH);
+        BoxCollider2D box = UITheme.GetOrAdd<BoxCollider2D>(building);
+        if (box != null)
+        {
+            // Keep collider matching the exact grid footprint regardless of uniform visual aspect!
+            float invU = uniformScale > 0.001f ? (1f / uniformScale) : 1f;
+            box.size = new Vector2(targetW * invU, targetH * invU);
+        }
 
         BuildingInstance instance = building.AddComponent<BuildingInstance>();
         instance.data = data;
@@ -477,7 +489,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
         if (data.isWarehouseType)
         {
-            Warehouse warehouse = building.GetComponent<Warehouse>() ?? building.AddComponent<Warehouse>();
+            Warehouse warehouse = UITheme.GetOrAdd<Warehouse>(building);
             warehouse.ownerActorNumber = resolvedOwner;
             warehouse.isLocal = resolvedLocal;
             warehouse.isMainWarehouse = false;
@@ -489,13 +501,13 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
         if (data.placementRule == PlacementRule.Pier)
         {
-            Steg steg = building.GetComponent<Steg>() ?? building.AddComponent<Steg>();
-            steg.Initialize(new Vector3(position.x, position.y, -0.21f));
+            Steg steg = UITheme.GetOrAdd<Steg>(building);
+            steg.Initialize(new Vector3(position.x, position.y, -0.22f));
         }
 
         if (data.placementRule == PlacementRule.Ship)
         {
-            Ship ship = building.GetComponent<Ship>() ?? building.AddComponent<Ship>();
+            Ship ship = UITheme.GetOrAdd<Ship>(building);
             ship.netId = resolvedNetId;
             ship.ownerActorNumber = resolvedOwner;
             ship.isLocal = resolvedLocal;
@@ -508,12 +520,12 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             ship.SyncFromData();
         }
 
-        if (data.isDefenseTower && building.GetComponent<DefenseTower>() == null)
+        if (data.isDefenseTower)
         {
-            building.AddComponent<DefenseTower>();
+            UITheme.GetOrAdd<DefenseTower>(building);
         }
 
-        FogRevealer revealer = building.GetComponent<FogRevealer>() ?? building.AddComponent<FogRevealer>();
+        FogRevealer revealer = UITheme.GetOrAdd<FogRevealer>(building);
         revealer.isLocalPlayer = resolvedLocal;
         revealer.radius = data.fogRevealRadius > 0f ? data.fogRevealRadius : 7f;
 
@@ -537,12 +549,17 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (existing != null) return existing;
 
         BuildingData mainData = GetOrCreateMainWarehouseData();
-        GameObject warehouse = CreateWarehouseQuad(position);
+        GameObject warehouse = CreateWarehouseSpriteObject(position, 3, 3);
         warehouse.name = resolvedLocal ? $"MyWarehouse_{resolvedOwner}" : $"EnemyWarehouse_{resolvedOwner}";
-        warehouse.transform.localScale = new Vector3(3f, 3f, 1f);
 
-        BoxCollider2D box = warehouse.AddComponent<BoxCollider2D>();
-        if (box != null) box.size = Vector2.one;
+        // Exact 3x3 world-space collider regardless of uniform visual sprite scale
+        BoxCollider2D box = UITheme.GetOrAdd<BoxCollider2D>(warehouse);
+        if (box != null)
+        {
+            float invX = Mathf.Abs(warehouse.transform.localScale.x) > 0.001f ? 1f / warehouse.transform.localScale.x : 1f;
+            float invY = Mathf.Abs(warehouse.transform.localScale.y) > 0.001f ? 1f / warehouse.transform.localScale.y : 1f;
+            box.size = new Vector2(3f * invX, 3f * invY);
+        }
 
         FogRevealer revealer = warehouse.AddComponent<FogRevealer>();
         revealer.radius = 18f;
@@ -580,30 +597,37 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return lodging;
     }
 
-    private GameObject CreateWarehouseQuad(Vector2 position)
+    /// <summary>
+    /// Creates a crisp, bright, aspect-preserving 2D SpriteRenderer warehouse (never invisible/black under URP Lit!).
+    /// </summary>
+    private GameObject CreateWarehouseSpriteObject(Vector2 position, float targetWidth, float targetHeight)
     {
-        GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        quad.transform.position = new Vector3(position.x, position.y, -0.21f);
-        // MUST use DestroyImmediate so AddComponent<BoxCollider2D>() succeeds in the same frame!
-        MeshCollider mc = quad.GetComponent<MeshCollider>();
-        if (mc != null) DestroyImmediate(mc);
+        GameObject go = new GameObject("WarehouseVisual");
+        go.transform.position = new Vector3(position.x, position.y, -0.25f);
 
-        Renderer rend = quad.GetComponent<Renderer>();
-        if (warehouseMaterial != null)
+        SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
+        sr.sortingOrder = 18;
+
+        Sprite whSprite = UITheme.LoadCachedSprite("warehouse_texture");
+        if (whSprite == null) whSprite = UITheme.LoadCachedSprite("Textures/warehouse_texture");
+
+        if (whSprite != null)
         {
-            rend.material = new Material(warehouseMaterial);
+            sr.sprite = whSprite;
+            Vector2 sz = whSprite.bounds.size;
+            float uni = Mathf.Min(
+                sz.x > 0.01f ? targetWidth / sz.x : 1f,
+                sz.y > 0.01f ? targetHeight / sz.y : 1f);
+            go.transform.localScale = new Vector3(uni, uni, 1f);
         }
         else
         {
-            Shader s = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
-            rend.material = new Material(s);
+            sr.sprite = UITheme.RoundedPanelSprite;
+            sr.color = new Color(0.76f, 0.58f, 0.34f, 1f);
+            go.transform.localScale = new Vector3(targetWidth, targetHeight, 1f);
         }
 
-        Texture2D tex = Resources.Load<Texture2D>("warehouse_texture") ?? Resources.Load<Texture2D>("Textures/warehouse_texture");
-        if (tex != null) rend.material.mainTexture = tex;
-        else rend.material.color = new Color(0.68f, 0.56f, 0.42f, 1f);
-
-        return quad;
+        return go;
     }
 
     // ── Fast Binary-Heap A* Pathfinding (Land & 8-Dir Diagonal Water!) ───────

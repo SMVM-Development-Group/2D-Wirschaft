@@ -173,13 +173,14 @@ public class VillagerManager : MonoBehaviour
             go = new GameObject($"Villager_{role}");
             go.transform.position = new Vector3(position.x, position.y, -0.22f);
             SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
-            sr.sprite = UITheme.LoadCachedSprite("Textures/dorfbewohner") ?? UITheme.CircleSprite;
+            Sprite vSpr = UITheme.LoadCachedSprite("Textures/dorfbewohner");
+            sr.sprite = vSpr != null ? vSpr : UITheme.CircleSprite;
             sr.sortingOrder = 20;
         }
 
         go.transform.localScale = new Vector3(0.65f, 0.65f, 1f);
 
-        Villager v = go.GetComponent<Villager>() ?? go.AddComponent<Villager>();
+        Villager v = UITheme.GetOrAdd<Villager>(go);
         v.role = role;
         v.ownerActorNumber = ownerActor > 0 ? ownerActor : (isLocal ? NetEvents.LocalActorNumber : 99);
         v.isLocal = v.ownerActorNumber == NetEvents.LocalActorNumber;

@@ -211,9 +211,7 @@ public class TradingUI : MonoBehaviour
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
-        sr.horizontal = false;
-        sr.vertical = true;
-        sr.scrollSensitivity = 28f;
+        UITheme.ConfigureScrollRect(sr);
 
         offerListContent = UITheme.CreateRect("OfferListContent", scrollRT);
         offerListContent.anchorMin = new Vector2(0f, 1f);

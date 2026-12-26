@@ -44,7 +44,11 @@ public class MainMenu : MonoBehaviourPunCallbacks
     private Button runtimeOfflineBtn;
     private Button runtimeReconnectBtn;
     private Button[] maxPlayerButtons;
+    private Button[] worldSizeButtons;
+    private TMP_InputField roomFilterInput;
     private int selectedMaxPlayers = DefaultMaxPlayers;
+    private string selectedWorldSize = "Standard";
+    private string roomFilterQuery = "";
 
     private TextMeshProUGUI runtimeStatusText;
     private Image statusDotImage;
@@ -303,7 +307,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
             CleanupCacheOnLeave = true,
             CustomRoomProperties = new Hashtable
             {
-                { LobbySettingsKeys.WorldSize, "Standard" },
+                { LobbySettingsKeys.WorldSize, selectedWorldSize },
                 { LobbySettingsKeys.MapSeed, Random.Range(1, 9999999) },
                 { LobbySettingsKeys.GameSpeed, 1f },
                 { LobbySettingsKeys.DayLength, 90f },
@@ -369,7 +373,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
             CustomRoomProperties = new Hashtable
             {
                 { "TestMode", true },
-                { LobbySettingsKeys.WorldSize, "Standard" },
+                { LobbySettingsKeys.WorldSize, selectedWorldSize },
                 { LobbySettingsKeys.MapSeed, Random.Range(1, 9999999) },
                 { LobbySettingsKeys.GameSpeed, 1f },
                 { LobbySettingsKeys.DayLength, 90f },
@@ -415,7 +419,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
             CustomRoomProperties = new Hashtable
             {
                 { "TestMode", true },
-                { LobbySettingsKeys.WorldSize, "Standard" },
+                { LobbySettingsKeys.WorldSize, selectedWorldSize },
                 { LobbySettingsKeys.MapSeed, Random.Range(1, 9999999) },
                 { LobbySettingsKeys.GameSpeed, 1f },
                 { LobbySettingsKeys.DayLength, 90f },
@@ -458,7 +462,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         }
 
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        CanvasScaler scaler = canvas.GetComponent<CanvasScaler>() ?? canvas.gameObject.AddComponent<CanvasScaler>();
+        CanvasScaler scaler = UITheme.GetOrAdd<CanvasScaler>(canvas.gameObject);
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1920f, 1080f);
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
@@ -473,53 +477,54 @@ public class MainMenu : MonoBehaviourPunCallbacks
         root.offsetMin = Vector2.zero;
         root.offsetMax = Vector2.zero;
 
-        // Background
-        Image bg = root.gameObject.AddComponent<Image>();
-        Sprite bgSprite = UITheme.LoadCachedSprite("Textures/background");
-        if (bgSprite != null)
-        {
-            bg.sprite = bgSprite;
-            bg.color = new Color(0.45f, 0.48f, 0.54f, 1f);
-            bg.preserveAspect = false;
-        }
-        else
-        {
-            bg.color = new Color(0.05f, 0.08f, 0.12f, 1f);
-        }
+        // Aspect-ratio-preserving Cover Background (never stretches or distorts on any resolution!)
+        UITheme.CreateCoverBackground(root, "Textures/background", new Color(0.52f, 0.56f, 0.64f, 1f));
 
-        // Soft dark vignette overlay
+        // Soft atmospheric overlay for strong UI contrast
         RectTransform vignette = UITheme.CreateRect("Vignette", root);
         vignette.anchorMin = Vector2.zero;
         vignette.anchorMax = Vector2.one;
         vignette.offsetMin = Vector2.zero;
         vignette.offsetMax = Vector2.zero;
         Image vigImg = vignette.gameObject.AddComponent<Image>();
-        vigImg.color = new Color(0.03f, 0.05f, 0.08f, 0.58f);
+        vigImg.color = new Color(0.03f, 0.05f, 0.09f, 0.58f);
         vigImg.raycastTarget = false;
 
-        // Header banner
+        // Top Header Banner Card
         RectTransform header = UITheme.CreateRect("Header", root);
-        header.anchorMin = new Vector2(0.05f, 0.85f);
-        header.anchorMax = new Vector2(0.95f, 0.96f);
+        header.anchorMin = new Vector2(0.045f, 0.855f);
+        header.anchorMax = new Vector2(0.955f, 0.962f);
         header.offsetMin = Vector2.zero;
         header.offsetMax = Vector2.zero;
 
-        TextMeshProUGUI title = UITheme.CreateText(header, "Title", "INSELHERRSCHER", 52f, UITheme.TextGold, TextAlignmentOptions.Left, FontStyles.Bold);
-        title.rectTransform.anchorMin = new Vector2(0f, 0.35f);
-        title.rectTransform.anchorMax = new Vector2(0.65f, 1f);
-        title.rectTransform.offsetMin = Vector2.zero;
+        // Gold vertical emblem accent next to title
+        RectTransform crest = UITheme.CreateRect("TitleCrest", header);
+        crest.anchorMin = new Vector2(0f, 0.14f);
+        crest.anchorMax = new Vector2(0f, 0.88f);
+        crest.pivot = new Vector2(0f, 0.5f);
+        crest.anchoredPosition = Vector2.zero;
+        crest.sizeDelta = new Vector2(6f, 0f);
+        Image crestImg = crest.gameObject.AddComponent<Image>();
+        crestImg.sprite = UITheme.RoundedSmallSprite;
+        crestImg.color = UITheme.AccentGold;
+        crestImg.raycastTarget = false;
+
+        TextMeshProUGUI title = UITheme.CreateText(header, "Title", "INSELHERRSCHER", 50f, UITheme.TextGold, TextAlignmentOptions.Left, FontStyles.Bold);
+        title.rectTransform.anchorMin = new Vector2(0f, 0.36f);
+        title.rectTransform.anchorMax = new Vector2(0.58f, 1f);
+        title.rectTransform.offsetMin = new Vector2(20f, 0f);
         title.rectTransform.offsetMax = Vector2.zero;
 
-        TextMeshProUGUI subtitle = UITheme.CreateText(header, "Subtitle", "2D Aufbau-, Handels- & Echtzeitstrategie im Multiplayer", 18f, UITheme.TextSecondary, TextAlignmentOptions.Left);
-        subtitle.rectTransform.anchorMin = new Vector2(0f, 0f);
-        subtitle.rectTransform.anchorMax = new Vector2(0.65f, 0.38f);
-        subtitle.rectTransform.offsetMin = Vector2.zero;
+        TextMeshProUGUI subtitle = UITheme.CreateText(header, "Subtitle", "2D Aufbau-, Handels- & Echtzeitstrategie im Multiplayer", 17f, UITheme.TextSecondary, TextAlignmentOptions.Left);
+        subtitle.rectTransform.anchorMin = new Vector2(0f, 0.02f);
+        subtitle.rectTransform.anchorMax = new Vector2(0.58f, 0.38f);
+        subtitle.rectTransform.offsetMin = new Vector2(20f, 0f);
         subtitle.rectTransform.offsetMax = Vector2.zero;
 
         // Decorative tapered gold filigree line below header
         RectTransform goldLine = UITheme.CreateRect("HeroGoldRule", root);
-        goldLine.anchorMin = new Vector2(0.05f, 0.838f);
-        goldLine.anchorMax = new Vector2(0.95f, 0.843f);
+        goldLine.anchorMin = new Vector2(0.045f, 0.842f);
+        goldLine.anchorMax = new Vector2(0.955f, 0.847f);
         goldLine.offsetMin = Vector2.zero;
         goldLine.offsetMax = Vector2.zero;
         Image glImg = goldLine.gameObject.AddComponent<Image>();
@@ -529,8 +534,8 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
         // Status pill top-right
         RectTransform statusPill = UITheme.CreateRect("StatusPill", header);
-        statusPill.anchorMin = new Vector2(0.58f, 0.2f);
-        statusPill.anchorMax = new Vector2(1f, 0.82f);
+        statusPill.anchorMin = new Vector2(0.60f, 0.22f);
+        statusPill.anchorMax = new Vector2(1f, 0.80f);
         statusPill.offsetMin = Vector2.zero;
         statusPill.offsetMax = Vector2.zero;
         UITheme.ApplyPanelStyle(statusPill.gameObject, UITheme.PanelBg, UITheme.BorderGoldSoft, true);
@@ -540,34 +545,70 @@ public class MainMenu : MonoBehaviourPunCallbacks
         dotRT.anchorMax = new Vector2(0f, 0.5f);
         dotRT.pivot = new Vector2(0f, 0.5f);
         dotRT.anchoredPosition = new Vector2(16f, 0f);
-        dotRT.sizeDelta = new Vector2(14f, 14f);
+        dotRT.sizeDelta = new Vector2(13f, 13f);
         statusDotImage = dotRT.gameObject.AddComponent<Image>();
         statusDotImage.sprite = UITheme.CircleSprite;
         statusDotImage.color = UITheme.TextWarning;
 
-        runtimeStatusText = UITheme.CreateText(statusPill, "StatusLabel", "Verbinde...", 16f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
+        runtimeStatusText = UITheme.CreateText(statusPill, "StatusLabel", "Verbinde...", 15f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
         runtimeStatusText.rectTransform.anchorMin = Vector2.zero;
         runtimeStatusText.rectTransform.anchorMax = Vector2.one;
-        runtimeStatusText.rectTransform.offsetMin = new Vector2(40f, 4f);
+        runtimeStatusText.rectTransform.offsetMin = new Vector2(38f, 4f);
         runtimeStatusText.rectTransform.offsetMax = new Vector2(-14f, -4f);
 
-        // Two-column main content
+        // Two-column main content + crisp footer bar
         BuildLeftActionCard(root);
         BuildRightRoomBrowserCard(root);
+        BuildFooterBar(root);
+    }
+
+    private void BuildFooterBar(RectTransform root)
+    {
+        RectTransform footer = UITheme.CreateRect("FooterBar", root);
+        footer.anchorMin = new Vector2(0.045f, 0.022f);
+        footer.anchorMax = new Vector2(0.955f, 0.068f);
+        footer.offsetMin = Vector2.zero;
+        footer.offsetMax = Vector2.zero;
+        UITheme.ApplyPanelStyle(footer.gameObject, new Color(0.06f, 0.08f, 0.12f, 0.86f), UITheme.BorderSubtle, true);
+
+        HorizontalLayoutGroup fhlg = footer.gameObject.AddComponent<HorizontalLayoutGroup>();
+        fhlg.padding = new RectOffset(18, 10, 6, 6);
+        fhlg.spacing = 12f;
+        fhlg.childAlignment = TextAnchor.MiddleLeft;
+        fhlg.childControlWidth = true;
+        fhlg.childControlHeight = true;
+        fhlg.childForceExpandWidth = false;
+
+        TextMeshProUGUI tips = UITheme.CreateText(footer, "ControlsTip",
+            "<color=#F2C25C>STEUERUNG:</color>  WASD / Rechtsklick ziehen: Kamera   |   Mausrad: Zoom   |   [Space]: Heimatinsel   |   [T]: Chat   |   [Esc]: Menü",
+            13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        tips.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        Button quitBtn = UITheme.CreateButton(footer, "QuitBtn", "BEENDEN", UITheme.ButtonDanger, UITheme.BorderSubtle, 13f, OnQuitClicked);
+        quitBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 112f;
+    }
+
+    private void OnQuitClicked()
+    {
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
     }
 
     private void BuildLeftActionCard(RectTransform root)
     {
         RectTransform card = UITheme.CreateRect("LeftActionCard", root);
-        card.anchorMin = new Vector2(0.05f, 0.08f);
-        card.anchorMax = new Vector2(0.45f, 0.82f);
+        card.anchorMin = new Vector2(0.045f, 0.088f);
+        card.anchorMax = new Vector2(0.455f, 0.824f);
         card.offsetMin = Vector2.zero;
         card.offsetMax = Vector2.zero;
         UITheme.ApplyPanelStyle(card.gameObject, UITheme.PanelBg, UITheme.BorderGold);
 
         VerticalLayoutGroup vlg = card.gameObject.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(28, 28, 26, 26);
-        vlg.spacing = 14f;
+        vlg.padding = new RectOffset(26, 26, 22, 22);
+        vlg.spacing = 12f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
@@ -575,28 +616,28 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
         // Section: Player Name
         CreateSectionLabel(card, "SPIELERPROFIL");
-        runtimePlayerNameInput = UITheme.CreateInputField(card, "PlayerNameInput", "Dein Spielername...", 18f, 20);
+        runtimePlayerNameInput = UITheme.CreateInputField(card, "PlayerNameInput", "Dein Spielername...", 17f, 20);
         runtimePlayerNameInput.text = PhotonNetwork.NickName;
-        runtimePlayerNameInput.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+        runtimePlayerNameInput.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
 
         UITheme.CreateDivider(card);
 
         // Section: Create / Join Room
         CreateSectionLabel(card, "LOBBY ERSTELLEN ODER BEITRETEN");
-        runtimeRoomNameInput = UITheme.CreateInputField(card, "RoomNameInput", "Raumname (leer = zufällig)...", 17f, 24);
-        runtimeRoomNameInput.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+        runtimeRoomNameInput = UITheme.CreateInputField(card, "RoomNameInput", "Raumname (leer = zufällig)...", 16f, 24);
+        runtimeRoomNameInput.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
 
         // Max players selector pills (2 / 4 / 6 / 8)
         RectTransform maxRow = UITheme.CreateRect("MaxPlayersRow", card);
-        maxRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 42f;
+        maxRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
         HorizontalLayoutGroup maxHlg = maxRow.gameObject.AddComponent<HorizontalLayoutGroup>();
         maxHlg.spacing = 8f;
         maxHlg.childControlWidth = true;
         maxHlg.childControlHeight = true;
         maxHlg.childForceExpandWidth = true;
 
-        TextMeshProUGUI maxLbl = UITheme.CreateText(maxRow, "MaxLabel", "Max. Spieler:", 15f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-        maxLbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 120f;
+        TextMeshProUGUI maxLbl = UITheme.CreateText(maxRow, "MaxLabel", "Max. Spieler:", 14f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        maxLbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 114f;
 
         int[] counts = { 2, 4, 6, 8 };
         maxPlayerButtons = new Button[counts.Length];
@@ -605,32 +646,55 @@ public class MainMenu : MonoBehaviourPunCallbacks
             int count = counts[i];
             Button b = UITheme.CreateButton(maxRow, $"Max_{count}", count.ToString(),
                 count == selectedMaxPlayers ? UITheme.ButtonGold : UITheme.ButtonNeutral,
-                UITheme.BorderGoldSoft, 16f, () => SelectMaxPlayers(count));
+                UITheme.BorderGoldSoft, 15f, () => SelectMaxPlayers(count));
             maxPlayerButtons[i] = b;
+        }
+
+        // World Size selector pills (Kompakt / Standard / Gross)
+        RectTransform sizeRow = UITheme.CreateRect("WorldSizeRow", card);
+        sizeRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
+        HorizontalLayoutGroup sizeHlg = sizeRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        sizeHlg.spacing = 8f;
+        sizeHlg.childControlWidth = true;
+        sizeHlg.childControlHeight = true;
+        sizeHlg.childForceExpandWidth = true;
+
+        TextMeshProUGUI sizeLbl = UITheme.CreateText(sizeRow, "SizeLabel", "Weltgröße:", 14f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        sizeLbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 114f;
+
+        string[] sizes = { "Kompakt", "Standard", "Gross" };
+        worldSizeButtons = new Button[sizes.Length];
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            string sz = sizes[i];
+            Button b = UITheme.CreateButton(sizeRow, $"Size_{sz}", sz,
+                sz == selectedWorldSize ? UITheme.ButtonGold : UITheme.ButtonNeutral,
+                UITheme.BorderGoldSoft, 14f, () => SelectWorldSize(sz));
+            worldSizeButtons[i] = b;
         }
 
         // Primary Create + Join By Name row
         RectTransform primaryRow = UITheme.CreateRect("PrimaryActions", card);
-        primaryRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 54f;
+        primaryRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 50f;
         HorizontalLayoutGroup pHlg = primaryRow.gameObject.AddComponent<HorizontalLayoutGroup>();
         pHlg.spacing = 12f;
         pHlg.childControlWidth = true;
         pHlg.childControlHeight = true;
         pHlg.childForceExpandWidth = true;
 
-        runtimeCreateBtn = UITheme.CreateButton(primaryRow, "CreateBtn", "LOBBY ERSTELLEN", UITheme.ButtonPrimary, UITheme.BorderGold, 16f, OnCreateRoomButtonClicked);
-        runtimeJoinByNameBtn = UITheme.CreateButton(primaryRow, "JoinByNameBtn", "PER NAME BEITRETEN", UITheme.AccentBlue, UITheme.BorderGoldSoft, 15f, OnJoinByNameButtonClicked);
+        runtimeCreateBtn = UITheme.CreateButton(primaryRow, "CreateBtn", "LOBBY ERSTELLEN", UITheme.ButtonPrimary, UITheme.BorderGold, 15f, OnCreateRoomButtonClicked);
+        runtimeJoinByNameBtn = UITheme.CreateButton(primaryRow, "JoinByNameBtn", "PER NAME BEITRETEN", UITheme.AccentBlue, UITheme.BorderGoldSoft, 14f, OnJoinByNameButtonClicked);
 
         // Quick Join Random
-        runtimeJoinRandomBtn = UITheme.CreateButton(card, "JoinRandomBtn", "ZUFÄLLIGER LOBBY BEITRETEN", UITheme.ButtonGold, UITheme.BorderGold, 16f, OnJoinRandomButtonClicked);
-        runtimeJoinRandomBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 48f;
+        runtimeJoinRandomBtn = UITheme.CreateButton(card, "JoinRandomBtn", "ZUFÄLLIGER LOBBY BEITRETEN", UITheme.ButtonGold, UITheme.BorderGold, 15f, OnJoinRandomButtonClicked);
+        runtimeJoinRandomBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
 
         UITheme.CreateDivider(card);
 
         // Test & Offline Solo Row
         CreateSectionLabel(card, "TESTEN & EINZELSPIELER");
         RectTransform testRow = UITheme.CreateRect("TestRow", card);
-        testRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 48f;
+        testRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
         HorizontalLayoutGroup tHlg = testRow.gameObject.AddComponent<HorizontalLayoutGroup>();
         tHlg.spacing = 12f;
         tHlg.childControlWidth = true;
@@ -642,46 +706,56 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
         // Reconnect button (hidden unless disconnected)
         runtimeReconnectBtn = UITheme.CreateButton(card, "ReconnectBtn", "NEU MIT SERVER VERBINDEN", UITheme.AccentAmber, UITheme.BorderGold, 15f, OnReconnectClicked);
-        runtimeReconnectBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+        runtimeReconnectBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
         runtimeReconnectBtn.gameObject.SetActive(false);
     }
 
     private void BuildRightRoomBrowserCard(RectTransform root)
     {
         RectTransform card = UITheme.CreateRect("RoomBrowserCard", root);
-        card.anchorMin = new Vector2(0.48f, 0.08f);
-        card.anchorMax = new Vector2(0.95f, 0.82f);
+        card.anchorMin = new Vector2(0.478f, 0.088f);
+        card.anchorMax = new Vector2(0.955f, 0.824f);
         card.offsetMin = Vector2.zero;
         card.offsetMax = Vector2.zero;
         UITheme.ApplyPanelStyle(card.gameObject, UITheme.PanelBg, UITheme.BorderGold);
 
-        // Header bar
+        // Header bar with live filter search input
         RectTransform headerBar = UITheme.CreateRect("BrowserHeader", card);
         headerBar.anchorMin = new Vector2(0f, 1f);
         headerBar.anchorMax = new Vector2(1f, 1f);
         headerBar.pivot = new Vector2(0.5f, 1f);
-        headerBar.anchoredPosition = new Vector2(0f, -18f);
-        headerBar.sizeDelta = new Vector2(-48f, 36f);
+        headerBar.anchoredPosition = new Vector2(0f, -16f);
+        headerBar.sizeDelta = new Vector2(-44f, 38f);
 
-        roomListHeaderText = UITheme.CreateText(headerBar, "RoomHeader", "OFFENE LOBBYS (0)", 20f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-        roomListHeaderText.rectTransform.anchorMin = Vector2.zero;
-        roomListHeaderText.rectTransform.anchorMax = Vector2.one;
-        roomListHeaderText.rectTransform.offsetMin = Vector2.zero;
-        roomListHeaderText.rectTransform.offsetMax = Vector2.zero;
+        HorizontalLayoutGroup hdrHlg = headerBar.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hdrHlg.spacing = 12f;
+        hdrHlg.childAlignment = TextAnchor.MiddleLeft;
+        hdrHlg.childControlWidth = true;
+        hdrHlg.childControlHeight = true;
+        hdrHlg.childForceExpandWidth = false;
+
+        roomListHeaderText = UITheme.CreateText(headerBar, "RoomHeader", "OFFENE LOBBYS (0)", 19f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        roomListHeaderText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        roomFilterInput = UITheme.CreateInputField(headerBar, "RoomFilter", "Lobby filtern...", 14f, 24);
+        roomFilterInput.gameObject.AddComponent<LayoutElement>().preferredWidth = 220f;
+        roomFilterInput.onValueChanged.AddListener(val =>
+        {
+            roomFilterQuery = (val ?? "").Trim();
+            RefreshRoomListUI();
+        });
 
         // Scroll Area
         RectTransform scrollRT = UITheme.CreateRect("RoomScroll", card);
         scrollRT.anchorMin = new Vector2(0f, 0f);
         scrollRT.anchorMax = new Vector2(1f, 1f);
-        scrollRT.offsetMin = new Vector2(24f, 24f);
-        scrollRT.offsetMax = new Vector2(-24f, -68f);
+        scrollRT.offsetMin = new Vector2(22f, 22f);
+        scrollRT.offsetMax = new Vector2(-22f, -68f);
         UITheme.ApplyPanelStyle(scrollRT.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         ScrollRect scroll = scrollRT.gameObject.AddComponent<ScrollRect>();
-        scroll.horizontal = false;
-        scroll.vertical = true;
-        scroll.scrollSensitivity = 32f;
+        UITheme.ConfigureScrollRect(scroll);
 
         roomListContent = UITheme.CreateRect("Content", scrollRT);
         roomListContent.anchorMin = new Vector2(0f, 1f);
@@ -730,6 +804,17 @@ public class MainMenu : MonoBehaviourPunCallbacks
         }
     }
 
+    private void SelectWorldSize(string size)
+    {
+        selectedWorldSize = size;
+        string[] sizes = { "Kompakt", "Standard", "Gross" };
+        if (worldSizeButtons == null) return;
+        for (int i = 0; i < worldSizeButtons.Length && i < sizes.Length; i++)
+        {
+            UITheme.SetButtonBaseColor(worldSizeButtons[i], sizes[i] == selectedWorldSize ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        }
+    }
+
     private void RefreshRoomListUI()
     {
         if (roomListContent == null) return;
@@ -739,10 +824,16 @@ public class MainMenu : MonoBehaviourPunCallbacks
             Destroy(roomListContent.GetChild(i).gameObject);
         }
 
+        int totalOpen = 0;
         int visibleCount = 0;
         foreach (RoomInfo room in cachedRoomList.Values)
         {
             if (room == null || room.RemovedFromList || !room.IsOpen || !room.IsVisible || room.PlayerCount <= 0)
+                continue;
+
+            totalOpen++;
+            if (!string.IsNullOrEmpty(roomFilterQuery) &&
+                room.Name.IndexOf(roomFilterQuery, System.StringComparison.OrdinalIgnoreCase) < 0)
                 continue;
 
             visibleCount++;
@@ -750,10 +841,15 @@ public class MainMenu : MonoBehaviourPunCallbacks
         }
 
         if (roomListHeaderText != null)
-            roomListHeaderText.text = $"OFFENE LOBBYS ({visibleCount})";
+            roomListHeaderText.text = $"OFFENE LOBBYS ({totalOpen})";
 
         if (roomListEmptyText != null)
+        {
             roomListEmptyText.gameObject.SetActive(visibleCount == 0);
+            roomListEmptyText.text = totalOpen > 0 && visibleCount == 0
+                ? $"Keine Lobby passend zu \"{roomFilterQuery}\" gefunden."
+                : "Derzeit sind keine öffentlichen Lobbys offen.\nErstelle links eine neue Lobby oder starte im Solo-Modus!";
+        }
     }
 
     private void CreateRoomRow(RoomInfo room)

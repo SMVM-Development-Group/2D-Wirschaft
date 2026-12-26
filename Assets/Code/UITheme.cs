@@ -286,6 +286,77 @@ public static class UITheme
         return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f);
     }
 
+    // ── Safe Unity Component & Scroll Helpers (Avoids Unity fake-null ?? trap!) ──
+
+    public static T GetOrAdd<T>(GameObject go) where T : Component
+    {
+        if (go == null) return null;
+        T comp = go.GetComponent<T>();
+        if (comp == null) comp = go.AddComponent<T>();
+        return comp;
+    }
+
+    public static Shader FindSafeShader(params string[] names)
+    {
+        for (int i = 0; i < names.Length; i++)
+        {
+            Shader s = Shader.Find(names[i]);
+            if (s != null) return s;
+        }
+        return Shader.Find("Sprites/Default");
+    }
+
+    /// <summary>
+    /// Normalizes ScrollRect speed for Unity New Input System (wheel delta ~120/notch -> smooth ~42px/notch).
+    /// </summary>
+    public static void ConfigureScrollRect(ScrollRect sr)
+    {
+        if (sr == null) return;
+        sr.scrollSensitivity = 0.35f;
+        sr.inertia = true;
+        sr.decelerationRate = 0.08f;
+        sr.movementType = ScrollRect.MovementType.Clamped;
+        sr.elasticity = 0.05f;
+    }
+
+    /// <summary>
+    /// Creates a full-bleed, aspect-ratio-preserved background image (never stretches/distorts on any screen!).
+    /// </summary>
+    public static Image CreateCoverBackground(RectTransform parent, string resourcePath, Color tint)
+    {
+        RectTransform clip = CreateRect("BackgroundClip", parent);
+        clip.anchorMin = Vector2.zero;
+        clip.anchorMax = Vector2.one;
+        clip.offsetMin = Vector2.zero;
+        clip.offsetMax = Vector2.zero;
+        clip.gameObject.AddComponent<RectMask2D>();
+
+        RectTransform bgRT = CreateRect("BackgroundImage", clip);
+        bgRT.anchorMin = Vector2.zero;
+        bgRT.anchorMax = Vector2.one;
+        bgRT.offsetMin = Vector2.zero;
+        bgRT.offsetMax = Vector2.zero;
+
+        Image img = bgRT.gameObject.AddComponent<Image>();
+        img.raycastTarget = false;
+
+        Sprite spr = LoadCachedSprite(resourcePath);
+        if (spr != null)
+        {
+            img.sprite = spr;
+            img.color = tint;
+            AspectRatioFitter fitter = bgRT.gameObject.AddComponent<AspectRatioFitter>();
+            fitter.aspectMode = AspectRatioFitter.AspectMode.EnvelopeParent;
+            fitter.aspectRatio = spr.rect.height > 0f ? (spr.rect.width / spr.rect.height) : (16f / 9f);
+        }
+        else
+        {
+            img.color = new Color(0.05f, 0.08f, 0.13f, 1f);
+        }
+
+        return img;
+    }
+
     // ── UI Factory Helpers ──
 
     public static RectTransform CreateRect(string name, Transform parent)
@@ -297,14 +368,14 @@ public static class UITheme
 
     public static Image ApplyPanelStyle(GameObject go, Color? bg = null, Color? border = null, bool smallRadius = false)
     {
-        Image img = go.GetComponent<Image>() ?? go.AddComponent<Image>();
+        Image img = GetOrAdd<Image>(go);
         img.sprite = smallRadius ? RoundedSmallSprite : RoundedPanelSprite;
         img.type = Image.Type.Sliced;
         img.color = bg ?? PanelBg;
 
         if (border.HasValue)
         {
-            Outline outline = go.GetComponent<Outline>() ?? go.AddComponent<Outline>();
+            Outline outline = GetOrAdd<Outline>(go);
             outline.effectColor = border.Value;
             outline.effectDistance = new Vector2(1.4f, -1.4f);
         }
@@ -611,7 +682,7 @@ public class UIPanelAnimator : MonoBehaviour
     private void EnsureCanvasGroup()
     {
         if (canvasGroup == null)
-            canvasGroup = GetComponent<CanvasGroup>() ?? gameObject.AddComponent<CanvasGroup>();
+            canvasGroup = UITheme.GetOrAdd<CanvasGroup>(gameObject);
     }
 
     private void Update()

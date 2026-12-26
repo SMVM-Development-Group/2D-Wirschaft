@@ -245,9 +245,7 @@ public class ShipCargoUI : MonoBehaviour
         gridScroll.gameObject.AddComponent<RectMask2D>();
 
         ScrollRect gsr = gridScroll.gameObject.AddComponent<ScrollRect>();
-        gsr.horizontal = false;
-        gsr.vertical = true;
-        gsr.scrollSensitivity = 25f;
+        UITheme.ConfigureScrollRect(gsr);
 
         slotsContainer = UITheme.CreateRect("SlotsGrid", gridScroll);
         slotsContainer.anchorMin = new Vector2(0f, 1f);
@@ -346,9 +344,7 @@ public class ShipCargoUI : MonoBehaviour
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
-        sr.horizontal = false;
-        sr.vertical = true;
-        sr.scrollSensitivity = 25f;
+        UITheme.ConfigureScrollRect(sr);
 
         subModalContent = UITheme.CreateRect("SubContent", scrollRT);
         subModalContent.anchorMin = new Vector2(0f, 1f);

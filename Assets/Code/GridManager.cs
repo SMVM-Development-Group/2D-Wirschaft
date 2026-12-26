@@ -86,7 +86,7 @@ public class GridManager : MonoBehaviour
         }
         else
         {
-            Shader fallbackShader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+            Shader fallbackShader = UITheme.FindSafeShader("Unlit/Color", "Sprites/Default");
             runtimeFallbackGridMat = new Material(fallbackShader);
             runtimeFallbackGridMat.color = new Color(0.06f, 0.13f, 0.22f, 1f);
             gridRenderer.sharedMaterial = runtimeFallbackGridMat;
@@ -140,7 +140,7 @@ public class GridManager : MonoBehaviour
         }
     }
 
-    private void Update()
+    private void LateUpdate()
     {
         if (mainCamTransform == null && Camera.main != null)
             mainCamTransform = Camera.main.transform;

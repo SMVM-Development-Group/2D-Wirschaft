@@ -204,7 +204,7 @@ public class FogProjector : MonoBehaviour
         if (fogMaterial == null)
         {
             Shader fogShader = Shader.Find("Custom/CloudFogShader");
-            Shader fallback = fogShader ?? Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Texture");
+            Shader fallback = fogShader != null ? fogShader : UITheme.FindSafeShader("Sprites/Default", "Unlit/Texture");
             if (fallback == null) { enabled = false; return; }
             fogMaterial = new Material(fallback);
             if (fogShader == null) fogMaterial.color = new Color(0.12f, 0.14f, 0.18f, 0.72f);
@@ -267,8 +267,10 @@ public class FogProjector : MonoBehaviour
         if (instancedFogMat.HasProperty("_MaskTex")) instancedFogMat.SetTexture("_MaskTex", maskTexture);
         if (instancedFogMat.HasProperty("_ExploredTex")) instancedFogMat.SetTexture("_ExploredTex", exploredTexture);
 
-        Texture2D fog1 = Resources.Load<Texture2D>("Textures/Fog1") ?? Resources.Load<Texture2D>("Fog1");
-        Texture2D fog2 = Resources.Load<Texture2D>("Textures/Fog2") ?? Resources.Load<Texture2D>("Fog2");
+        Texture2D fog1 = Resources.Load<Texture2D>("Textures/Fog1");
+        if (fog1 == null) fog1 = Resources.Load<Texture2D>("Fog1");
+        Texture2D fog2 = Resources.Load<Texture2D>("Textures/Fog2");
+        if (fog2 == null) fog2 = Resources.Load<Texture2D>("Fog2");
         if (fog1 != null && instancedFogMat.HasProperty("_MainTex")) instancedFogMat.SetTexture("_MainTex", fog1);
         if (fog2 != null && instancedFogMat.HasProperty("_DetailTex")) instancedFogMat.SetTexture("_DetailTex", fog2);
     }

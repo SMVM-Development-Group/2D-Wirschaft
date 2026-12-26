@@ -420,7 +420,7 @@ public class Player_UI : MonoBehaviour
         }
 
         // Ensure critical runtime / Resources buildings exist and are properly categorized
-        EnsureBuildingMenuItem("lagerhaus_runtime", "Lagerhaus", "andere", BuildingManager.GetOrCreateColonyWarehouseData(), "Textures/warehouse_texture");
+        EnsureBuildingMenuItem("lagerhaus_runtime", "Lagerhaus", "andere", BuildingManager.GetOrCreateColonyWarehouseData(), "warehouse_texture");
         EnsureBuildingMenuItem("turm_runtime", "Wachturm", "andere", Resources.Load<BuildingData>("BuildingData/Turm"), "Textures/turm");
         EnsureBuildingMenuItem("smallship_runtime", "Kleines Schiff", "wasser", resSmallShip, null);
         EnsureBuildingMenuItem("mediumship_runtime", "Mittleres Schiff", "wasser", resMedShip, null);
@@ -672,11 +672,20 @@ public class Player_UI : MonoBehaviour
     private Sprite ResolveResourceIcon(string id)
     {
         if (icons.TryGetValue(id, out Sprite s) && s != null) return s;
-        if (id == "stimmung") return UITheme.LoadCachedSprite("Textures/Gutemood");
-        if (id == "soldaten") return UITheme.LoadCachedSprite("Textures/schwertkämpfer");
-        if (id == "bevolkerung") return UITheme.LoadCachedSprite("Textures/dorfbewohner");
-        if (id == "fleisch") return UITheme.LoadCachedSprite("Meat_Overlay");
-        return null;
+        switch (id)
+        {
+            case "holz":         return UITheme.LoadCachedSprite("Wood_Overlay");
+            case "stein":        return UITheme.LoadCachedSprite("Stone_Overlay");
+            case "eisen":        return UITheme.LoadCachedSprite("Iron_Overlay");
+            case "gold":         return UITheme.LoadCachedSprite("Gold_Overlay");
+            case "weizen":       return UITheme.LoadCachedSprite("Wheat_Overlay");
+            case "fleisch":      return UITheme.LoadCachedSprite("Meat_Overlay");
+            case "wüstenfrucht": return UITheme.LoadCachedSprite("Fruit_Overlay");
+            case "stimmung":     return UITheme.LoadCachedSprite("Textures/Gutemood");
+            case "soldaten":     return UITheme.LoadCachedSprite("Textures/schwertkämpfer");
+            case "bevolkerung":  return UITheme.LoadCachedSprite("Textures/dorfbewohner");
+            default:             return null;
+        }
     }
 
     private static Color GetFallbackResourceColor(string id)
@@ -772,7 +781,7 @@ public class Player_UI : MonoBehaviour
                 if (Mathf.Abs(net) < 0.05f)
                 {
                     rTxt.text = GetShortLabel(id);
-                    rTxt.color = UITheme.TextMuted;
+                    rTxt.color = UITheme.TextSecondary;
                 }
                 else if (net > 0f)
                 {
@@ -846,7 +855,7 @@ public class Player_UI : MonoBehaviour
         dock.anchorMax = new Vector2(0.5f, 0f);
         dock.pivot = new Vector2(0.5f, 0f);
         dock.anchoredPosition = new Vector2(0f, 14f);
-        dock.sizeDelta = new Vector2(960f, 64f);
+        dock.sizeDelta = new Vector2(1040f, 64f);
         UITheme.ApplyPanelStyle(dock.gameObject, UITheme.PanelBg, UITheme.BorderGold);
 
         HorizontalLayoutGroup hlg = dock.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -914,9 +923,7 @@ public class Player_UI : MonoBehaviour
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
-        sr.horizontal = false;
-        sr.vertical = true;
-        sr.scrollSensitivity = 26f;
+        UITheme.ConfigureScrollRect(sr);
 
         subMenuGridContent = UITheme.CreateRect("GridContent", scrollRT);
         subMenuGridContent.anchorMin = new Vector2(0f, 1f);

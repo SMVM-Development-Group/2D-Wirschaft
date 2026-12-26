@@ -219,9 +219,7 @@ public class BuildingInfoPanel : MonoBehaviour
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
-        sr.horizontal = false;
-        sr.vertical = true;
-        sr.scrollSensitivity = 25f;
+        UITheme.ConfigureScrollRect(sr);
 
         RectTransform content = UITheme.CreateRect("Content", scrollRT);
         content.anchorMin = new Vector2(0f, 1f);
