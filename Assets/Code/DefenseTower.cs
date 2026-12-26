@@ -103,13 +103,13 @@ public class DefenseTower : MonoBehaviour
             {
                 targetShip.TakeDamage(damage, ownerActor);
             }
-        }, isCannon: false);
+        }, isCannon: false, isFireBolt: true);
 
         AudioManager.Instance?.PlayBowSound(transform.position);
 
         if (PhotonNetwork.InRoom)
         {
-            NetEvents.RaiseUnreliable(NetEvents.TowerFireVfx, new object[] { start.x, start.y, end.x, end.y, false });
+            NetEvents.RaiseUnreliable(NetEvents.TowerFireVfx, new object[] { start.x, start.y, end.x, end.y, false, true });
         }
     }
 

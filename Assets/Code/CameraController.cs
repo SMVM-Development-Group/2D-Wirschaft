@@ -33,6 +33,9 @@ public class CameraController : MonoBehaviour
     private bool isJumpingToTarget;
     private bool isDraggingCamera;
     private Vector2 lastMousePos;
+    private Vector2 zoomAnchorScreenPos;
+    private bool hasZoomAnchor;
+    private Vector2 panVelocity;
     private Renderer cachedGridRenderer;
     private float effectiveMaxZoom = 110f;
     private float mapClampHalf = 340f;
@@ -62,6 +65,7 @@ public class CameraController : MonoBehaviour
 
         GameObject gridObj = GameObject.Find("BackgroundGrid");
         if (gridObj != null) cachedGridRenderer = gridObj.GetComponent<Renderer>();
+        UpdateGridFade();
     }
 
     public void FocusOnWorldPosition(Vector2 worldPos)
@@ -71,19 +75,24 @@ public class CameraController : MonoBehaviour
             Mathf.Clamp(worldPos.y, -mapClampHalf, mapClampHalf),
             transform.position.z);
         isJumpingToTarget = true;
+        hasZoomAnchor = false;
+        panVelocity = Vector2.zero;
     }
 
     private void Update()
     {
         if (cam == null) return;
 
+        // Cap deltaTime so frame spikes / GC pauses never cause camera jumps
+        float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
         bool modalOpen = Player_UI.Instance != null && Player_UI.Instance.IsBlockingModalOpen;
         bool overUI = UITheme.IsPointerOverUI();
 
         if (isJumpingToTarget)
         {
-            transform.position = Vector3.Lerp(transform.position, targetPosition, Mathf.Min(1f, Time.unscaledDeltaTime * 10f));
-            if (Vector2.Distance(transform.position, targetPosition) < 0.25f)
+            float jumpT = 1f - Mathf.Exp(-10f * dt);
+            transform.position = Vector3.Lerp(transform.position, targetPosition, jumpT);
+            if (Vector2.Distance(transform.position, targetPosition) < 0.15f)
             {
                 transform.position = targetPosition;
                 isJumpingToTarget = false;
@@ -92,29 +101,60 @@ public class CameraController : MonoBehaviour
 
         if (!modalOpen)
         {
-            HandleKeyboardPanAndShortcuts();
+            HandleKeyboardPanAndShortcuts(dt);
             HandleMouseDragPan(overUI);
             if (!overUI) HandleScrollZoom();
         }
         else
         {
             isDraggingCamera = false;
+            panVelocity = Vector2.zero;
         }
 
-        // Smoothly interpolate zoom every frame (even if pointer moves onto UI!)
-        float prevSize = cam.orthographicSize;
-        cam.orthographicSize = Mathf.Lerp(cam.orthographicSize, targetZoom, Mathf.Min(1f, Time.unscaledDeltaTime * Mathf.Max(6f, zoomSmoothing)));
-        if (Mathf.Abs(cam.orthographicSize - prevSize) > 0.0001f)
+        // Smooth frame-rate-independent exponential zoom with pixel-locked cursor anchor!
+        // Moving the camera ONLY by the exact per-frame zoom delta eliminates ALL zoom jitter.
+        float diff = Mathf.Abs(cam.orthographicSize - targetZoom);
+        if (diff > 0.0005f)
         {
+            bool anchorActive = hasZoomAnchor && !isDraggingCamera && !isJumpingToTarget;
+            Vector3 worldBefore = anchorActive
+                ? cam.ScreenToWorldPoint(new Vector3(zoomAnchorScreenPos.x, zoomAnchorScreenPos.y, 0f))
+                : Vector3.zero;
+
+            float zoomT = 1f - Mathf.Exp(-Mathf.Max(9f, zoomSmoothing) * dt);
+            float nextSize = Mathf.Lerp(cam.orthographicSize, targetZoom, zoomT);
+            if (Mathf.Abs(nextSize - targetZoom) < 0.002f)
+            {
+                nextSize = targetZoom;
+                hasZoomAnchor = false;
+            }
+            cam.orthographicSize = nextSize;
+
+            if (anchorActive)
+            {
+                Vector3 worldAfter = cam.ScreenToWorldPoint(new Vector3(zoomAnchorScreenPos.x, zoomAnchorScreenPos.y, 0f));
+                Vector3 delta = worldBefore - worldAfter;
+                delta.z = 0f;
+                transform.position += delta;
+            }
+
             UpdateGridFade();
+        }
+        else
+        {
+            hasZoomAnchor = false;
         }
 
         ClampCameraPosition();
     }
 
-    private void HandleKeyboardPanAndShortcuts()
+    private void HandleKeyboardPanAndShortcuts(float dt)
     {
-        if (Keyboard.current == null || UITheme.IsTypingInInputField()) return;
+        if (Keyboard.current == null || UITheme.IsTypingInInputField())
+        {
+            panVelocity = Vector2.Lerp(panVelocity, Vector2.zero, 1f - Mathf.Exp(-16f * dt));
+            return;
+        }
 
         // Space / Home jumps smoothly back to player's home island!
         if (Keyboard.current.spaceKey.wasPressedThisFrame || Keyboard.current.homeKey.wasPressedThisFrame)
@@ -133,13 +173,24 @@ public class CameraController : MonoBehaviour
         if (Keyboard.current.aKey.isPressed || Keyboard.current.leftArrowKey.isPressed) dx -= 1f;
         if (Keyboard.current.dKey.isPressed || Keyboard.current.rightArrowKey.isPressed) dx += 1f;
 
-        // Don't pan with S / A if soldier selection hotkeys were just tapped with shift/etc., keep smooth pan responsive
+        Vector2 desiredVel = Vector2.zero;
         if (dx != 0f || dy != 0f)
         {
             isJumpingToTarget = false;
-            Vector3 dir = new Vector3(dx, dy, 0f).normalized;
+            hasZoomAnchor = false;
             float speed = cam.orthographicSize * 1.45f * Mathf.Max(0.6f, panSpeed);
-            transform.position += dir * (speed * Time.unscaledDeltaTime);
+            desiredVel = new Vector2(dx, dy).normalized * speed;
+        }
+
+        float damp = desiredVel.sqrMagnitude > 0.001f ? 14f : 18f;
+        panVelocity = Vector2.Lerp(panVelocity, desiredVel, 1f - Mathf.Exp(-damp * dt));
+        if (panVelocity.sqrMagnitude > 0.0004f)
+        {
+            transform.position += new Vector3(panVelocity.x * dt, panVelocity.y * dt, 0f);
+        }
+        else
+        {
+            panVelocity = Vector2.zero;
         }
     }
 
@@ -152,6 +203,8 @@ public class CameraController : MonoBehaviour
         {
             isDraggingCamera = true;
             isJumpingToTarget = false;
+            hasZoomAnchor = false;
+            panVelocity = Vector2.zero;
             lastMousePos = Mouse.current.position.ReadValue();
         }
 
@@ -179,21 +232,20 @@ public class CameraController : MonoBehaviour
     private void HandleScrollZoom()
     {
         if (Mouse.current == null) return;
-        float scroll = Mouse.current.scroll.ReadValue().y;
-        if (Mathf.Abs(scroll) < 0.01f) return;
+        float rawScroll = Mouse.current.scroll.ReadValue().y;
+        if (Mathf.Abs(rawScroll) < 0.01f) return;
 
-        Vector3 mouseBefore = cam.ScreenToWorldPoint(Mouse.current.position.ReadValue());
+        // Normalize across ±120 mouse wheel notches (Windows New Input System) and ±1 smooth trackpads
+        float notches = Mathf.Abs(rawScroll) >= 20f
+            ? Mathf.Clamp(rawScroll / 120f, -2.5f, 2.5f)
+            : Mathf.Clamp(rawScroll, -2.5f, 2.5f);
 
-        // Logarithmic zoom step: responsive up close and far out!
-        float factor = scroll > 0f ? 0.86f : 1.16f;
-        float newTarget = Mathf.Clamp(targetZoom * factor, Mathf.Max(4f, minZoom), effectiveMaxZoom);
-        float ratio = newTarget / Mathf.Max(0.01f, targetZoom);
-        targetZoom = newTarget;
+        float scaleFactor = Mathf.Pow(0.87f, notches);
+        targetZoom = Mathf.Clamp(targetZoom * scaleFactor, Mathf.Max(4f, minZoom), effectiveMaxZoom);
 
-        // Subtle zoom-toward-cursor shift
-        Vector3 offset = mouseBefore - transform.position;
-        offset.z = 0f;
-        transform.position += offset * (1f - ratio) * 0.45f;
+        // Anchor smooth per-frame zoom to current mouse position (no instant teleport!)
+        zoomAnchorScreenPos = Mouse.current.position.ReadValue();
+        hasZoomAnchor = true;
         isJumpingToTarget = false;
     }
 

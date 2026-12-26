@@ -101,7 +101,14 @@ public class Player_UI : MonoBehaviour
     private RectTransform subMenuGridContent;
     private string activeCategoryId = "";
     private readonly Dictionary<string, Button> categoryDockButtons = new Dictionary<string, Button>();
-    private readonly List<(BuildingData data, Button btn, TextMeshProUGUI costTxt)> visibleBuildCards = new List<(BuildingData, Button, TextMeshProUGUI)>();
+    private readonly List<BuildCardEntry> visibleBuildCards = new List<BuildCardEntry>();
+
+    private class BuildCardEntry
+    {
+        public BuildingData data;
+        public Button btn;
+        public readonly List<(string resId, int cost, TextMeshProUGUI txt)> costBadges = new List<(string, int, TextMeshProUGUI)>();
+    }
 
     // Army Command Bar UI
     private GameObject armyPanelGO;
@@ -119,7 +126,9 @@ public class Player_UI : MonoBehaviour
 
     // Placement Banner UI
     private GameObject placementBannerGO;
-    private TextMeshProUGUI placementBannerText;
+    private TextMeshProUGUI placementBannerTitle;
+    private RectTransform placementBannerCostRow;
+    private TextMeshProUGUI placementBannerHint;
 
     // Tooltip UI
     private RectTransform tooltipRT;
@@ -355,32 +364,76 @@ public class Player_UI : MonoBehaviour
         EnsureResourceKey("soldaten", "Soldaten", 0, 10);
         EnsureResourceKey("stimmung", "Stimmung", 65, 100);
 
-        // Ensure categories (including "wasser"!)
+        // Ensure categories & normalize clean German display names (even if scene had old "Andere")
         EnsureCategory("ressourcen", "Rohstoffe");
         EnsureCategory("hauser", "Häuser");
         EnsureCategory("wasser", "Schiffe & Steg");
         EnsureCategory("andere", "Militär & Lager");
 
-        // Ensure critical runtime / Resources buildings exist and are properly categorized
-        EnsureBuildingMenuItem("lagerhaus_runtime", "Lagerhaus", "andere", BuildingManager.GetOrCreateColonyWarehouseData(), "Textures/warehouse_texture");
-        EnsureBuildingMenuItem("turm_runtime", "Wachturm", "andere", Resources.Load<BuildingData>("BuildingData/Turm"), "Textures/turm");
-        EnsureBuildingMenuItem("smallship_runtime", "Kleines Schiff", "wasser", Resources.Load<BuildingData>("BuildingData/SmallShip"), null);
-        EnsureBuildingMenuItem("mediumship_runtime", "Mittleres Schiff", "wasser", Resources.Load<BuildingData>("BuildingData/MediumShip"), null);
-        EnsureBuildingMenuItem("largeship_runtime", "Kriegsschiff", "wasser", Resources.Load<BuildingData>("BuildingData/LargeShip"), null);
-
-        // Move any water/ship items that were placed under "andere" in scene into "wasser" for clean organization!
-        foreach (var item in menuItems)
+        foreach (var c in menuCategories)
         {
+            if (c == null) continue;
+            if (c.id == "ressourcen") c.displayName = "Rohstoffe";
+            else if (c.id == "hauser") c.displayName = "Häuser";
+            else if (c.id == "wasser") c.displayName = "Schiffe & Steg";
+            else if (c.id == "andere") c.displayName = "Militär & Lager";
+        }
+
+        // Upgrade legacy scene ship assets ("Big Ship" / "Normal Ship" / "Small Ship") to canonical Resources ship assets
+        // so there are ZERO duplicate ship cards and LargeShip is always a real Level-3 Warship!
+        BuildingData resSmallShip = Resources.Load<BuildingData>("BuildingData/SmallShip");
+        BuildingData resMedShip   = Resources.Load<BuildingData>("BuildingData/MediumShip");
+        BuildingData resLargeShip = Resources.Load<BuildingData>("BuildingData/LargeShip");
+
+        for (int i = menuItems.Count - 1; i >= 0; i--)
+        {
+            var item = menuItems[i];
             if (item == null || item.buildingData == null) continue;
-            if (item.buildingData.placementRule == PlacementRule.Ship || item.buildingData.placementRule == PlacementRule.Pier)
+            if (item.buildingData.placementRule == PlacementRule.Ship)
+            {
+                string bn = (item.buildingData.buildingName ?? "").ToLowerInvariant();
+                if ((bn.Contains("big") || bn.Contains("large")) && resLargeShip != null)
+                {
+                    item.buildingData = resLargeShip;
+                    item.displayName = "Kriegsschiff";
+                }
+                else if ((bn.Contains("medium") || bn.Contains("normal")) && resMedShip != null)
+                {
+                    item.buildingData = resMedShip;
+                    item.displayName = "Mittleres Schiff";
+                }
+                else if (bn.Contains("small") && resSmallShip != null)
+                {
+                    item.buildingData = resSmallShip;
+                    item.displayName = "Kleines Schiff";
+                }
+                item.categoryId = "wasser";
+            }
+            else if (item.buildingData.placementRule == PlacementRule.Pier)
             {
                 item.categoryId = "wasser";
             }
-            if (item.buildingData.isWarehouseType)
+            else if (item.buildingData.isWarehouseType)
             {
                 item.categoryId = "andere";
             }
         }
+
+        // Deduplicate menu items pointing to the exact same BuildingData
+        HashSet<BuildingData> seenData = new HashSet<BuildingData>();
+        for (int i = menuItems.Count - 1; i >= 0; i--)
+        {
+            var m = menuItems[i];
+            if (m == null || m.buildingData == null) continue;
+            if (!seenData.Add(m.buildingData)) menuItems.RemoveAt(i);
+        }
+
+        // Ensure critical runtime / Resources buildings exist and are properly categorized
+        EnsureBuildingMenuItem("lagerhaus_runtime", "Lagerhaus", "andere", BuildingManager.GetOrCreateColonyWarehouseData(), "warehouse_texture");
+        EnsureBuildingMenuItem("turm_runtime", "Wachturm", "andere", Resources.Load<BuildingData>("BuildingData/Turm"), "Textures/turm");
+        EnsureBuildingMenuItem("smallship_runtime", "Kleines Schiff", "wasser", resSmallShip, null);
+        EnsureBuildingMenuItem("mediumship_runtime", "Mittleres Schiff", "wasser", resMedShip, null);
+        EnsureBuildingMenuItem("largeship_runtime", "Kriegsschiff", "wasser", resLargeShip, null);
     }
 
     private void EnsureResourceKey(string id, string label, int defVal, int defMax)
@@ -619,7 +672,7 @@ public class Player_UI : MonoBehaviour
         }
         else
         {
-            TextMeshProUGUI rateTxt = UITheme.CreateText(col, "Rate", GetShortLabel(resId), 10f, UITheme.TextMuted, TextAlignmentOptions.MidlineLeft);
+            TextMeshProUGUI rateTxt = UITheme.CreateText(col, "Rate", GetShortLabel(resId), 11f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
             rateTxt.textWrappingMode = TextWrappingModes.NoWrap;
             rateTexts[resId] = rateTxt;
         }
@@ -628,11 +681,20 @@ public class Player_UI : MonoBehaviour
     private Sprite ResolveResourceIcon(string id)
     {
         if (icons.TryGetValue(id, out Sprite s) && s != null) return s;
-        if (id == "stimmung") return UITheme.LoadCachedSprite("Textures/Gutemood");
-        if (id == "soldaten") return UITheme.LoadCachedSprite("Textures/schwertkämpfer");
-        if (id == "bevolkerung") return UITheme.LoadCachedSprite("Textures/dorfbewohner");
-        if (id == "fleisch") return UITheme.LoadCachedSprite("Meat_Overlay");
-        return null;
+        switch (id)
+        {
+            case "holz":         return UITheme.LoadCachedSprite("Wood_Overlay");
+            case "stein":        return UITheme.LoadCachedSprite("Stone_Overlay");
+            case "eisen":        return UITheme.LoadCachedSprite("Iron_Overlay");
+            case "gold":         return UITheme.LoadCachedSprite("Gold_Overlay");
+            case "weizen":       return UITheme.LoadCachedSprite("Wheat_Overlay");
+            case "fleisch":      return UITheme.LoadCachedSprite("Meat_Overlay");
+            case "wüstenfrucht": return UITheme.LoadCachedSprite("Fruit_Overlay");
+            case "stimmung":     return UITheme.LoadCachedSprite("Textures/Gutemood");
+            case "soldaten":     return UITheme.LoadCachedSprite("Textures/schwertkämpfer");
+            case "bevolkerung":  return UITheme.LoadCachedSprite("Textures/dorfbewohner");
+            default:             return null;
+        }
     }
 
     private static Color GetFallbackResourceColor(string id)
@@ -728,7 +790,7 @@ public class Player_UI : MonoBehaviour
                 if (Mathf.Abs(net) < 0.05f)
                 {
                     rTxt.text = GetShortLabel(id);
-                    rTxt.color = UITheme.TextMuted;
+                    rTxt.color = UITheme.TextSecondary;
                 }
                 else if (net > 0f)
                 {
@@ -802,7 +864,7 @@ public class Player_UI : MonoBehaviour
         dock.anchorMax = new Vector2(0.5f, 0f);
         dock.pivot = new Vector2(0.5f, 0f);
         dock.anchoredPosition = new Vector2(0f, 14f);
-        dock.sizeDelta = new Vector2(960f, 64f);
+        dock.sizeDelta = new Vector2(1040f, 64f);
         UITheme.ApplyPanelStyle(dock.gameObject, UITheme.PanelBg, UITheme.BorderGold);
 
         HorizontalLayoutGroup hlg = dock.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -870,9 +932,7 @@ public class Player_UI : MonoBehaviour
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
-        sr.horizontal = false;
-        sr.vertical = true;
-        sr.scrollSensitivity = 26f;
+        UITheme.ConfigureScrollRect(sr);
 
         subMenuGridContent = UITheme.CreateRect("GridContent", scrollRT);
         subMenuGridContent.anchorMin = new Vector2(0f, 1f);
@@ -1000,11 +1060,81 @@ public class Player_UI : MonoBehaviour
         TextMeshProUGUI hintTxt = UITheme.CreateText(cardBtn.transform, "Hint", hint, 11f, UITheme.TextSecondary, TextAlignmentOptions.Center);
         hintTxt.gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
 
-        // Cost string
-        TextMeshProUGUI costTxt = UITheme.CreateText(cardBtn.transform, "Cost", FormatCostString(d), 12f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
-        costTxt.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
+        // Cost icon row: shows "10 [Holz-Icon]  5 [Stein-Icon]" instead of "10H 5S"!
+        RectTransform costRow = UITheme.CreateRect("CostRow", cardBtn.transform);
+        costRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
 
-        visibleBuildCards.Add((d, cardBtn, costTxt));
+        BuildCardEntry entry = new BuildCardEntry { data = d, btn = cardBtn };
+        PopulateCostIconRow(costRow, d, entry.costBadges);
+        visibleBuildCards.Add(entry);
+    }
+
+    private void PopulateCostIconRow(Transform rowParent, BuildingData d, List<(string resId, int cost, TextMeshProUGUI txt)> outBadges)
+    {
+        for (int i = rowParent.childCount - 1; i >= 0; i--)
+        {
+            Destroy(rowParent.GetChild(i).gameObject);
+        }
+
+        HorizontalLayoutGroup chlg = UITheme.GetOrAdd<HorizontalLayoutGroup>(rowParent.gameObject);
+        chlg.spacing = 8f;
+        chlg.childAlignment = TextAnchor.MiddleCenter;
+        chlg.childControlWidth = true;
+        chlg.childControlHeight = true;
+        chlg.childForceExpandWidth = false;
+        chlg.childForceExpandHeight = false;
+
+        int added = 0;
+        void AddBadge(int cost, string resId)
+        {
+            if (cost <= 0) return;
+            added++;
+
+            RectTransform badge = UITheme.CreateRect("Cost_" + resId, rowParent);
+            HorizontalLayoutGroup bhlg = badge.gameObject.AddComponent<HorizontalLayoutGroup>();
+            bhlg.spacing = 3f;
+            bhlg.childAlignment = TextAnchor.MiddleCenter;
+            bhlg.childControlWidth = true;
+            bhlg.childControlHeight = true;
+            bhlg.childForceExpandWidth = false;
+            bhlg.childForceExpandHeight = false;
+
+            bool ok = GetResource(resId) >= cost;
+            TextMeshProUGUI numTxt = UITheme.CreateText(badge, "Val", cost.ToString(), 13f, ok ? UITheme.TextPositive : UITheme.TextNegative, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+            numTxt.textWrappingMode = TextWrappingModes.NoWrap;
+
+            RectTransform icoRT = UITheme.CreateRect("Ico", badge);
+            LayoutElement icoLe = icoRT.gameObject.AddComponent<LayoutElement>();
+            icoLe.preferredWidth = 18f;
+            icoLe.preferredHeight = 18f;
+            Image icoImg = icoRT.gameObject.AddComponent<Image>();
+            icoImg.preserveAspect = true;
+            icoImg.raycastTarget = false;
+            Sprite spr = ResolveResourceIcon(resId);
+            if (spr != null)
+            {
+                icoImg.sprite = spr;
+                icoImg.color = Color.white;
+            }
+            else
+            {
+                icoImg.sprite = UITheme.CircleSprite;
+                icoImg.color = GetFallbackResourceColor(resId);
+            }
+
+            outBadges?.Add((resId, cost, numTxt));
+        }
+
+        AddBadge(d.woodCost, "holz");
+        AddBadge(d.stoneCost, "stein");
+        AddBadge(d.ironCost, "eisen");
+        AddBadge(d.goldCost, "gold");
+
+        if (added == 0)
+        {
+            TextMeshProUGUI freeTxt = UITheme.CreateText(rowParent, "Free", "Kostenlos", 12f, UITheme.TextPositive, TextAlignmentOptions.Center, FontStyles.Bold);
+            freeTxt.textWrappingMode = TextWrappingModes.NoWrap;
+        }
     }
 
     private void RefreshVisibleBuildCardsAffordability()
@@ -1015,24 +1145,31 @@ public class Player_UI : MonoBehaviour
             if (entry.btn == null || entry.data == null) continue;
             bool afford = ResourceManager.Instance.CanAfford(entry.data.woodCost, entry.data.stoneCost, entry.data.ironCost, entry.data.goldCost);
             UITheme.SetButtonBaseColor(entry.btn, afford ? UITheme.CardBg : UITheme.ButtonDisabled);
-            if (entry.costTxt != null) entry.costTxt.text = FormatCostString(entry.data);
+            for (int i = 0; i < entry.costBadges.Count; i++)
+            {
+                var badge = entry.costBadges[i];
+                if (badge.txt != null)
+                {
+                    badge.txt.color = GetResource(badge.resId) >= badge.cost ? UITheme.TextPositive : UITheme.TextNegative;
+                }
+            }
         }
     }
 
     private string FormatCostString(BuildingData d)
     {
         List<string> parts = new List<string>();
-        void Add(int cost, string id, string sym)
+        void Add(int cost, string id, string label)
         {
             if (cost <= 0) return;
             bool ok = GetResource(id) >= cost;
             string col = ok ? "#6FE38B" : "#F56B6B";
-            parts.Add($"<color={col}>{cost}{sym}</color>");
+            parts.Add($"<color={col}>{cost} {label}</color>");
         }
-        Add(d.woodCost, "holz", "H");
-        Add(d.stoneCost, "stein", "S");
-        Add(d.ironCost, "eisen", "E");
-        Add(d.goldCost, "gold", "G");
+        Add(d.woodCost, "holz", "Holz");
+        Add(d.stoneCost, "stein", "Stein");
+        Add(d.ironCost, "eisen", "Eisen");
+        Add(d.goldCost, "gold", "Gold");
         return parts.Count > 0 ? string.Join("  ", parts) : "<color=#6FE38B>Kostenlos</color>";
     }
 
@@ -1195,15 +1332,26 @@ public class Player_UI : MonoBehaviour
         rt.anchorMax = new Vector2(0.5f, 1f);
         rt.pivot = new Vector2(0.5f, 1f);
         rt.anchoredPosition = new Vector2(0f, -72f);
-        rt.sizeDelta = new Vector2(620f, 44f);
+        rt.sizeDelta = new Vector2(760f, 44f);
         Image bg = UITheme.ApplyPanelStyle(placementBannerGO, UITheme.PanelBg, UITheme.BorderGold, true);
         bg.raycastTarget = false;
 
-        placementBannerText = UITheme.CreateText(rt, "Text", "", 14f, UITheme.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
-        placementBannerText.rectTransform.anchorMin = Vector2.zero;
-        placementBannerText.rectTransform.anchorMax = Vector2.one;
-        placementBannerText.rectTransform.offsetMin = new Vector2(14f, 4f);
-        placementBannerText.rectTransform.offsetMax = new Vector2(-14f, -4f);
+        HorizontalLayoutGroup hlg = placementBannerGO.AddComponent<HorizontalLayoutGroup>();
+        hlg.padding = new RectOffset(16, 16, 4, 4);
+        hlg.spacing = 12f;
+        hlg.childAlignment = TextAnchor.MiddleCenter;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
+
+        placementBannerTitle = UITheme.CreateText(rt, "Title", "", 14f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        placementBannerTitle.textWrappingMode = TextWrappingModes.NoWrap;
+
+        placementBannerCostRow = UITheme.CreateRect("CostRow", rt);
+        placementBannerCostRow.gameObject.AddComponent<LayoutElement>().minHeight = 24f;
+
+        placementBannerHint = UITheme.CreateText(rt, "Hint", "", 12f, UITheme.TextSecondary, TextAlignmentOptions.MidlineRight);
+        placementBannerHint.textWrappingMode = TextWrappingModes.NoWrap;
 
         placementBannerGO.SetActive(false);
     }
@@ -1211,10 +1359,11 @@ public class Player_UI : MonoBehaviour
     public void ShowPlacementBanner(BuildingData data)
     {
         if (placementBannerGO == null || data == null) return;
-        string hint = data.placementRule == PlacementRule.Pier
-            ? "Linksklick + Ziehen im Wasser  |  Rechtsklick: Abbrechen"
-            : "Linksklick: Bauen  |  [R] Drehen  |  [Shift] Mehrfach  |  Rechtsklick: Abbrechen";
-        placementBannerText.text = $"<color=#F2C25C>BAUEN: {data.buildingName}</color>   ({FormatCostString(data)})   —   {hint}";
+        placementBannerTitle.text = $"BAUEN: {data.buildingName}";
+        PopulateCostIconRow(placementBannerCostRow, data, null);
+        placementBannerHint.text = data.placementRule == PlacementRule.Pier
+            ? "|  LMB ziehen im Wasser  |  RMB: Abbruch"
+            : "|  LMB: Bauen  |  [R] Drehen  |  [Shift] Mehrfach  |  RMB: Abbruch";
         placementBannerGO.SetActive(true);
     }
 
@@ -1290,9 +1439,13 @@ public class Player_UI : MonoBehaviour
         }
         else if (resourceId == "soldaten")
         {
+            bool hasFruit = GetResource("wüstenfrucht") > 0;
             lines.Add($"<b><color=#F2C25C>Armee: {GetResource("soldaten")} / {GetMaxResource("soldaten")}</color></b>");
             lines.Add("Speer > Schild | Schwert > Speer & Gebäude");
             lines.Add("Schild blockt Pfeile | Bogen > Schwert");
+            lines.Add(hasFruit
+                ? "<color=#FF8FCC>Frucht-Heilboost AKTIV:</color> 10 HP/s außer Kampf!"
+                : "<color=#6FE38B>Regeneration:</color> 3.5 HP/s (mit Früchten: 10 HP/s!)");
         }
         else
         {
@@ -1302,6 +1455,10 @@ public class Player_UI : MonoBehaviour
             string netCol = net >= 0f ? "#6FE38B" : "#F56B6B";
             lines.Add($"<b><color=#F2C25C>{name}: {GetResource(resourceId)}</color></b>");
             lines.Add($"Bilanz: <color={netCol}>{(net >= 0f ? "+" : "")}{net:0.0}/Min</color>");
+            if (resourceId == "wüstenfrucht")
+            {
+                lines.Add("<color=#FF8FCC>Armee-Bonus:</color> Boostet Soldaten-Heilung auf 10 HP/s!");
+            }
             if (breakdown.Count > 0)
             {
                 lines.AddRange(breakdown);
@@ -1386,24 +1543,24 @@ public class Player_UI : MonoBehaviour
             }
         }
 
-        // Draw Buildings (Warehouses larger!)
+        // Draw Buildings (enemy buildings respect live FogProjector.IsVisible so no fog leak!)
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (b == null) continue;
-            if (!b.isLocal && !FogProjector.IsExplored(b.transform.position)) continue;
+            if (!b.isLocal && !FogProjector.IsVisible(b.transform.position)) continue;
 
             Color c = PlayerColorUtility.GetColorForActor(b.ownerActorNumber, b.isLocal);
             int rad = (b.data != null && b.data.isWarehouseType) ? 2 : 1;
             PlotMinimapDot(b.transform.position, half, c, rad);
         }
 
-        // Draw Soldiers
+        // Draw Soldiers (enemy soldiers ONLY visible when currently inside live vision!)
         for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
             Soldier s = Soldier.ActiveSoldiers[i];
             if (s == null || s.IsDead) continue;
-            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsExplored(s.Position2D)) continue;
+            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(s.Position2D)) continue;
             PlotMinimapDot(s.Position2D, half, s.IsOwnedByLocalPlayer ? Color.white : Color.red, 1);
         }
 
@@ -1415,21 +1572,26 @@ public class Player_UI : MonoBehaviour
             float camHalfW = camHalfH * cam.aspect;
             Vector3 cp = cam.transform.position;
 
-            int x0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x - camHalfW) * (MinimapRes - 1)), 0, MinimapRes - 1);
-            int x1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x + camHalfW) * (MinimapRes - 1)), 0, MinimapRes - 1);
-            int y0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y - camHalfH) * (MinimapRes - 1)), 0, MinimapRes - 1);
-            int y1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y + camHalfH) * (MinimapRes - 1)), 0, MinimapRes - 1);
+            int x0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x - camHalfW) * (MinimapRes - 1)), 0, MinimapRes - 2);
+            int x1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x + camHalfW) * (MinimapRes - 1)), 1, MinimapRes - 1);
+            int y0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y - camHalfH) * (MinimapRes - 1)), 0, MinimapRes - 2);
+            int y1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y + camHalfH) * (MinimapRes - 1)), 1, MinimapRes - 1);
             Color32 vpCol = new Color32(250, 220, 120, 255);
 
+            // 2-texel frame so all 4 edges ALWAYS stay razor-sharp at every resolution!
             for (int x = x0; x <= x1; x++)
             {
                 minimapPixels[y0 * MinimapRes + x] = vpCol;
+                minimapPixels[(y0 + 1) * MinimapRes + x] = vpCol;
                 minimapPixels[y1 * MinimapRes + x] = vpCol;
+                minimapPixels[(y1 - 1) * MinimapRes + x] = vpCol;
             }
             for (int y = y0; y <= y1; y++)
             {
                 minimapPixels[y * MinimapRes + x0] = vpCol;
+                minimapPixels[y * MinimapRes + (x0 + 1)] = vpCol;
                 minimapPixels[y * MinimapRes + x1] = vpCol;
+                minimapPixels[y * MinimapRes + (x1 - 1)] = vpCol;
             }
         }
 
@@ -1626,7 +1788,7 @@ public class Player_UI : MonoBehaviour
         win.anchorMin = new Vector2(0.5f, 0.5f);
         win.anchorMax = new Vector2(0.5f, 0.5f);
         win.pivot = new Vector2(0.5f, 0.5f);
-        win.sizeDelta = new Vector2(540f, 540f);
+        win.sizeDelta = new Vector2(560f, 595f);
         Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         winImg.raycastTarget = true;
 
@@ -1650,6 +1812,9 @@ public class Player_UI : MonoBehaviour
             v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, v, AudioManager.Instance.SfxVolume));
         CreateVolumeSliderRow(win, "Soundeffekte", AudioManager.Instance != null ? AudioManager.Instance.SfxVolume : 0.90f,
             v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, AudioManager.Instance.AmbientVolume, v));
+
+        // Menu Scroll Speed Setting (persisted & updates all menus live!)
+        CreateScrollSpeedSliderRow(win);
 
         // Schulmodus (Accessibility Dwell-Click) Toggle
         btnSchoolModeToggle = UITheme.CreateButton(win, "SchoolModeToggleBtn", "Schulmodus (Auto-Klick): AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, () =>
@@ -1749,6 +1914,67 @@ public class Player_UI : MonoBehaviour
         {
             pctTxt.text = $"{Mathf.RoundToInt(v * 100f)}%";
             onChanged?.Invoke(v);
+        });
+    }
+
+    private void CreateScrollSpeedSliderRow(Transform parent)
+    {
+        RectTransform row = UITheme.CreateRect("Slider_ScrollSpeed", parent);
+        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
+        HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 12f;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+
+        TextMeshProUGUI lbl = UITheme.CreateText(row, "Lbl", "Menü-Scroll-Tempo", 14f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
+        lbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 170f;
+
+        RectTransform sliderRT = UITheme.CreateRect("SliderObj", row);
+        LayoutElement sle = sliderRT.gameObject.AddComponent<LayoutElement>();
+        sle.flexibleWidth = 1f;
+        sle.preferredHeight = 20f;
+
+        Slider slider = sliderRT.gameObject.AddComponent<Slider>();
+        slider.minValue = UITheme.MinScrollSensitivity;
+        slider.maxValue = UITheme.MaxScrollSensitivity;
+        slider.value = UITheme.ScrollSensitivity;
+
+        RectTransform bg = UITheme.CreateRect("BG", sliderRT);
+        bg.anchorMin = new Vector2(0f, 0.35f); bg.anchorMax = new Vector2(1f, 0.65f);
+        bg.offsetMin = Vector2.zero; bg.offsetMax = Vector2.zero;
+        UITheme.ApplyPanelStyle(bg.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+
+        RectTransform fillArea = UITheme.CreateRect("FillArea", sliderRT);
+        fillArea.anchorMin = new Vector2(0f, 0.35f); fillArea.anchorMax = new Vector2(1f, 0.65f);
+        fillArea.offsetMin = Vector2.zero; fillArea.offsetMax = Vector2.zero;
+        RectTransform fill = UITheme.CreateRect("Fill", fillArea);
+        fill.anchorMin = Vector2.zero; fill.anchorMax = Vector2.one;
+        fill.offsetMin = Vector2.zero; fill.offsetMax = Vector2.zero;
+        Image fillImg = fill.gameObject.AddComponent<Image>();
+        fillImg.sprite = UITheme.RoundedSmallSprite;
+        fillImg.color = UITheme.AccentBlueHi;
+
+        RectTransform handleArea = UITheme.CreateRect("HandleArea", sliderRT);
+        handleArea.anchorMin = Vector2.zero; handleArea.anchorMax = Vector2.one;
+        handleArea.offsetMin = new Vector2(8f, 0f); handleArea.offsetMax = new Vector2(-8f, 0f);
+        RectTransform handle = UITheme.CreateRect("Handle", handleArea);
+        handle.sizeDelta = new Vector2(18f, 18f);
+        Image handleImg = handle.gameObject.AddComponent<Image>();
+        handleImg.sprite = UITheme.CircleSprite;
+        handleImg.color = UITheme.TextPrimary;
+
+        slider.fillRect = fill;
+        slider.handleRect = handle;
+        slider.targetGraphic = handleImg;
+
+        TextMeshProUGUI valTxt = UITheme.CreateText(row, "Val", $"{UITheme.ScrollSensitivity:0.0}x", 13f, UITheme.TextGold, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+        valTxt.gameObject.AddComponent<LayoutElement>().preferredWidth = 46f;
+
+        slider.onValueChanged.AddListener(v =>
+        {
+            valTxt.text = $"{v:0.0}x";
+            UITheme.SetScrollSensitivity(v);
         });
     }
 
@@ -1939,9 +2165,19 @@ public class Player_UI : MonoBehaviour
 public class ResourceSlotHoverTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IPointerMoveHandler
 {
     public string resourceId;
+    private Image bgImage;
+    private Outline borderOutline;
+
+    private void Awake()
+    {
+        bgImage = GetComponent<Image>();
+        borderOutline = GetComponent<Outline>();
+    }
 
     public void OnPointerEnter(PointerEventData eventData)
     {
+        if (bgImage != null) bgImage.color = UITheme.CardBgHover;
+        if (borderOutline != null) borderOutline.effectColor = UITheme.BorderGold;
         Player_UI.Instance?.ShowTooltip(resourceId, eventData.position);
     }
 
@@ -1952,6 +2188,8 @@ public class ResourceSlotHoverTrigger : MonoBehaviour, IPointerEnterHandler, IPo
 
     public void OnPointerExit(PointerEventData eventData)
     {
+        if (bgImage != null) bgImage.color = UITheme.CardBg;
+        if (borderOutline != null) borderOutline.effectColor = UITheme.BorderSubtle;
         Player_UI.Instance?.HideTooltip();
     }
 }

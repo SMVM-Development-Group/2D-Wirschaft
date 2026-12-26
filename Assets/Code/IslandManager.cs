@@ -79,6 +79,9 @@ public class IslandManager : MonoBehaviour
     private static readonly HashSet<Vector2> shallowWaterCells = new HashSet<Vector2>();
     private static Sprite defaultNodeSprite;
 
+    private readonly List<Mesh> runtimeMeshes = new List<Mesh>();
+    private readonly List<Material> runtimeMaterials = new List<Material>();
+    private Transform resourceNodesRoot;
     private float nextFogCheckTime;
 
     public bool IsGenerated { get; private set; }
@@ -114,6 +117,13 @@ public class IslandManager : MonoBehaviour
 
     public static IReadOnlyCollection<Vector2> GetAllLandCells() => allLandCells;
 
+    public static IReadOnlyCollection<Vector2Int> GetIslandCells(int islandIndex)
+    {
+        if (Instance == null || islandIndex < 0 || islandIndex >= Instance.islandCellSets.Count)
+            return null;
+        return Instance.islandCellSets[islandIndex];
+    }
+
     private void Awake()
     {
         if (Instance == null)
@@ -125,6 +135,11 @@ public class IslandManager : MonoBehaviour
             Destroy(gameObject);
             return;
         }
+
+        // Normalize transform so child meshes & resource nodes never inherit scene offset
+        transform.position = Vector3.zero;
+        transform.rotation = Quaternion.identity;
+        transform.localScale = Vector3.one;
 
         ApplyLobbySettings();
 
@@ -287,7 +302,8 @@ public class IslandManager : MonoBehaviour
         MeshRenderer mr = swObj.AddComponent<MeshRenderer>();
         Material mat = new Material(Shader.Find("Sprites/Default"));
         mat.color = new Color(0.26f, 0.58f, 0.92f, 0.34f);
-        mr.material = mat;
+        runtimeMaterials.Add(mat);
+        mr.sharedMaterial = mat;
         mr.sortingOrder = -1;
 
         List<Vector3> verts = new List<Vector3>(shallowWaterCells.Count * 4);
@@ -309,7 +325,17 @@ public class IslandManager : MonoBehaviour
         Mesh mesh = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
         mesh.vertices = verts.ToArray();
         mesh.triangles = tris.ToArray();
-        mf.mesh = mesh;
+        runtimeMeshes.Add(mesh);
+        mf.sharedMesh = mesh;
+    }
+
+    private void OnDestroy()
+    {
+        for (int i = 0; i < runtimeMeshes.Count; i++) if (runtimeMeshes[i] != null) Destroy(runtimeMeshes[i]);
+        for (int i = 0; i < runtimeMaterials.Count; i++) if (runtimeMaterials[i] != null) Destroy(runtimeMaterials[i]);
+        runtimeMeshes.Clear();
+        runtimeMaterials.Clear();
+        if (Instance == this) Instance = null;
     }
 
     private void CreateIslandMesh(Vector2 startPos, IslandType type, int islandIdx)
@@ -398,8 +424,9 @@ public class IslandManager : MonoBehaviour
 
         GameObject islandObj = new GameObject($"Island_{islandIdx}_{type}");
         islandObj.transform.SetParent(transform);
-        float zOffset = -0.1f - (transform.childCount * 0.004f);
-        islandObj.transform.position = new Vector3(0, 0, zOffset);
+        // Strictly keep ALL island meshes behind resource nodes (-0.18), buildings (-0.25), villagers (-0.30) and soldiers (-0.35)!
+        float zOffset = -0.05f - (islandIdx * 0.002f);
+        islandObj.transform.position = new Vector3(0f, 0f, zOffset);
 
         MeshFilter meshFilter = islandObj.AddComponent<MeshFilter>();
         MeshRenderer meshRenderer = islandObj.AddComponent<MeshRenderer>();
@@ -411,9 +438,14 @@ public class IslandManager : MonoBehaviour
 
         string selectedTexture = texNames[textureIndex];
         Texture2D texture = Resources.Load<Texture2D>($"Textures/{selectedTexture}");
-        Material mat = new Material(Shader.Find("Sprites/Default"));
-        if (texture != null) mat.mainTexture = texture;
-        meshRenderer.material = mat;
+        Material mat = new Material(UITheme.FindSafeShader("Sprites/Default", "Unlit/Texture"));
+        if (texture != null)
+        {
+            texture.wrapMode = TextureWrapMode.Repeat;
+            mat.mainTexture = texture;
+        }
+        runtimeMaterials.Add(mat);
+        meshRenderer.sharedMaterial = mat;
 
         List<Vector3> vertices = new List<Vector3>(occupiedCells.Count * 4);
         List<Color> colors = new List<Color>(occupiedCells.Count * 4);
@@ -449,7 +481,8 @@ public class IslandManager : MonoBehaviour
         mesh.colors = colors.ToArray();
         mesh.SetTriangles(triangles.ToArray(), 0);
         mesh.RecalculateNormals();
-        meshFilter.mesh = mesh;
+        runtimeMeshes.Add(mesh);
+        meshFilter.sharedMesh = mesh;
     }
 
     private List<string> GetTextureNamesForBiome(IslandType type)
@@ -566,19 +599,37 @@ public class IslandManager : MonoBehaviour
     {
         resourceNodes[pos] = type;
 
+        if (resourceNodesRoot == null)
+        {
+            GameObject rootGO = new GameObject("ResourceNodes");
+            rootGO.transform.SetParent(transform);
+            resourceNodesRoot = rootGO.transform;
+        }
+
         GameObject node = new GameObject($"Node_{type}");
-        node.transform.SetParent(transform);
-        node.transform.position = new Vector3(pos.x, pos.y, -0.15f);
+        node.transform.SetParent(resourceNodesRoot);
+        node.transform.position = new Vector3(pos.x, pos.y, -0.18f);
         node.transform.localScale = Vector3.one;
 
         SpriteRenderer sr = node.AddComponent<SpriteRenderer>();
-        sr.sprite = UITheme.LoadCachedSprite($"{type}_Icon") ?? UITheme.LoadCachedSprite($"{type}_Overlay");
+        Sprite spr = UITheme.LoadCachedSprite($"{type}_Icon");
+        if (spr == null) spr = UITheme.LoadCachedSprite($"{type}_Overlay");
+        sr.sprite = spr;
         sr.sortingOrder = 11;
 
         if (sr.sprite == null)
         {
             sr.sprite = defaultNodeSprite;
             sr.color = GetColorForResource(type);
+            node.transform.localScale = new Vector3(0.85f, 0.85f, 1f);
+        }
+        else
+        {
+            // Uniform aspect-preserving fit inside 1x1 grid cell (never stretched, never bleeds!)
+            Vector2 sz = sr.sprite.bounds.size;
+            float maxDim = Mathf.Max(sz.x, sz.y);
+            float uni = maxDim > 0.01f ? Mathf.Min(1.0f, 0.90f / maxDim) : 1f;
+            node.transform.localScale = new Vector3(uni, uni, 1f);
         }
 
         sr.enabled = false;

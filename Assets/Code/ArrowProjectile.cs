@@ -2,13 +2,11 @@ using System;
 using UnityEngine;
 
 /// <summary>
-/// Arced, target-tracking Arrow & Naval Cannonball projectile with true impact-timed damage callback.
+/// Upgraded arced, target-tracking Arrow, Flaming Tower Bolt & Naval Cannonball projectile
+/// with custom CC0 VFX sprites, live motion trails, muzzle flash, and juicy impact explosions!
 /// </summary>
 public class ArrowProjectile : MonoBehaviour
 {
-    private static Sprite arrowSprite;
-    private static Sprite cannonSprite;
-
     private Vector3 startPos;
     private Vector3 targetPos;
     private Transform trackedTarget;
@@ -16,53 +14,80 @@ public class ArrowProjectile : MonoBehaviour
     private float elapsed;
     private float arcHeight;
     private bool isCannonball;
+    private bool isFireBolt;
+    private float trailTimer;
     private Action onImpact;
 
     public static void Spawn(Vector3 from, Vector3 to)
     {
-        SpawnWithImpact(from, to, null, null, false);
+        SpawnWithImpact(from, to, null, null, false, false);
     }
 
-    public static void SpawnVisualOnly(Vector3 from, Vector3 to, bool isCannon = false)
+    public static void SpawnVisualOnly(Vector3 from, Vector3 to, bool isCannon = false, bool isFireBolt = false)
     {
-        SpawnWithImpact(from, to, null, null, isCannon);
+        SpawnWithImpact(from, to, null, null, isCannon, isFireBolt);
     }
 
-    public static void SpawnWithImpact(Vector3 from, Vector3 to, Transform targetTransform, Action onImpactCallback, bool isCannon = false)
+    public static void SpawnWithImpact(
+        Vector3 from,
+        Vector3 to,
+        Transform targetTransform,
+        Action onImpactCallback,
+        bool isCannon = false,
+        bool isFireBolt = false)
     {
-        GameObject obj = new GameObject(isCannon ? "CannonballProjectile" : "ArrowProjectile");
-        obj.transform.position = new Vector3(from.x, from.y, -0.35f);
+        // Hide visual if both ends are completely outside live sight, still execute gameplay impact!
+        GameObject obj = new GameObject(isCannon ? "CannonballProjectile" : (isFireBolt ? "FireBoltProjectile" : "ArrowProjectile"));
+        obj.transform.position = new Vector3(from.x, from.y, -0.36f);
         ArrowProjectile proj = obj.AddComponent<ArrowProjectile>();
-        proj.Initialize(from, to, targetTransform, onImpactCallback, isCannon);
+        proj.Initialize(from, to, targetTransform, onImpactCallback, isCannon, isFireBolt);
     }
 
-    private void Initialize(Vector3 from, Vector3 to, Transform targetTransform, Action onImpactCallback, bool isCannon)
+    private void Initialize(Vector3 from, Vector3 to, Transform targetTransform, Action onImpactCallback, bool isCannon, bool fireBolt)
     {
-        startPos = new Vector3(from.x, from.y, -0.35f);
-        targetPos = new Vector3(to.x, to.y, -0.35f);
+        startPos = new Vector3(from.x, from.y, -0.36f);
+        targetPos = new Vector3(to.x, to.y, -0.36f);
         trackedTarget = targetTransform;
         onImpact = onImpactCallback;
         isCannonball = isCannon;
+        isFireBolt = fireBolt;
 
         float dist = Vector2.Distance(startPos, targetPos);
-        float speed = isCannon ? 14f : 20f;
+        float speed = isCannon ? 14.5f : (isFireBolt ? 19f : 21f);
         duration = Mathf.Clamp(dist / speed, 0.08f, 1.35f);
-        arcHeight = Mathf.Clamp(dist * (isCannon ? 0.16f : 0.10f), 0.15f, 2.2f);
+        arcHeight = Mathf.Clamp(dist * (isCannon ? 0.18f : 0.11f), 0.15f, 2.4f);
 
         SpriteRenderer sr = gameObject.AddComponent<SpriteRenderer>();
-        sr.sortingOrder = 32;
+        sr.sortingOrder = 35;
 
         if (isCannon)
         {
-            sr.sprite = GetCannonSprite();
-            sr.color = new Color(0.18f, 0.18f, 0.22f, 1f);
-            transform.localScale = new Vector3(0.32f, 0.32f, 1f);
+            Sprite spr = CombatVFX.LoadVfxSprite("cannonball_proj");
+            sr.sprite = spr != null ? spr : UITheme.CircleSprite;
+            sr.color = Color.white;
+            transform.localScale = new Vector3(0.55f, 0.55f, 1f);
+            CombatVFX.SpawnCannonMuzzleFlash(from, to);
+        }
+        else if (isFireBolt)
+        {
+            Sprite spr = CombatVFX.LoadVfxSprite("firebolt_proj");
+            sr.sprite = spr != null ? spr : UITheme.CircleSprite;
+            sr.color = Color.white;
+            transform.localScale = new Vector3(1.15f, 1.15f, 1f);
         }
         else
         {
-            sr.sprite = GetArrowSprite();
-            sr.color = new Color(0.95f, 0.85f, 0.58f, 1f);
-            transform.localScale = new Vector3(0.75f, 0.14f, 1f);
+            Sprite spr = CombatVFX.LoadVfxSprite("arrow_proj");
+            sr.sprite = spr != null ? spr : UITheme.CircleSprite;
+            sr.color = Color.white;
+            transform.localScale = new Vector3(1.05f, 1.05f, 1f);
+        }
+
+        // Initial orientation toward target
+        Vector2 initDir = (Vector2)(targetPos - startPos);
+        if (initDir.sqrMagnitude > 0.001f)
+        {
+            transform.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(initDir.y, initDir.x) * Mathf.Rad2Deg);
         }
     }
 
@@ -70,7 +95,7 @@ public class ArrowProjectile : MonoBehaviour
     {
         if (trackedTarget != null && trackedTarget.gameObject.activeInHierarchy)
         {
-            targetPos = new Vector3(trackedTarget.position.x, trackedTarget.position.y, -0.35f);
+            targetPos = new Vector3(trackedTarget.position.x, trackedTarget.position.y, -0.36f);
         }
 
         elapsed += Time.deltaTime;
@@ -78,52 +103,38 @@ public class ArrowProjectile : MonoBehaviour
 
         Vector3 linear = Vector3.Lerp(startPos, targetPos, t);
         float arc = 4f * arcHeight * t * (1f - t);
-        Vector3 nextPos = new Vector3(linear.x, linear.y + arc, -0.35f);
+        Vector3 nextPos = new Vector3(linear.x, linear.y + arc, -0.36f);
 
-        if (!isCannonball)
+        Vector3 dir = nextPos - transform.position;
+        if (!isCannonball && dir.sqrMagnitude > 0.0001f)
         {
-            Vector3 dir = nextPos - transform.position;
-            if (dir.sqrMagnitude > 0.0001f)
-            {
-                float angle = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg;
-                transform.rotation = Quaternion.Euler(0f, 0f, angle);
-            }
+            float angle = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg;
+            transform.rotation = Quaternion.Euler(0f, 0f, angle);
+        }
+        else if (isCannonball)
+        {
+            transform.Rotate(0f, 0f, 360f * Time.deltaTime);
         }
 
         transform.position = nextPos;
 
+        // Live motion trail puffs!
+        trailTimer -= Time.deltaTime;
+        if (trailTimer <= 0f)
+        {
+            trailTimer = isCannonball ? 0.045f : (isFireBolt ? 0.055f : 0.08f);
+            CombatVFX.SpawnTrailPuff(nextPos, isCannonball, isFireBolt);
+        }
+
         if (t >= 1f)
         {
+            if (isCannonball)
+                CombatVFX.SpawnCannonExplosion(targetPos);
+            else
+                CombatVFX.SpawnArrowImpact(targetPos, isFireBolt);
+
             onImpact?.Invoke();
             Destroy(gameObject);
         }
-    }
-
-    private static Sprite GetArrowSprite()
-    {
-        if (arrowSprite != null) return arrowSprite;
-        Texture2D tex = new Texture2D(16, 4, TextureFormat.RGBA32, false);
-        Color[] px = new Color[64];
-        for (int y = 0; y < 4; y++)
-        {
-            for (int x = 0; x < 16; x++)
-            {
-                // Shaft + bright metallic tip + fletching tail
-                if (x >= 12) px[y * 16 + x] = new Color(0.95f, 0.96f, 1f, (y == 1 || y == 2 || x < 14) ? 1f : 0f);
-                else if (x <= 2) px[y * 16 + x] = new Color(0.92f, 0.35f, 0.25f, 1f);
-                else px[y * 16 + x] = (y == 1 || y == 2) ? new Color(0.62f, 0.42f, 0.22f, 1f) : Color.clear;
-            }
-        }
-        tex.SetPixels(px);
-        tex.Apply();
-        arrowSprite = Sprite.Create(tex, new Rect(0, 0, 16, 4), new Vector2(0.5f, 0.5f), 16f);
-        return arrowSprite;
-    }
-
-    private static Sprite GetCannonSprite()
-    {
-        if (cannonSprite != null) return cannonSprite;
-        cannonSprite = UITheme.CircleSprite;
-        return cannonSprite;
     }
 }

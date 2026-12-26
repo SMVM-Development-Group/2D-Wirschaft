@@ -418,6 +418,32 @@ public class SelectionManager : MonoBehaviour
         Collider2D[] hits = Physics2D.OverlapPointAll(worldPos);
         int localActor = NetEvents.LocalActorNumber;
 
+        // Check friendly constructed ship -> march soldiers to dock & auto-board on arrival!
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Ship friendlyShip = hits[i].GetComponentInParent<Ship>();
+            if (friendlyShip != null && friendlyShip.isLocal && friendlyShip.IsConstructed())
+            {
+                if (!friendlyShip.HasFreeSlot())
+                {
+                    NotificationManager.Instance?.Notify("ship_full", "Dieses Schiff ist bereits voll beladen!", 2.5f, NotificationType.Warning);
+                    AudioManager.Instance?.PlayErrorSound();
+                    return;
+                }
+
+                friendlyShip.autoBoardNearbySoldiers = true;
+                BuildingInstance shipBi = friendlyShip.GetComponent<BuildingInstance>();
+                Vector2 dockPoint = shipBi != null
+                    ? shipBi.GetNearestWalkableAccessPoint(worldPos)
+                    : (Vector2)friendlyShip.transform.position;
+
+                IssueFormationMove(dockPoint, attackMove: false);
+                FloatingCombatText.Spawn(friendlyShip.transform.position + Vector3.up * 0.9f, "EINSCHIFFEN!", UITheme.TextGold);
+                AudioManager.Instance?.PlaySelectSound();
+                return;
+            }
+        }
+
         // Check enemy soldier
         for (int i = 0; i < hits.Length; i++)
         {

@@ -206,14 +206,18 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
 
         go.name = $"Steg_{grid.x}_{grid.y}";
-        Steg steg = go.GetComponent<Steg>() ?? go.AddComponent<Steg>();
+        Steg steg = UITheme.GetOrAdd<Steg>(go);
 
         SpriteRenderer sr = go.GetComponentInChildren<SpriteRenderer>();
         if (sr != null && sr.sprite != null)
         {
             Vector2 sz = sr.sprite.bounds.size;
-            if (sz.x > 0f && sz.y > 0f)
-                go.transform.localScale = new Vector3(1f / sz.x, 1f / sz.y, 1f);
+            float maxDim = Mathf.Max(sz.x, sz.y);
+            if (maxDim > 0.01f)
+            {
+                float uni = 1.02f / maxDim;
+                go.transform.localScale = new Vector3(uni, uni, 1f);
+            }
             sr.sortingOrder = 15;
         }
         else
@@ -221,7 +225,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             go.transform.localScale = Vector3.one;
         }
 
-        steg.Initialize(new Vector3(grid.x, grid.y, -0.21f));
+        steg.Initialize(new Vector3(grid.x, grid.y, -0.22f));
         occupiedBuildingCells.Add(grid);
         if (!isLocal) FogMemory.Add(go);
         return true;
@@ -372,7 +376,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             runtimeMainWarehouseData.sleepCapacity = 6;
             runtimeMainWarehouseData.maxHP = 2000;
             runtimeMainWarehouseData.isWarehouseType = true;
-            runtimeMainWarehouseData.fogRevealRadius = 18f;
+            runtimeMainWarehouseData.fogRevealRadius = 16f;
         }
         return runtimeMainWarehouseData;
     }
@@ -395,7 +399,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             runtimeColonyWarehouseData.maxHP = 1200;
             runtimeColonyWarehouseData.isWarehouseType = true;
             runtimeColonyWarehouseData.canBuildOnOtherIslands = true;
-            runtimeColonyWarehouseData.fogRevealRadius = 22f;
+            runtimeColonyWarehouseData.fogRevealRadius = 15f;
         }
         return runtimeColonyWarehouseData;
     }
@@ -421,14 +425,23 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         int resolvedNetId = netIdOverride > 0 ? netIdOverride : NetEvents.AllocateNetId();
 
         GameObject building = data.prefab != null
-            ? Instantiate(data.prefab, new Vector3(position.x, position.y, -0.21f), Quaternion.identity)
-            : CreateWarehouseQuad(position);
+            ? Instantiate(data.prefab, new Vector3(position.x, position.y, -0.25f), Quaternion.identity)
+            : CreateWarehouseSpriteObject(position, occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width, occupiedHeightOverride > 0 ? occupiedHeightOverride : data.height);
 
         building.name = $"{data.buildingName}_{resolvedNetId}";
-        building.transform.rotation = Quaternion.Euler(0f, 0f, rotationDegrees);
-
         int occupiedWidth = occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width;
         int occupiedHeight = occupiedHeightOverride > 0 ? occupiedHeightOverride : data.height;
+
+        // Guarantee vertical ship sprites ALWAYS align their long axis with the placed footprint!
+        int rot = Mathf.RoundToInt(Mathf.Repeat(rotationDegrees, 360f));
+        if (data.placementRule == PlacementRule.Ship)
+        {
+            if (occupiedWidth > occupiedHeight && (rot == 0 || rot == 180))
+                rot = 90;
+            else if (occupiedHeight > occupiedWidth && (rot == 90 || rot == 270))
+                rot = 0;
+        }
+        building.transform.rotation = Quaternion.Euler(0f, 0f, rot);
 
         building.transform.localScale = Vector3.one;
         float naturalW = 1f, naturalH = 1f;
@@ -453,13 +466,24 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (naturalW <= 0.01f) naturalW = 1f;
         if (naturalH <= 0.01f) naturalH = 1f;
 
-        int rot = Mathf.RoundToInt(Mathf.Repeat(rotationDegrees, 360f));
-        float scaleX = (rot == 90 || rot == 270) ? (occupiedHeight / naturalW) : (occupiedWidth / naturalW);
-        float scaleY = (rot == 90 || rot == 270) ? (occupiedWidth / naturalH) : (occupiedHeight / naturalH);
-        building.transform.localScale = new Vector3(scaleX, scaleY, 1f);
+        float targetW = (rot == 90 || rot == 270) ? occupiedHeight : occupiedWidth;
+        float targetH = (rot == 90 || rot == 270) ? occupiedWidth : occupiedHeight;
 
-        BoxCollider2D box = building.GetComponent<BoxCollider2D>() ?? building.AddComponent<BoxCollider2D>();
-        box.size = new Vector2(naturalW, naturalH);
+        // Uniform aspect-preserving scale (eliminates stretched/distorted sprites!)
+        float uniformScale = Mathf.Min(targetW / naturalW, targetH / naturalH);
+        building.transform.localScale = new Vector3(uniformScale, uniformScale, 1f);
+
+        // Remove any 3D Collider immediately so AddComponent<BoxCollider2D>() never fails!
+        Collider existing3D = building.GetComponent<Collider>();
+        if (existing3D != null) DestroyImmediate(existing3D);
+
+        BoxCollider2D box = UITheme.GetOrAdd<BoxCollider2D>(building);
+        if (box != null)
+        {
+            // Keep collider matching the exact grid footprint regardless of uniform visual aspect!
+            float invU = uniformScale > 0.001f ? (1f / uniformScale) : 1f;
+            box.size = new Vector2(targetW * invU, targetH * invU);
+        }
 
         BuildingInstance instance = building.AddComponent<BuildingInstance>();
         instance.data = data;
@@ -469,10 +493,11 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         instance.footprintWidthOverride = occupiedWidth;
         instance.footprintHeightOverride = occupiedHeight;
         instance.startPreConstructed = startConstructed;
+        instance.InitializeStatsImmediate();
 
         if (data.isWarehouseType)
         {
-            Warehouse warehouse = building.GetComponent<Warehouse>() ?? building.AddComponent<Warehouse>();
+            Warehouse warehouse = UITheme.GetOrAdd<Warehouse>(building);
             warehouse.ownerActorNumber = resolvedOwner;
             warehouse.isLocal = resolvedLocal;
             warehouse.isMainWarehouse = false;
@@ -484,32 +509,43 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
         if (data.placementRule == PlacementRule.Pier)
         {
-            Steg steg = building.GetComponent<Steg>() ?? building.AddComponent<Steg>();
-            steg.Initialize(new Vector3(position.x, position.y, -0.21f));
+            Steg steg = UITheme.GetOrAdd<Steg>(building);
+            steg.Initialize(new Vector3(position.x, position.y, -0.22f));
         }
 
         if (data.placementRule == PlacementRule.Ship)
         {
-            Ship ship = building.GetComponent<Ship>() ?? building.AddComponent<Ship>();
+            Ship ship = UITheme.GetOrAdd<Ship>(building);
             ship.netId = resolvedNetId;
             ship.ownerActorNumber = resolvedOwner;
             ship.isLocal = resolvedLocal;
             ship.spawnOrigin = ToGrid(position);
             if (data.shipData != null) ship.shipData = data.shipData;
-            if (data.buildingName.Contains("Small")) ship.shipLevel = 1;
-            else if (data.buildingName.Contains("Medium")) ship.shipLevel = 2;
-            else if (data.buildingName.Contains("Large")) ship.shipLevel = 3;
+            string bn = (data.buildingName ?? "").ToLowerInvariant();
+            if (bn.Contains("small") || bn.Contains("klein")) ship.shipLevel = 1;
+            else if (bn.Contains("medium") || bn.Contains("normal") || bn.Contains("mittel")) ship.shipLevel = 2;
+            else if (bn.Contains("large") || bn.Contains("big") || bn.Contains("groß") || bn.Contains("gross") || bn.Contains("krieg")) ship.shipLevel = 3;
             ship.SyncFromData();
         }
 
-        if (data.isDefenseTower && building.GetComponent<DefenseTower>() == null)
+        if (data.isDefenseTower)
         {
-            building.AddComponent<DefenseTower>();
+            UITheme.GetOrAdd<DefenseTower>(building);
         }
 
-        FogRevealer revealer = building.GetComponent<FogRevealer>() ?? building.AddComponent<FogRevealer>();
-        revealer.isLocalPlayer = resolvedLocal;
-        revealer.radius = data.fogRevealRadius > 0f ? data.fogRevealRadius : 7f;
+        float revealRad;
+        if (data.placementRule == PlacementRule.Ship)
+        {
+            Ship shComp = building.GetComponent<Ship>();
+            int lvl = shComp != null ? shComp.shipLevel : 1;
+            revealRad = lvl >= 3 ? 12f : (lvl == 2 ? 10f : 9f);
+        }
+        else if (data.isDefenseTower) revealRad = 14f;
+        else if (data.isWarehouseType) revealRad = 15f;
+        else revealRad = Mathf.Clamp(data.fogRevealRadius > 0f ? data.fogRevealRadius : 7f, 5f, 12f);
+
+        FogRevealer revealer = UITheme.GetOrAdd<FogRevealer>(building);
+        revealer.Configure(resolvedLocal, revealRad);
 
         if (!resolvedLocal)
         {
@@ -531,16 +567,20 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (existing != null) return existing;
 
         BuildingData mainData = GetOrCreateMainWarehouseData();
-        GameObject warehouse = CreateWarehouseQuad(position);
+        GameObject warehouse = CreateWarehouseSpriteObject(position, 3, 3);
         warehouse.name = resolvedLocal ? $"MyWarehouse_{resolvedOwner}" : $"EnemyWarehouse_{resolvedOwner}";
-        warehouse.transform.localScale = new Vector3(3f, 3f, 1f);
 
-        BoxCollider2D box = warehouse.AddComponent<BoxCollider2D>();
-        box.size = Vector2.one;
+        // Exact 3x3 world-space collider regardless of uniform visual sprite scale
+        BoxCollider2D box = UITheme.GetOrAdd<BoxCollider2D>(warehouse);
+        if (box != null)
+        {
+            float invX = Mathf.Abs(warehouse.transform.localScale.x) > 0.001f ? 1f / warehouse.transform.localScale.x : 1f;
+            float invY = Mathf.Abs(warehouse.transform.localScale.y) > 0.001f ? 1f / warehouse.transform.localScale.y : 1f;
+            box.size = new Vector2(3f * invX, 3f * invY);
+        }
 
         FogRevealer revealer = warehouse.AddComponent<FogRevealer>();
-        revealer.radius = 18f;
-        revealer.isLocalPlayer = resolvedLocal;
+        revealer.Configure(resolvedLocal, 16f);
 
         Warehouse wh = warehouse.AddComponent<Warehouse>();
         wh.ownerActorNumber = resolvedOwner;
@@ -561,6 +601,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         lodging.sleepCapacityOverride = mainData.sleepCapacity;
         lodging.footprintWidthOverride = 3;
         lodging.footprintHeightOverride = 3;
+        lodging.InitializeStatsImmediate();
         lodging.ApplyOwnerVisualTint();
 
         if (!resolvedLocal)
@@ -573,28 +614,37 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return lodging;
     }
 
-    private GameObject CreateWarehouseQuad(Vector2 position)
+    /// <summary>
+    /// Creates a crisp, bright, aspect-preserving 2D SpriteRenderer warehouse (never invisible/black under URP Lit!).
+    /// </summary>
+    private GameObject CreateWarehouseSpriteObject(Vector2 position, float targetWidth, float targetHeight)
     {
-        GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        quad.transform.position = new Vector3(position.x, position.y, -0.21f);
-        Destroy(quad.GetComponent<MeshCollider>());
+        GameObject go = new GameObject("WarehouseVisual");
+        go.transform.position = new Vector3(position.x, position.y, -0.25f);
 
-        Renderer rend = quad.GetComponent<Renderer>();
-        if (warehouseMaterial != null)
+        SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
+        sr.sortingOrder = 18;
+
+        Sprite whSprite = UITheme.LoadCachedSprite("warehouse_texture");
+        if (whSprite == null) whSprite = UITheme.LoadCachedSprite("Textures/warehouse_texture");
+
+        if (whSprite != null)
         {
-            rend.material = new Material(warehouseMaterial);
+            sr.sprite = whSprite;
+            Vector2 sz = whSprite.bounds.size;
+            float uni = Mathf.Min(
+                sz.x > 0.01f ? targetWidth / sz.x : 1f,
+                sz.y > 0.01f ? targetHeight / sz.y : 1f);
+            go.transform.localScale = new Vector3(uni, uni, 1f);
         }
         else
         {
-            Shader s = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default") ?? Shader.Find("Standard");
-            rend.material = new Material(s);
+            sr.sprite = UITheme.RoundedPanelSprite;
+            sr.color = new Color(0.76f, 0.58f, 0.34f, 1f);
+            go.transform.localScale = new Vector3(targetWidth, targetHeight, 1f);
         }
 
-        Texture2D tex = Resources.Load<Texture2D>("warehouse_texture") ?? Resources.Load<Texture2D>("Textures/warehouse_texture");
-        if (tex != null) rend.material.mainTexture = tex;
-        else rend.material.color = new Color(0.68f, 0.56f, 0.42f, 1f);
-
-        return quad;
+        return go;
     }
 
     // ── Fast Binary-Heap A* Pathfinding (Land & 8-Dir Diagonal Water!) ───────
@@ -642,11 +692,21 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     }
 
     /// <summary>
-    /// BFS to snap a land coordinate to the nearest reachable water cell (from dev-franzose!).
+    /// Open navigable water for ships: neither land NOR piers (Stege)!
+    /// </summary>
+    public static bool IsNavigableWater(Vector2Int grid)
+    {
+        return !IslandManager.IsLand(grid) && !stegByGrid.ContainsKey(grid);
+    }
+
+    public static bool IsNavigableWater(Vector2 pos) => IsNavigableWater(ToGrid(pos));
+
+    /// <summary>
+    /// BFS to snap a land or pier coordinate to the nearest reachable open water cell!
     /// </summary>
     public static Vector2Int FindNearestWaterCell(Vector2Int from, int maxRadius = 150)
     {
-        if (!IslandManager.IsLand(from)) return from;
+        if (IsNavigableWater(from)) return from;
 
         Queue<Vector2Int> queue = new Queue<Vector2Int>();
         HashSet<Vector2Int> visited = new HashSet<Vector2Int>();
@@ -669,7 +729,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
                 Vector2Int n = curr + dirs[i];
                 if (visited.Add(n))
                 {
-                    if (!IslandManager.IsLand(n)) return n;
+                    if (IsNavigableWater(n)) return n;
                     queue.Enqueue(n);
                 }
             }
@@ -678,7 +738,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     }
 
     /// <summary>
-    /// 8-Direction Octile A* water pathfinding with corner-cutting prevention & automatic shore-snapping!
+    /// 8-Direction Octile A* water pathfinding avoiding BOTH land AND piers (Stege),
+    /// with corner-cutting prevention & automatic pier/shore snapping!
     /// </summary>
     public static List<Vector2> FindWaterPath(Vector2 start, Vector2 destination, int maxIterations = 60000)
     {
@@ -686,8 +747,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         Vector2Int destGrid = ToGrid(destination);
         List<Vector2> empty = new List<Vector2>();
 
-        if (IslandManager.IsLand(startGrid)) startGrid = FindNearestWaterCell(startGrid);
-        if (IslandManager.IsLand(destGrid)) destGrid = FindNearestWaterCell(destGrid);
+        if (!IsNavigableWater(startGrid)) startGrid = FindNearestWaterCell(startGrid);
+        if (!IsNavigableWater(destGrid)) destGrid = FindNearestWaterCell(destGrid);
 
         if (startGrid == destGrid)
         {
@@ -722,13 +783,13 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             {
                 Vector2Int next = current + dirs[i];
                 if (next.x < -bound || next.x > bound || next.y < -bound || next.y > bound) continue;
-                if (IslandManager.IsLand(next)) continue;
+                if (!IsNavigableWater(next)) continue;
 
-                // Prevent cutting across diagonal land corners
+                // Prevent cutting diagonally across land OR pier corners!
                 if (i >= 4)
                 {
-                    if (IslandManager.IsLand(new Vector2Int(current.x + dirs[i].x, current.y)) ||
-                        IslandManager.IsLand(new Vector2Int(current.x, current.y + dirs[i].y)))
+                    if (!IsNavigableWater(new Vector2Int(current.x + dirs[i].x, current.y)) ||
+                        !IsNavigableWater(new Vector2Int(current.x, current.y + dirs[i].y)))
                     {
                         continue;
                     }

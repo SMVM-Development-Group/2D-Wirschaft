@@ -41,9 +41,13 @@ public class Ship : MonoBehaviour
     public Vector2Int spawnOrigin;
     public Color selectedColor = new Color(0.95f, 0.85f, 0.35f, 1f);
     public bool HasLeftDock { get; private set; }
+    public bool autoBoardNearbySoldiers = false;
 
     public System.Action<Ship> OnShipClicked;
     public System.Action OnCargoChanged;
+
+    private float autoBoardTimer;
+    private const float AutoBoardRadius = 7.5f;
 
     private BuildingInstance buildingInstance;
     private SpriteRenderer spriteRenderer;
@@ -176,6 +180,15 @@ public class Ship : MonoBehaviour
         {
             UpdateSailingMovement();
         }
+        else if (autoBoardNearbySoldiers && HasFreeSlot())
+        {
+            autoBoardTimer -= Time.deltaTime;
+            if (autoBoardTimer <= 0f)
+            {
+                autoBoardTimer = 0.35f;
+                AutoBoardNearbySoldiersTick();
+            }
+        }
 
         if (IsMilitaryShip())
         {
@@ -248,6 +261,25 @@ public class Ship : MonoBehaviour
 
         Vector2 wp = currentPath[currentWaypointIndex];
         Vector2 pos = transform.position;
+
+        // If a pier (Steg) was newly built right across our path, reroute cleanly around it!
+        if (!BuildingManager.IsNavigableWater(wp))
+        {
+            List<Vector2> reroute = BuildingManager.FindWaterPath(pos, targetPosition);
+            if (reroute != null && reroute.Count > 0)
+            {
+                currentPath.Clear();
+                currentPath.AddRange(reroute);
+                currentWaypointIndex = 0;
+                wp = currentPath[0];
+            }
+            else
+            {
+                StopMovementCommand();
+                return;
+            }
+        }
+
         Vector2 dir = wp - pos;
         float dist = dir.magnitude;
 
@@ -408,6 +440,24 @@ public class Ship : MonoBehaviour
         if (v != null && v.gameObject != null)
         {
             Vector2 dropPos = FindNearestLandTile(14);
+            if (!IslandManager.IsLand(dropPos))
+            {
+                // Ship sank in deep ocean -> return rescued crew to nearest local warehouse (never strand in water!)
+                Warehouse homeWh = WarehouseManager.Instance != null
+                    ? WarehouseManager.Instance.GetNearestLocalWarehouse(transform.position)
+                    : null;
+                if (homeWh != null)
+                {
+                    dropPos = (Vector2)homeWh.transform.position + new Vector2(2f, -2f);
+                }
+                else
+                {
+                    if (isLocal && PhotonNetwork.InRoom)
+                        NetEvents.RaiseReliable(NetEvents.VillagerDestroy, new object[] { v.netId });
+                    Destroy(v.gameObject);
+                    return;
+                }
+            }
             v.transform.position = new Vector3(dropPos.x, dropPos.y, -0.22f);
             v.gameObject.SetActive(true);
         }
@@ -420,6 +470,25 @@ public class Ship : MonoBehaviour
     public int GetCargoCount() { int t = 0; foreach (var s in slots) if (!s.IsEmpty) t += s.content == ShipSlot.SlotContent.Material ? s.amount : 1; return t; }
     public int GetCargoCapacity() => slots.Count * 16;
     public int GetFreeCargoSpace() => GetFreeSlotCount() * 16;
+
+    /// <summary>
+    /// Counts BOTH empty slots AND remaining room inside partial stacks of the same material!
+    /// </summary>
+    public int GetFreeCargoSpaceFor(string resourceId)
+    {
+        int space = GetFreeSlotCount() * 16;
+        if (!string.IsNullOrEmpty(resourceId))
+        {
+            for (int i = 0; i < slots.Count; i++)
+            {
+                ShipSlot s = slots[i];
+                if (s.content == ShipSlot.SlotContent.Material && s.resourceId == resourceId && s.amount < 16)
+                    space += (16 - s.amount);
+            }
+        }
+        return space;
+    }
+
     public bool CanAddCargo() => HasFreeSlot();
     public List<ShipSlot> GetAllSlots() => slots;
 
@@ -438,12 +507,13 @@ public class Ship : MonoBehaviour
 
     public Dictionary<string, int> GetAllCargo() => GetAllCargoGrouped();
 
-    public bool TryLoadMaterial(string resourceId, int amount)
+    public bool TryLoadMaterial(string resourceId, int amount) => LoadMaterialUpTo(resourceId, amount) > 0;
+
+    public int LoadMaterialUpTo(string resourceId, int amount)
     {
-        if (!isLocal || !IsConstructed() || string.IsNullOrEmpty(resourceId) || amount <= 0) return false;
+        if (!isLocal || !IsConstructed() || string.IsNullOrEmpty(resourceId) || amount <= 0) return 0;
 
         int remaining = amount;
-        // Fill existing partial stacks first
         foreach (var s in slots)
         {
             if (remaining <= 0) break;
@@ -455,7 +525,6 @@ public class Ship : MonoBehaviour
             }
         }
 
-        // Then fill empty slots
         foreach (var s in slots)
         {
             if (remaining <= 0) break;
@@ -469,9 +538,9 @@ public class Ship : MonoBehaviour
             }
         }
 
-        bool loadedAny = remaining < amount;
-        if (loadedAny) OnCargoChanged?.Invoke();
-        return loadedAny;
+        int loaded = amount - remaining;
+        if (loaded > 0) OnCargoChanged?.Invoke();
+        return loaded;
     }
 
     public bool TryLoadBuilder()
@@ -528,19 +597,106 @@ public class Ship : MonoBehaviour
             return false;
         }
 
+        return TryBoardSpecificSoldier(best);
+    }
+
+    /// <summary>
+    /// Boards one specific friendly alive soldier into the first free cargo slot.
+    /// </summary>
+    public bool TryBoardSpecificSoldier(Soldier soldier)
+    {
+        if (!isLocal || !IsConstructed() || !HasFreeSlot()) return false;
+        if (soldier == null || soldier.IsDead || !soldier.IsOwnedByLocalPlayer || !soldier.gameObject.activeInHierarchy) return false;
+
         ShipSlot slot = slots.Find(s => s.IsEmpty);
         if (slot == null) return false;
 
-        SelectionManager.Instance?.NotifySoldierDestroyed(best);
-        best.StopOrders();
-        best.gameObject.SetActive(false);
+        SelectionManager.Instance?.NotifySoldierDestroyed(soldier);
+        soldier.StopOrders();
+        soldier.gameObject.SetActive(false);
+
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.SoldierEmbarked, new object[] { soldier.netId, true });
+        }
 
         slot.content = ShipSlot.SlotContent.Soldier;
-        slot.soldierType = type;
-        slot.loadedSoldierRef = best;
+        slot.soldierType = soldier.soldierType;
+        slot.loadedSoldierRef = soldier;
         slot.amount = 1;
         OnCargoChanged?.Invoke();
         return true;
+    }
+
+    /// <summary>
+    /// Immediately loads ALL nearby friendly soldiers within maxRadius into free cargo slots!
+    /// </summary>
+    public int LoadAllNearbySoldiers(float maxRadius = 26f, bool silentIfEmpty = false)
+    {
+        if (!isLocal || !IsConstructed() || !HasFreeSlot()) return 0;
+        if (!IsNearFriendlyCoastOrPier())
+        {
+            if (!silentIfEmpty)
+                NotificationManager.Instance?.Notify("ship_dock", "Schiff muss nahe einer Küste/Steg liegen, um Soldaten zu laden!", 3f, NotificationType.Warning);
+            return 0;
+        }
+
+        List<Soldier> nearby = new List<Soldier>();
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || !s.gameObject.activeInHierarchy) continue;
+            if (Vector2.Distance(s.Position2D, transform.position) <= maxRadius)
+            {
+                nearby.Add(s);
+            }
+        }
+
+        Vector2 shipPos = transform.position;
+        nearby.Sort((a, b) =>
+            Vector2.SqrMagnitude(a.Position2D - shipPos).CompareTo(Vector2.SqrMagnitude(b.Position2D - shipPos)));
+
+        int loaded = 0;
+        for (int i = 0; i < nearby.Count && HasFreeSlot(); i++)
+        {
+            if (TryBoardSpecificSoldier(nearby[i])) loaded++;
+        }
+
+        if (loaded > 0)
+        {
+            AudioManager.Instance?.PlaySelectSound();
+            FloatingCombatText.Spawn(transform.position + Vector3.up * 0.9f, $"+{loaded} An Bord!", UITheme.TextGold);
+            if (!silentIfEmpty)
+                NotificationManager.Instance?.Notify("ship_auto_load", $"{loaded} Soldat(en) eingeschifft!", 2.5f, NotificationType.Success);
+        }
+        else if (!silentIfEmpty)
+        {
+            NotificationManager.Instance?.Notify("ship_no_sol", "Keine eigenen Soldaten in der Nähe des Schiffs!", 2.5f, NotificationType.Warning);
+        }
+
+        return loaded;
+    }
+
+    private void AutoBoardNearbySoldiersTick()
+    {
+        if (!IsNearFriendlyCoastOrPier()) return;
+
+        int loaded = 0;
+        for (int i = Soldier.ActiveSoldiers.Count - 1; i >= 0 && HasFreeSlot(); i--)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || !s.gameObject.activeInHierarchy) continue;
+            if (Vector2.Distance(s.Position2D, transform.position) <= AutoBoardRadius)
+            {
+                if (TryBoardSpecificSoldier(s)) loaded++;
+            }
+        }
+
+        if (loaded > 0)
+        {
+            AudioManager.Instance?.PlaySelectSound();
+            FloatingCombatText.Spawn(transform.position + Vector3.up * 0.9f, $"+{loaded} An Bord!", UITheme.TextGold);
+        }
     }
 
     public void UnloadAllToIsland()
@@ -590,6 +746,7 @@ public class Ship : MonoBehaviour
                     slot.loadedSoldierRef.gameObject.SetActive(true);
                     if (PhotonNetwork.InRoom)
                     {
+                        NetEvents.RaiseReliable(NetEvents.SoldierEmbarked, new object[] { slot.loadedSoldierRef.netId, false });
                         NetEvents.RaiseReliable(NetEvents.SoldierMove, new object[] { slot.loadedSoldierRef.netId, spawnP.x, spawnP.y });
                     }
                 }
@@ -645,6 +802,11 @@ public class Ship : MonoBehaviour
             {
                 slot.loadedSoldierRef.transform.position = new Vector3(landPos.x, landPos.y, -0.24f);
                 slot.loadedSoldierRef.gameObject.SetActive(true);
+                if (PhotonNetwork.InRoom)
+                {
+                    NetEvents.RaiseReliable(NetEvents.SoldierEmbarked, new object[] { slot.loadedSoldierRef.netId, false });
+                    NetEvents.RaiseReliable(NetEvents.SoldierMove, new object[] { slot.loadedSoldierRef.netId, landPos.x, landPos.y });
+                }
             }
         }
 
@@ -675,11 +837,18 @@ public class Ship : MonoBehaviour
             if (s == null || s.IsEmpty) continue;
             if (s.content == ShipSlot.SlotContent.Builder && s.villager != null)
             {
+                if (isLocal && PhotonNetwork.InRoom)
+                    NetEvents.RaiseReliable(NetEvents.VillagerDestroy, new object[] { s.villager.netId });
                 Destroy(s.villager.gameObject);
             }
             else if (s.content == ShipSlot.SlotContent.Soldier && s.loadedSoldierRef != null)
             {
-                if (isLocal) Player_UI.Instance?.AddResource("soldaten", -1);
+                if (isLocal)
+                {
+                    Player_UI.Instance?.AddResource("soldaten", -1);
+                    if (PhotonNetwork.InRoom)
+                        NetEvents.RaiseReliable(NetEvents.SoldierDeath, new object[] { s.loadedSoldierRef.netId });
+                }
                 Destroy(s.loadedSoldierRef.gameObject);
             }
             s.Clear();

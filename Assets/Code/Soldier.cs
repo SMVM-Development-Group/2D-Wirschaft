@@ -83,9 +83,23 @@ public class Soldier : MonoBehaviour
     private float lastAttackTime = -10f;
     private float lastDamageTakenTime = -10f;
     private float nextRepathTime;
+    private float nextPatrolRetryTime;
     private float nextTargetScanTime;
     private float hitFlashTimer;
     private Vector3 lungeOffset;
+    private bool isEmbarked;
+    private bool hasAttackMoveDestination;
+    private Vector2 attackMoveDestination;
+    private bool wasChasing;
+
+    // HP Regeneration & Fruit Boost
+    private const float RegenOutOfCombatDelay = 4.0f;
+    private const float BaseRegenPerSec = 3.5f;
+    private const float FruitBoostRegenPerSec = 10.0f;
+    private const float HpPerFruitConsumed = 25f;
+    private float fruitHealAccumulator;
+    private float regenVfxTimer;
+    private float regenDisplayedAmount;
 
     // Network Sync
     private Vector2 lastSyncedPos;
@@ -104,6 +118,9 @@ public class Soldier : MonoBehaviour
     private GameObject hpBarRoot;
     private Transform hpBarFill;
     private Renderer hpBarFillRend;
+    private Material hpBarBgMat;
+    private Material hpBarFillMat;
+    private Material shieldBarMat;
     private Transform shieldBarFill;
     private GameObject shieldBarObj;
 
@@ -111,7 +128,8 @@ public class Soldier : MonoBehaviour
 
     private void Awake()
     {
-        spriteRenderer = GetComponent<SpriteRenderer>() ?? GetComponentInChildren<SpriteRenderer>();
+        spriteRenderer = GetComponent<SpriteRenderer>();
+        if (spriteRenderer == null) spriteRenderer = GetComponentInChildren<SpriteRenderer>();
         if (spriteRenderer != null) spriteRenderer.sortingOrder = 21;
     }
 
@@ -131,6 +149,20 @@ public class Soldier : MonoBehaviour
     private void OnDestroy()
     {
         if (rangeCircleMat != null) Destroy(rangeCircleMat);
+        if (hpBarBgMat != null) Destroy(hpBarBgMat);
+        if (hpBarFillMat != null) Destroy(hpBarFillMat);
+        if (shieldBarMat != null) Destroy(shieldBarMat);
+    }
+
+    public void SetEmbarkedVisual(bool embarked)
+    {
+        isEmbarked = embarked;
+        if (spriteRenderer != null) spriteRenderer.enabled = !embarked;
+        if (hpBarRoot != null) hpBarRoot.SetActive(!embarked);
+        if (teamRingObj != null) teamRingObj.SetActive(!embarked);
+        if (selectionRingObj != null) selectionRingObj.SetActive(false);
+        Collider2D col = GetComponent<Collider2D>();
+        if (col != null) col.enabled = !embarked;
     }
 
     /// <summary>
@@ -281,7 +313,7 @@ public class Soldier : MonoBehaviour
 
     private void Update()
     {
-        if (IsDead) return;
+        if (IsDead || isEmbarked) return;
 
         UpdateHitFlashAndLunge();
 
@@ -305,6 +337,9 @@ public class Soldier : MonoBehaviour
             currentShield = Mathf.Min(shield, currentShield + 4.5f * Time.deltaTime);
             UpdateHealthBarVisual();
         }
+
+        // HP regeneration out of combat (boosted 2.8x when player has Fruits "wüstenfrucht"!)
+        UpdateHealthRegeneration();
 
         CleanupInvalidTargets();
 
@@ -349,7 +384,12 @@ public class Soldier : MonoBehaviour
             return;
         }
 
-        // No combat target -> follow move / attack-move / patrol orders
+        // No combat target -> resume Attack-Move destination if we finished chasing, then follow orders
+        if (wasChasing)
+        {
+            wasChasing = false;
+            if (hasAttackMoveDestination) SetPath(attackMoveDestination);
+        }
         FollowCurrentPath();
         ApplySoftSeparation();
         BroadcastPositionIfNeeded();
@@ -492,7 +532,11 @@ public class Soldier : MonoBehaviour
         }
         else if (stance != SoldierStance.HoldPosition && (isFocusTargetOrder || dist <= GetAggroSearchRadius() + 3f))
         {
-            ChasePoint(attackShipTarget.transform.position);
+            BuildingInstance shipBi = attackShipTarget.GetComponent<BuildingInstance>();
+            Vector2 shoreTarget = shipBi != null
+                ? shipBi.GetNearestWalkableAccessPoint(Position2D)
+                : (Vector2)attackShipTarget.transform.position;
+            ChasePoint(shoreTarget);
         }
         else
         {
@@ -567,6 +611,16 @@ public class Soldier : MonoBehaviour
         {
             TriggerLunge(target.Position2D);
             AudioManager.Instance?.PlayMeleeSound(transform.position);
+            CombatVFX.SpawnMeleeSlash(transform.position, target.transform.position, soldierType, isCounter);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
+                {
+                    transform.position.x, transform.position.y,
+                    target.transform.position.x, target.transform.position.y,
+                    (int)soldierType, isCounter
+                });
+            }
             target.TakeDamage(finalDmg, attackerActor, isCounter);
         }
     }
@@ -595,6 +649,16 @@ public class Soldier : MonoBehaviour
         {
             TriggerLunge(target.transform.position);
             AudioManager.Instance?.PlayMeleeSound(transform.position);
+            CombatVFX.SpawnMeleeSlash(transform.position, target.transform.position, soldierType, false);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
+                {
+                    transform.position.x, transform.position.y,
+                    target.transform.position.x, target.transform.position.y,
+                    (int)soldierType, false
+                });
+            }
             target.TakeDamage(finalDmg, attackerActor);
         }
     }
@@ -624,8 +688,76 @@ public class Soldier : MonoBehaviour
         {
             TriggerLunge(impactPoint);
             AudioManager.Instance?.PlayMeleeSound(transform.position);
+            Vector3 hitPos = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
+            CombatVFX.SpawnMeleeSlash(transform.position, hitPos, soldierType, soldierType == SoldierType.Sword);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
+                {
+                    transform.position.x, transform.position.y,
+                    hitPos.x, hitPos.y,
+                    (int)soldierType, soldierType == SoldierType.Sword
+                });
+            }
             target.TakeDamage(finalDmg, attackerActor);
         }
+    }
+
+    // ── Out-of-Combat Regeneration & Fruit Boost ─────────────────────────────
+
+    private void UpdateHealthRegeneration()
+    {
+        if (currentHealth >= maxHealth || Time.time - lastDamageTakenTime < RegenOutOfCombatDelay)
+        {
+            regenVfxTimer = 0f;
+            regenDisplayedAmount = 0f;
+            return;
+        }
+
+        bool hasFruit = ResourceManager.Instance != null && ResourceManager.Instance.HasResource("wüstenfrucht", 1);
+        float rate = hasFruit ? FruitBoostRegenPerSec : BaseRegenPerSec;
+        float healed = Mathf.Min(maxHealth - currentHealth, rate * Time.deltaTime);
+        if (healed <= 0f) return;
+
+        currentHealth += healed;
+        regenDisplayedAmount += healed;
+        UpdateHealthBarVisual();
+
+        if (hasFruit)
+        {
+            fruitHealAccumulator += healed;
+            while (fruitHealAccumulator >= HpPerFruitConsumed && ResourceManager.Instance.HasResource("wüstenfrucht", 1))
+            {
+                fruitHealAccumulator -= HpPerFruitConsumed;
+                ResourceManager.Instance.SpendResource("wüstenfrucht", 1);
+            }
+        }
+
+        regenVfxTimer += Time.deltaTime;
+        if (regenVfxTimer >= 1.05f || currentHealth >= maxHealth)
+        {
+            regenVfxTimer = 0f;
+            int shown = Mathf.Max(1, Mathf.RoundToInt(regenDisplayedAmount));
+            regenDisplayedAmount = 0f;
+
+            CombatVFX.SpawnHealSparkles(transform.position, hasFruit);
+            Color healCol = hasFruit ? new Color(1f, 0.56f, 0.80f, 1f) : UITheme.TextPositive;
+            string healLabel = hasFruit ? $"+{shown} [Frucht]" : $"+{shown}";
+            FloatingCombatText.Spawn(transform.position + Vector3.up * 0.65f, healLabel, healCol);
+
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.SoldierHeal, new object[] { netId, currentHealth, hasFruit });
+            }
+        }
+    }
+
+    public void ApplyNetworkHeal(float newHp, bool fruitBoosted)
+    {
+        if (IsDead) return;
+        currentHealth = Mathf.Clamp(newHp, 1f, maxHealth);
+        UpdateHealthBarVisual();
+        CombatVFX.SpawnHealSparkles(transform.position, fruitBoosted);
     }
 
     // ── Damage & Death (Authoritative + Synced) ──────────────────────────────
@@ -676,6 +808,7 @@ public class Soldier : MonoBehaviour
             float absorbed = Mathf.Min(currentShield, remaining);
             currentShield -= absorbed;
             remaining -= absorbed;
+            if (absorbed > 0f) CombatVFX.SpawnShieldBlock(transform.position);
         }
 
         if (remaining > 0f)
@@ -697,8 +830,10 @@ public class Soldier : MonoBehaviour
 
     private void Die(bool broadcast)
     {
-        if (IsDead) return;
+        if (IsDead || isEmbarked) return;
         IsDead = true;
+
+        CombatVFX.SpawnUnitDeathBurst(transform.position, PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer));
 
         if (IsOwnedByLocalPlayer && Player_UI.Instance != null)
         {
@@ -719,6 +854,7 @@ public class Soldier : MonoBehaviour
 
     private void ChasePoint(Vector2 targetPos)
     {
+        wasChasing = true;
         if (Time.time >= nextRepathTime)
         {
             nextRepathTime = Time.time + 0.45f;
@@ -767,13 +903,19 @@ public class Soldier : MonoBehaviour
         // Arrived at destination
         if (hasPatrolOrder)
         {
+            if (Time.time < nextPatrolRetryTime) return;
             patrolGoingToB = !patrolGoingToB;
             Vector2 nextPatrol = patrolGoingToB ? patrolPointB : patrolPointA;
             SetPath(nextPatrol);
+            if (currentPath.Count == 0)
+            {
+                nextPatrolRetryTime = Time.time + 1.5f;
+            }
         }
         else
         {
             hasMoveDestination = false;
+            hasAttackMoveDestination = false;
             isExplicitMoveOrder = false;
             needsFinalStopSync = true;
         }
@@ -887,6 +1029,8 @@ public class Soldier : MonoBehaviour
     public void StopOrders()
     {
         hasMoveDestination = false;
+        hasAttackMoveDestination = false;
+        wasChasing = false;
         isExplicitMoveOrder = false;
         attackMoveEnabled = false;
         hasPatrolOrder = false;
@@ -906,6 +1050,8 @@ public class Soldier : MonoBehaviour
         isFocusTargetOrder = false;
         hasPatrolOrder = false;
         attackMoveEnabled = false;
+        hasAttackMoveDestination = false;
+        wasChasing = false;
         isExplicitMoveOrder = true; // Pure move obeys retreat cleanly!
         SetPath(destination);
     }
@@ -918,6 +1064,9 @@ public class Soldier : MonoBehaviour
         isFocusTargetOrder = false;
         hasPatrolOrder = false;
         attackMoveEnabled = true;
+        hasAttackMoveDestination = true;
+        attackMoveDestination = destination;
+        wasChasing = false;
         isExplicitMoveOrder = false;
         SetPath(destination);
     }
@@ -1073,8 +1222,9 @@ public class Soldier : MonoBehaviour
             bg.transform.localScale = new Vector3(w + 0.05f, h + 0.04f, 1f);
             Destroy(bg.GetComponent<MeshCollider>());
             Renderer bgR = bg.GetComponent<Renderer>();
-            bgR.material = new Material(Shader.Find("Sprites/Default"));
-            bgR.material.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
+            hpBarBgMat = new Material(Shader.Find("Sprites/Default"));
+            hpBarBgMat.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
+            bgR.sharedMaterial = hpBarBgMat;
             bgR.sortingOrder = 35;
 
             GameObject fill = GameObject.CreatePrimitive(PrimitiveType.Quad);
@@ -1083,7 +1233,8 @@ public class Soldier : MonoBehaviour
             fill.transform.localScale = new Vector3(w, h, 1f);
             Destroy(fill.GetComponent<MeshCollider>());
             hpBarFillRend = fill.GetComponent<Renderer>();
-            hpBarFillRend.material = new Material(Shader.Find("Sprites/Default"));
+            hpBarFillMat = new Material(Shader.Find("Sprites/Default"));
+            hpBarFillRend.sharedMaterial = hpBarFillMat;
             hpBarFillRend.sortingOrder = 36;
             hpBarFill = fill.transform;
 
@@ -1095,8 +1246,9 @@ public class Soldier : MonoBehaviour
                 shieldBarObj.transform.localScale = new Vector3(w, 0.06f, 1f);
                 Destroy(shieldBarObj.GetComponent<MeshCollider>());
                 Renderer shR = shieldBarObj.GetComponent<Renderer>();
-                shR.material = new Material(Shader.Find("Sprites/Default"));
-                shR.material.color = new Color(0.32f, 0.82f, 1f, 0.95f);
+                shieldBarMat = new Material(Shader.Find("Sprites/Default"));
+                shieldBarMat.color = new Color(0.32f, 0.82f, 1f, 0.95f);
+                shR.sharedMaterial = shieldBarMat;
                 shR.sortingOrder = 37;
                 shieldBarFill = shieldBarObj.transform;
             }
@@ -1131,9 +1283,9 @@ public class Soldier : MonoBehaviour
         hpBarFill.localScale = new Vector3(w * pct, 0.11f, 1f);
         hpBarFill.localPosition = new Vector3(-w * (1f - pct) * 0.5f, 0f, -0.01f);
 
-        if (hpBarFillRend != null)
+        if (hpBarFillMat != null)
         {
-            hpBarFillRend.material.color = IsOwnedByLocalPlayer
+            hpBarFillMat.color = IsOwnedByLocalPlayer
                 ? Color.Lerp(UITheme.TextNegative, UITheme.TextPositive, pct)
                 : PlayerColorUtility.GetColorForActor(ownerActorNumber, false);
         }

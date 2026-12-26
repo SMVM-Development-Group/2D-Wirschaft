@@ -1,25 +1,64 @@
 using UnityEngine;
 
 /// <summary>
-/// Fog of War vision revealer. Automatically explores terrain as mobile units (soldiers, ships) move!
+/// Fog of War vision revealer.
+/// CRITICAL: isLocalPlayer defaults to FALSE and OnEnable() never explores on its own,
+/// so AddComponent&lt;FogRevealer&gt;() on enemy units/buildings NEVER leaks enemy islands into Fog of War!
+/// Always call Configure(isLocal, revealRadius) after adding.
 /// </summary>
 public class FogRevealer : MonoBehaviour
 {
-    public float radius = 6f;
-    public bool isLocalPlayer = true;
+    public float radius = 7f;
+    public bool isLocalPlayer = false;
 
     private GameObject maskObj;
     private Material maskMat;
     private Vector2 lastExploredPos;
+    private bool hasExploredInitial;
     private static Texture2D maskCircleTexture;
+
+    /// <summary>
+    /// Safely configures ownership and vision radius without ever leaking enemy terrain.
+    /// </summary>
+    public void Configure(bool local, float revealRadius)
+    {
+        isLocalPlayer = local;
+        radius = Mathf.Clamp(revealRadius, 1f, 32f);
+
+        if (isLocalPlayer)
+        {
+            if (enabled && gameObject.activeInHierarchy)
+            {
+                EnsureMask();
+                UpdateMaskScale();
+                if (maskObj != null) maskObj.SetActive(true);
+                lastExploredPos = transform.position;
+                hasExploredInitial = true;
+                FogProjector.RegisterExploration(lastExploredPos, radius);
+            }
+        }
+        else
+        {
+            if (maskObj != null)
+            {
+                Destroy(maskObj);
+                maskObj = null;
+            }
+        }
+    }
 
     private void Start()
     {
-        if (isLocalPlayer)
+        if (isLocalPlayer && enabled)
         {
-            CreateMask();
-            lastExploredPos = transform.position;
-            FogProjector.RegisterExploration(lastExploredPos, radius);
+            EnsureMask();
+            UpdateMaskScale();
+            if (!hasExploredInitial)
+            {
+                lastExploredPos = transform.position;
+                hasExploredInitial = true;
+                FogProjector.RegisterExploration(lastExploredPos, radius);
+            }
         }
     }
 
@@ -27,22 +66,34 @@ public class FogRevealer : MonoBehaviour
     {
         if (!isLocalPlayer)
         {
-            if (maskObj != null && maskObj.activeSelf) maskObj.SetActive(false);
+            if (maskObj != null)
+            {
+                Destroy(maskObj);
+                maskObj = null;
+            }
             return;
         }
 
-        if (maskObj == null) CreateMask();
-        else if (!maskObj.activeSelf) maskObj.SetActive(true);
+        if (maskObj == null)
+        {
+            EnsureMask();
+            UpdateMaskScale();
+        }
+        else if (!maskObj.activeSelf)
+        {
+            maskObj.SetActive(true);
+        }
 
         Vector2 pos = transform.position;
-        if (Vector2.Distance(pos, lastExploredPos) >= 2.2f)
+        if (!hasExploredInitial || Vector2.Distance(pos, lastExploredPos) >= 2.0f)
         {
             lastExploredPos = pos;
+            hasExploredInitial = true;
             FogProjector.RegisterExploration(pos, radius);
         }
     }
 
-    private void CreateMask()
+    private void EnsureMask()
     {
         if (!isLocalPlayer || maskObj != null) return;
 
@@ -50,23 +101,29 @@ public class FogRevealer : MonoBehaviour
         maskObj.name = "MaskIndicator";
         maskObj.transform.SetParent(transform, false);
         maskObj.transform.localPosition = Vector3.zero;
-
-        // Compensate for parent scale so mask radius is exact in world units!
-        Vector3 ps = transform.localScale;
-        float invX = Mathf.Abs(ps.x) > 0.01f ? 1f / ps.x : 1f;
-        float invY = Mathf.Abs(ps.y) > 0.01f ? 1f / ps.y : 1f;
-        float diameter = radius * 2.1f;
-        maskObj.transform.localScale = new Vector3(diameter * invX, diameter * invY, 1f);
         maskObj.layer = 31;
 
         Destroy(maskObj.GetComponent<MeshCollider>());
         Renderer rend = maskObj.GetComponent<Renderer>();
-        Shader maskShader = Shader.Find("Unlit/Transparent") ?? Shader.Find("Sprites/Default");
+        Shader maskShader = UITheme.FindSafeShader("Unlit/Transparent", "Sprites/Default");
         maskMat = new Material(maskShader);
         maskMat.mainTexture = GetMaskCircleTexture();
         maskMat.color = Color.white;
         maskMat.renderQueue = 3000;
         rend.sharedMaterial = maskMat;
+
+        UpdateMaskScale();
+    }
+
+    public void UpdateMaskScale()
+    {
+        if (maskObj == null) return;
+        // Compensate for parent scale so mask diameter matches exact world radius!
+        Vector3 ps = transform.localScale;
+        float invX = Mathf.Abs(ps.x) > 0.01f ? 1f / Mathf.Abs(ps.x) : 1f;
+        float invY = Mathf.Abs(ps.y) > 0.01f ? 1f / Mathf.Abs(ps.y) : 1f;
+        float diameter = radius * 2.0f;
+        maskObj.transform.localScale = new Vector3(diameter * invX, diameter * invY, 1f);
     }
 
     private static Texture2D GetMaskCircleTexture()
@@ -80,7 +137,7 @@ public class FogRevealer : MonoBehaviour
         Color[] pixels = new Color[size * size];
         Vector2 center = new Vector2(size * 0.5f, size * 0.5f);
         float radiusPx = size * 0.5f;
-        float feather = 14f;
+        float feather = 16f;
 
         for (int y = 0; y < size; y++)
         {
@@ -101,11 +158,6 @@ public class FogRevealer : MonoBehaviour
     {
         FogProjector.AddRevealer(this);
         if (maskObj != null) maskObj.SetActive(isLocalPlayer);
-        if (isLocalPlayer)
-        {
-            lastExploredPos = transform.position;
-            FogProjector.RegisterExploration(lastExploredPos, radius);
-        }
     }
 
     private void OnDisable()

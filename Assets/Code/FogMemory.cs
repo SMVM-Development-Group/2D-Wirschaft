@@ -37,6 +37,7 @@ public class FogMemory : MonoBehaviour
     private FovState state = FovState.Unknown;
     private bool logicalVisible = true;
     private Renderer[] sources;
+    private bool postStartRefreshed;
     private readonly List<Ghost> ghosts = new List<Ghost>();
     private Vector3 lastSeenPos;
     private float pollTimer;
@@ -76,8 +77,20 @@ public class FogMemory : MonoBehaviour
         pollTimer = Random.Range(0.05f, PollInterval); // Poll-Intervall ueber Frames verteilen
     }
 
+    private void OnDestroy()
+    {
+        HideGhosts();
+    }
+
     private void Update()
     {
+        if (!postStartRefreshed)
+        {
+            postStartRefreshed = true;
+            CollectSources();
+            SetSourcesEnabled(state == FovState.Live);
+        }
+
         pollTimer -= Time.deltaTime;
         if (pollTimer > 0f) return;
         pollTimer = PollInterval;
@@ -142,13 +155,22 @@ public class FogMemory : MonoBehaviour
         sources = list.ToArray();
     }
 
-    /// <summary>Renderer, die NICHT ins Gedaechtnis gehoeren (Maske/Explored-Mesh/eigene Fabrik-Helper).</summary>
+    /// <summary>Renderer, die nie gesteuert werden duerfen (Fog-Masken / Range-Ringe).</summary>
     private static bool IsExcluded(Renderer r)
     {
         if (r == null) return true;
-        if (r.gameObject.name == "FogMask" || r.gameObject.name == "MaskIndicator") return true;
-        if (r.gameObject.layer == 31 || r.gameObject.layer == 30) return true; // Fog-Masken-Layer
+        string n = r.gameObject.name;
+        if (n == "FogMask" || n == "MaskIndicator" || n == "RangeCircle" || n == "TowerAttackRange" || n == "SelectionRing") return true;
+        if (r.gameObject.layer == 31 || r.gameObject.layer == 30) return true;
         return false;
+    }
+
+    /// <summary>UI-/Status-Overlays (HP-Balken, Team-Ringe) werden im Nebel ausgeblendet, aber NIE als Ghost eingefroren.</summary>
+    private static bool IsExcludedFromGhost(Renderer r)
+    {
+        if (IsExcluded(r)) return true;
+        string n = r.gameObject.name;
+        return n == "HP_BG" || n == "HP_Fill" || n == "ShieldBar" || n == "TeamRing" || n == "MissingResourceBadge";
     }
 
     private void SetSourcesEnabled(bool on)
@@ -191,7 +213,7 @@ public class FogMemory : MonoBehaviour
 
         foreach (Renderer r in sources)
         {
-            if (r == null || IsExcluded(r)) continue;
+            if (r == null || IsExcludedFromGhost(r)) continue;
 
             GameObject g;
             Vector3 gPos = r.transform.position + shift;
@@ -219,11 +241,12 @@ public class FogMemory : MonoBehaviour
                 Texture tex = mat != null ? mat.mainTexture : null;
                 Color col2 = mat != null ? mat.color : Color.white;
 
-                Shader sh = Shader.Find("Sprites/Default") ?? Shader.Find("Unlit/Transparent");
-                Material gm = new Material(sh != null ? sh : Shader.Find("Unlit/Color"));
+                Shader sh = UITheme.FindSafeShader("Sprites/Default", "Unlit/Transparent", "Unlit/Color");
+                Material gm = new Material(sh);
                 if (tex != null) gm.mainTexture = tex;
                 gm.color = Dim(col2);
                 gr.material = gm;
+                g.AddComponent<FogGhostMaterialCleanup>().mat = gm;
             }
 
             g.transform.SetParent(GhostRoot, false);
@@ -280,6 +303,15 @@ public class FogMemory : MonoBehaviour
             // wuerde der Snapshot genau in dem Moment geloescht, in dem er entsteht
             // (die letzte gesehene Position liegt ja per Definition am Sichtrand).
             if (FogProjector.VisibilityDepth(pos) > 3f) Destroy(gameObject);
+        }
+    }
+
+    private class FogGhostMaterialCleanup : MonoBehaviour
+    {
+        public Material mat;
+        private void OnDestroy()
+        {
+            if (mat != null) Destroy(mat);
         }
     }
 }

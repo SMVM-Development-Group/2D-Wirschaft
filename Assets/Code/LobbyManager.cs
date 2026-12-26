@@ -51,6 +51,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private Button[] workerButtons;
     private Button[] worldSizeButtons;
     private Button[] debugButtons;
+    private Button rerollSeedButton;
+    private TextMeshProUGUI seedBadgeText;
 
     private bool isStartingGame;
     private bool pendingStartAfterPropSync;
@@ -76,10 +78,14 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private void Start()
     {
         Time.timeScale = 1f;
-        PhotonNetwork.AutomaticallySyncScene = true;
+        Application.runInBackground = true;
+        PhotonNetwork.KeepAliveInBackground = 60f;
+        PhotonNetwork.IsMessageQueueRunning = true;
 
         if (!PhotonNetwork.InRoom)
         {
+            Debug.LogWarning("[LobbyManager] Not in a Photon room on Start — returning to StartMenu.");
+            MainMenu.LastNoticeMessage = "Nicht mehr in der Lobby (Raum wurde geschlossen).";
             SceneManager.LoadScene(SceneNames.StartMenuScene);
             return;
         }
@@ -87,7 +93,16 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (PhotonNetwork.IsMasterClient)
         {
             EnsureDefaultLobbySettings();
+            // Guarantee Photon's scene sync property is explicitly "LobbyScene" so joining guests
+            // are NEVER bounced back to StartMenuScene!
+            ExitGames.Client.Photon.Hashtable props = PhotonNetwork.CurrentRoom.CustomProperties;
+            if (props == null || !props.TryGetValue("curScn", out object scnObj) || !SceneNames.LobbyScene.Equals(scnObj))
+            {
+                PhotonNetwork.CurrentRoom.SetCustomProperties(new ExitGames.Client.Photon.Hashtable { { "curScn", SceneNames.LobbyScene } });
+            }
         }
+
+        PhotonNetwork.AutomaticallySyncScene = true;
 
         BuildPolishedLobbyUI();
         RefreshAllUI();
@@ -175,10 +190,11 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private void OnLeaveLobbyClicked()
     {
+        MainMenu.PendingLeaveRoomOnStart = true;
         if (PhotonNetwork.InRoom)
         {
             if (leaveButton != null) leaveButton.interactable = false;
-            PhotonNetwork.LeaveRoom();
+            PhotonNetwork.LeaveRoom(false);
         }
         else
         {
@@ -228,12 +244,15 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     public override void OnLeftRoom()
     {
+        MainMenu.PendingLeaveRoomOnStart = false;
         SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 
     public override void OnDisconnected(DisconnectCause cause)
     {
         Debug.LogWarning($"[LobbyManager] Disconnected: {cause}");
+        MainMenu.PendingLeaveRoomOnStart = false;
+        MainMenu.LastNoticeMessage = $"Verbindung in der Lobby getrennt ({cause}).";
         SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 
@@ -314,7 +333,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
 
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        CanvasScaler scaler = canvas.GetComponent<CanvasScaler>() ?? canvas.gameObject.AddComponent<CanvasScaler>();
+        CanvasScaler scaler = UITheme.GetOrAdd<CanvasScaler>(canvas.gameObject);
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1920f, 1080f);
         scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
@@ -333,17 +352,8 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         root.offsetMin = Vector2.zero;
         root.offsetMax = Vector2.zero;
 
-        Image bg = root.gameObject.AddComponent<Image>();
-        Sprite bgSprite = UITheme.LoadCachedSprite("Textures/background");
-        if (bgSprite != null)
-        {
-            bg.sprite = bgSprite;
-            bg.color = new Color(0.36f, 0.39f, 0.45f, 1f);
-        }
-        else
-        {
-            bg.color = new Color(0.05f, 0.07f, 0.11f, 1f);
-        }
+        // Aspect-ratio-preserving Cover Background (never stretches!)
+        UITheme.CreateCoverBackground(root, "Textures/background", new Color(0.42f, 0.45f, 0.52f, 1f));
 
         RectTransform vig = UITheme.CreateRect("Vignette", root);
         vig.anchorMin = Vector2.zero;
@@ -398,11 +408,23 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         pTitle.rectTransform.anchoredPosition = new Vector2(0f, -14f);
         pTitle.rectTransform.sizeDelta = new Vector2(-36f, 26f);
 
-        playerListContainer = UITheme.CreateRect("PlayerListContent", playersCard);
-        playerListContainer.anchorMin = new Vector2(0f, 0f);
+        // Scrollable Player List so even 8 players never collide with JoinLogHost!
+        RectTransform pScrollRT = UITheme.CreateRect("PlayerScroll", playersCard);
+        pScrollRT.anchorMin = new Vector2(0f, 0f);
+        pScrollRT.anchorMax = new Vector2(1f, 1f);
+        pScrollRT.offsetMin = new Vector2(18f, joinLogUI != null ? 78f : 16f);
+        pScrollRT.offsetMax = new Vector2(-18f, -48f);
+        pScrollRT.gameObject.AddComponent<RectMask2D>();
+
+        ScrollRect psr = pScrollRT.gameObject.AddComponent<ScrollRect>();
+        UITheme.ConfigureScrollRect(psr);
+
+        playerListContainer = UITheme.CreateRect("PlayerListContent", pScrollRT);
+        playerListContainer.anchorMin = new Vector2(0f, 1f);
         playerListContainer.anchorMax = new Vector2(1f, 1f);
-        playerListContainer.offsetMin = new Vector2(18f, 16f);
-        playerListContainer.offsetMax = new Vector2(-18f, -48f);
+        playerListContainer.pivot = new Vector2(0.5f, 1f);
+        playerListContainer.anchoredPosition = Vector2.zero;
+        playerListContainer.sizeDelta = Vector2.zero;
 
         VerticalLayoutGroup pvlg = playerListContainer.gameObject.AddComponent<VerticalLayoutGroup>();
         pvlg.spacing = 8f;
@@ -410,6 +432,10 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         pvlg.childControlHeight = true;
         pvlg.childForceExpandWidth = true;
         pvlg.childForceExpandHeight = false;
+        playerListContainer.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        psr.viewport = pScrollRT;
+        psr.content = playerListContainer;
 
         // Dock JoinLogUI cleanly inside bottom of PlayersCard if present
         if (joinLogUI != null)
@@ -450,9 +476,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         chatScrollRect = scrollRT.gameObject.AddComponent<ScrollRect>();
-        chatScrollRect.horizontal = false;
-        chatScrollRect.vertical = true;
-        chatScrollRect.scrollSensitivity = 25f;
+        UITheme.ConfigureScrollRect(chatScrollRect);
 
         RectTransform contentRT = UITheme.CreateRect("ChatContent", scrollRT);
         contentRT.anchorMin = new Vector2(0f, 1f);
@@ -537,6 +561,27 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         debugButtons = CreateOptionRow(settingsCard, "Debug-Ressourcen (999)", new[] { "Aus", "An" },
             idx => SetRoomSetting(LobbySettingsKeys.DebugMode, idx == 1));
+
+        // Map Seed Row with Host Reroll button
+        RectTransform seedRow = UITheme.CreateRect("SeedRow", settingsCard);
+        seedRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+        HorizontalLayoutGroup shlg = seedRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        shlg.spacing = 10f;
+        shlg.childControlWidth = true;
+        shlg.childControlHeight = true;
+        shlg.childForceExpandWidth = false;
+
+        UITheme.CreateText(seedRow, "SeedLbl", "Karten-Seed", 15f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
+            .gameObject.AddComponent<LayoutElement>().preferredWidth = 220f;
+
+        seedBadgeText = UITheme.CreateText(seedRow, "SeedVal", "#---", 15f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        seedBadgeText.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        rerollSeedButton = UITheme.CreateButton(seedRow, "RerollSeedBtn", "NEUE KARTE", UITheme.AccentBlue, UITheme.BorderGoldSoft, 13f, () =>
+        {
+            SetRoomSetting(LobbySettingsKeys.MapSeed, Random.Range(1, 9999999));
+        });
+        rerollSeedButton.gameObject.AddComponent<LayoutElement>().preferredWidth = 140f;
 
         UITheme.CreateDivider(settingsCard);
 
@@ -685,6 +730,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         int workers = GetRoomSetting(LobbySettingsKeys.StartWorkers, 2);
         string worldSize = GetRoomSetting(LobbySettingsKeys.WorldSize, "Standard");
         bool debugMode = GetRoomSetting(LobbySettingsKeys.DebugMode, false);
+        int seed = GetRoomSetting(LobbySettingsKeys.MapSeed, 0);
 
         ApplyGroupState(speedButtons, ClosestIndex(SpeedOptions, speed), isHost);
         ApplyGroupState(dayLengthButtons, ClosestIndex(DayLengthOptions, dayLen), isHost);
@@ -692,6 +738,9 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         ApplyGroupState(workerButtons, System.Array.IndexOf(WorkerOptions, workers), isHost);
         ApplyGroupState(worldSizeButtons, System.Array.IndexOf(WorldSizeOptions, worldSize), isHost);
         ApplyGroupState(debugButtons, debugMode ? 1 : 0, isHost);
+
+        if (seedBadgeText != null) seedBadgeText.text = $"#{seed}";
+        if (rerollSeedButton != null) rerollSeedButton.interactable = isHost;
 
         if (settingsSummaryText != null)
         {

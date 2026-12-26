@@ -14,6 +14,8 @@ public class GridManager : MonoBehaviour
 
     private GameObject gridObj;
     private Transform mainCamTransform;
+    private Material runtimeBorderMat;
+    private Material runtimeFallbackGridMat;
 
     public float HalfGridSize => gridSize * 0.5f;
 
@@ -84,10 +86,18 @@ public class GridManager : MonoBehaviour
         }
         else
         {
-            Shader fallbackShader = Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
-            gridRenderer.material = new Material(fallbackShader);
-            gridRenderer.material.color = new Color(0.06f, 0.13f, 0.22f, 1f);
+            Shader fallbackShader = UITheme.FindSafeShader("Unlit/Color", "Sprites/Default");
+            runtimeFallbackGridMat = new Material(fallbackShader);
+            runtimeFallbackGridMat.color = new Color(0.06f, 0.13f, 0.22f, 1f);
+            gridRenderer.sharedMaterial = runtimeFallbackGridMat;
         }
+    }
+
+    private void OnDestroy()
+    {
+        if (runtimeBorderMat != null) Destroy(runtimeBorderMat);
+        if (runtimeFallbackGridMat != null) Destroy(runtimeFallbackGridMat);
+        if (Instance == this) Instance = null;
     }
 
     private void CreateBorder()
@@ -115,8 +125,8 @@ public class GridManager : MonoBehaviour
             new Vector3(thickness, gridSize, 1f)
         };
 
-        Material borderMat = new Material(Shader.Find("Sprites/Default"));
-        borderMat.color = borderColor;
+        runtimeBorderMat = new Material(Shader.Find("Sprites/Default"));
+        runtimeBorderMat.color = borderColor;
 
         for (int i = 0; i < 4; i++)
         {
@@ -126,11 +136,11 @@ public class GridManager : MonoBehaviour
             side.transform.position = positions[i];
             side.transform.localScale = scales[i];
             Destroy(side.GetComponent<MeshCollider>());
-            side.GetComponent<Renderer>().material = borderMat;
+            side.GetComponent<Renderer>().sharedMaterial = runtimeBorderMat;
         }
     }
 
-    private void Update()
+    private void LateUpdate()
     {
         if (mainCamTransform == null && Camera.main != null)
             mainCamTransform = Camera.main.transform;

@@ -178,13 +178,14 @@ public class Warehouse : MonoBehaviour
 
     public bool LoadShip(Ship ship, string resourceId, int amount)
     {
-        if (ship == null || !isLocal) return false;
+        if (ship == null || !isLocal || amount <= 0) return false;
         int available = GetStoredAmount(resourceId);
-        int toLoad = Mathf.Min(amount, available, ship.GetFreeCargoSpace());
+        int toLoad = Mathf.Min(amount, available, ship.GetFreeCargoSpaceFor(resourceId));
         if (toLoad <= 0) return false;
 
-        SpendResource(resourceId, toLoad);
-        ship.TryLoadMaterial(resourceId, toLoad);
+        int actuallyLoaded = ship.LoadMaterialUpTo(resourceId, toLoad);
+        if (actuallyLoaded <= 0) return false;
+        SpendResource(resourceId, actuallyLoaded);
         return true;
     }
 

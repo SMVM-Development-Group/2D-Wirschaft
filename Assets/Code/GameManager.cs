@@ -38,6 +38,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private bool chatBuilt;
     private bool isGameScene;
     private bool worldStateApplied;
+    private bool hasEverHadLocalWarehouse;
+    private bool hasEverHadEnemyWarehouse;
     private float matchEndCheckTimer;
 
     private void Awake()
@@ -78,6 +80,10 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private void Start()
     {
         if (!isGameScene) return;
+
+        Application.runInBackground = true;
+        PhotonNetwork.KeepAliveInBackground = 60f;
+        PhotonNetwork.IsMessageQueueRunning = true;
 
         EnsureRequiredManagers();
         ApplyLobbyGameSpeed();
@@ -327,12 +333,28 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private void RevealLocalStartingIsland(Vector2 islandPos)
     {
-        GameObject islandRevealer = new GameObject("StartIslandRevealer");
-        islandRevealer.transform.position = new Vector3(islandPos.x, islandPos.y, 0f);
-        FogRevealer fr = islandRevealer.AddComponent<FogRevealer>();
-        fr.radius = 55f;
-        fr.isLocalPlayer = true;
-        FogProjector.RegisterExploration(islandPos, 55f);
+        // Reveal ONLY the natural organic shape of the player's starting island + a clean 3-tile shoreline
+        // (replaces the old giant 55-radius ocean circle that revealed empty sea & neighbor islands!)
+        var islandCells = IslandManager.GetIslandCells(LocalIslandIndex);
+        if (islandCells != null && islandCells.Count > 0)
+        {
+            foreach (Vector2Int cell in islandCells)
+            {
+                FogProjector.RegisterSingleCell(cell);
+                // Add tight 3-tile coastal margin around shore cells only (fast!)
+                if (!IslandManager.IsLand(new Vector2(cell.x + 1, cell.y)) ||
+                    !IslandManager.IsLand(new Vector2(cell.x - 1, cell.y)) ||
+                    !IslandManager.IsLand(new Vector2(cell.x, cell.y + 1)) ||
+                    !IslandManager.IsLand(new Vector2(cell.x, cell.y - 1)))
+                {
+                    FogProjector.RegisterExploration(new Vector2(cell.x, cell.y), 3.2f);
+                }
+            }
+        }
+        else
+        {
+            FogProjector.RegisterExploration(islandPos, 18f);
+        }
     }
 
     private void SpawnDummyOpponent()
@@ -428,8 +450,20 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 if (photonEvent.CustomData is object[] sDeadData) ReceiveSoldierDeath(sDeadData);
                 break;
 
+            case NetEvents.SoldierEmbarked:
+                if (photonEvent.CustomData is object[] sEmbData) ReceiveSoldierEmbarked(sEmbData);
+                break;
+
             case NetEvents.SoldierAttackVfx:
                 if (photonEvent.CustomData is object[] svfxData) ReceiveProjectileVfx(svfxData);
+                break;
+
+            case NetEvents.SoldierHeal:
+                if (photonEvent.CustomData is object[] sHealData) ReceiveSoldierHeal(sHealData);
+                break;
+
+            case NetEvents.MeleeSlashVfx:
+                if (photonEvent.CustomData is object[] slashData) ReceiveMeleeSlashVfx(slashData);
                 break;
 
             case NetEvents.BuildingDestroy:
@@ -568,8 +602,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         s.Initialize(type, mat, isLocal ? Team.Player : Team.Enemy, ownerActor, netId);
 
         FogRevealer fr = solObj.AddComponent<FogRevealer>();
-        fr.radius = type == SoldierType.Bow ? 10f : 7f;
-        fr.isLocalPlayer = isLocal;
+        fr.Configure(isLocal, type == SoldierType.Bow ? 9f : 7f);
 
         if (!isLocal)
         {
@@ -618,13 +651,49 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
     }
 
+    private void ReceiveSoldierEmbarked(object[] data)
+    {
+        if (data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        bool embarked = System.Convert.ToBoolean(data[1]);
+        Soldier s = Soldier.FindByNetId(netId);
+        if (s != null && !s.IsOwnedByLocalPlayer)
+        {
+            s.SetEmbarkedVisual(embarked);
+        }
+    }
+
     private void ReceiveProjectileVfx(object[] data)
     {
         if (data.Length < 4) return;
         Vector3 from = new Vector3(System.Convert.ToSingle(data[0]), System.Convert.ToSingle(data[1]), -0.25f);
         Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
         bool isCannon = data.Length >= 5 && System.Convert.ToBoolean(data[4]);
-        ArrowProjectile.SpawnVisualOnly(from, to, isCannon);
+        bool isFireBolt = data.Length >= 6 && System.Convert.ToBoolean(data[5]);
+        ArrowProjectile.SpawnVisualOnly(from, to, isCannon, isFireBolt);
+    }
+
+    private void ReceiveSoldierHeal(object[] data)
+    {
+        if (data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        float newHp = System.Convert.ToSingle(data[1]);
+        bool fruitBoosted = data.Length >= 3 && System.Convert.ToBoolean(data[2]);
+        Soldier s = Soldier.FindByNetId(netId);
+        if (s != null && !s.IsOwnedByLocalPlayer)
+        {
+            s.ApplyNetworkHeal(newHp, fruitBoosted);
+        }
+    }
+
+    private void ReceiveMeleeSlashVfx(object[] data)
+    {
+        if (data.Length < 6) return;
+        Vector3 from = new Vector3(System.Convert.ToSingle(data[0]), System.Convert.ToSingle(data[1]), -0.25f);
+        Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
+        SoldierType sType = (SoldierType)System.Convert.ToInt32(data[4]);
+        bool isCounter = System.Convert.ToBoolean(data[5]);
+        CombatVFX.SpawnMeleeSlash(from, to, sType, isCounter);
     }
 
     private void ReceiveBuildingDestroy(object[] data)
@@ -825,6 +894,17 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
         state[(byte)4] = rnList.ToArray();
 
+        // 6. Main Warehouses current HP & owner (in case damaged or captured before late-join!)
+        List<object> mainWhList = new List<object>();
+        foreach (BuildingInstance b in BuildingInstance.AllBuildings)
+        {
+            if (b == null || !b.isPreBuiltLodging) continue;
+            mainWhList.Add(b.netId);
+            mainWhList.Add(b.ownerActorNumber);
+            mainWhList.Add(b.currentHP);
+        }
+        state[(byte)5] = mainWhList.ToArray();
+
         NetEvents.RaiseReliableToActor(NetEvents.WorldStateResponse, state, targetPlayer.ActorNumber);
         Debug.Log($"[GameManager] Sent full world state to late-joiner {targetPlayer.NickName}.");
     }
@@ -920,6 +1000,26 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 IslandManager.RemoveResourceNodeAt(new Vector2(System.Convert.ToSingle(rns[i]), System.Convert.ToSingle(rns[i + 1])), false);
             }
         }
+
+        // 6. Main Warehouses HP & owner sync
+        if (stateData.TryGetValue((byte)5, out object mwhObj) && mwhObj is object[] mwhs)
+        {
+            for (int i = 0; i + 2 < mwhs.Length; i += 3)
+            {
+                int mNetId = System.Convert.ToInt32(mwhs[i]);
+                int mOwner = System.Convert.ToInt32(mwhs[i + 1]);
+                int mHp = System.Convert.ToInt32(mwhs[i + 2]);
+                BuildingInstance mbi = BuildingInstance.FindByNetId(mNetId);
+                if (mbi != null)
+                {
+                    mbi.ownerActorNumber = mOwner;
+                    mbi.isLocal = mOwner == localActor;
+                    mbi.currentHP = Mathf.Clamp(mHp, 1, mbi.maxHP);
+                    mbi.ApplyOwnerVisualTint();
+                    mbi.UpdateHealthBar();
+                }
+            }
+        }
     }
 
     // ── Victory / Defeat Evaluation ──────────────────────────────────────────
@@ -930,11 +1030,15 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         int localWarehouses = WarehouseManager.Instance.GetLocalWarehouseCount();
         int enemyWarehouses = WarehouseManager.Instance.GetEnemyWarehouseCount();
 
-        if (localWarehouses <= 0)
+        if (localWarehouses > 0) hasEverHadLocalWarehouse = true;
+        if (enemyWarehouses > 0) hasEverHadEnemyWarehouse = true;
+
+        // Only evaluate defeat/victory once warehouses actually existed (never false-triggers on startup!)
+        if (hasEverHadLocalWarehouse && localWarehouses <= 0)
         {
             TriggerMatchEnd(false, "Alle deine Lagerhäuser wurden zerstört oder erobert!");
         }
-        else if (enemyWarehouses <= 0 && (PhotonNetwork.InRoom ? PhotonNetwork.CurrentRoom.PlayerCount > 1 || IsTestModeRoom() : true))
+        else if (hasEverHadEnemyWarehouse && enemyWarehouses <= 0)
         {
             TriggerMatchEnd(true, "Du hast alle feindlichen Inseln erobert!");
         }
@@ -997,9 +1101,10 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     public void ReturnToMenu()
     {
         Time.timeScale = 1f;
+        MainMenu.PendingLeaveRoomOnStart = true;
         if (PhotonNetwork.InRoom)
         {
-            PhotonNetwork.LeaveRoom();
+            PhotonNetwork.LeaveRoom(false);
         }
         else if (PhotonNetwork.IsConnected)
         {
@@ -1007,6 +1112,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
         else
         {
+            MainMenu.PendingLeaveRoomOnStart = false;
             SceneManager.LoadScene(SceneNames.StartMenuScene);
         }
     }
@@ -1015,6 +1121,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (!isGameScene) return;
         Time.timeScale = 1f;
+        MainMenu.PendingLeaveRoomOnStart = false;
         SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 
@@ -1022,6 +1129,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (!isGameScene) return;
         Time.timeScale = 1f;
+        MainMenu.PendingLeaveRoomOnStart = false;
+        MainMenu.LastNoticeMessage = $"Verbindung im Spiel getrennt ({cause}).";
         SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 
@@ -1083,9 +1192,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         chatScrollRect = scrollRT.gameObject.AddComponent<ScrollRect>();
-        chatScrollRect.horizontal = false;
-        chatScrollRect.vertical = true;
-        chatScrollRect.scrollSensitivity = 24f;
+        UITheme.ConfigureScrollRect(chatScrollRect);
 
         RectTransform contentRT = UITheme.CreateRect("Content", scrollRT);
         contentRT.anchorMin = new Vector2(0f, 1f);

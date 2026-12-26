@@ -49,9 +49,10 @@ Shader "Custom/CloudFogShader"
                 float visible = tex2D(_MaskTex, i.uv).r;
                 float explored = tex2D(_ExploredTex, i.uv).r;
                 
-                // Calculate scrolling UVs for natural cloud movements
-                float2 uvMain = i.uv * _Scale + float2(_Time.y * _Speed, _Time.y * _Speed * 0.4);
-                float2 uvDetail = i.uv * _Scale * 1.6 + float2(-_Time.y * _Speed * 0.7, _Time.y * _Speed * 0.5);
+                // Calculate scrolling UVs with aspect correction (Fog1/Fog2 are 247x175 = 1.41 aspect)
+                float2 aspectUv = float2(i.uv.x, i.uv.y * 1.41);
+                float2 uvMain = aspectUv * _Scale + float2(_Time.y * _Speed, _Time.y * _Speed * 0.4);
+                float2 uvDetail = aspectUv * _Scale * 1.6 + float2(-_Time.y * _Speed * 0.7, _Time.y * _Speed * 0.5);
                 
                 // Sample both fog textures
                 fixed4 colMain = tex2D(_MainTex, uvMain);
