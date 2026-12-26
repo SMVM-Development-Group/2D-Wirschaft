@@ -306,17 +306,61 @@ public static class UITheme
         return Shader.Find("Sprites/Default");
     }
 
+    private const string ScrollPrefKey = "UI.ScrollSensitivity";
+    private static readonly List<ScrollRect> activeScrollRects = new List<ScrollRect>();
+    private static float cachedScrollSensitivity = -1f;
+
+    public const float MinScrollSensitivity = 0.5f;
+    public const float MaxScrollSensitivity = 35f;
+    public const float DefaultScrollSensitivity = 6.0f;
+
+    public static float ScrollSensitivity
+    {
+        get
+        {
+            if (cachedScrollSensitivity < 0f)
+            {
+                cachedScrollSensitivity = Mathf.Clamp(
+                    PlayerPrefs.GetFloat(ScrollPrefKey, DefaultScrollSensitivity),
+                    MinScrollSensitivity,
+                    MaxScrollSensitivity);
+            }
+            return cachedScrollSensitivity;
+        }
+    }
+
+    public static void SetScrollSensitivity(float value)
+    {
+        cachedScrollSensitivity = Mathf.Clamp(value, MinScrollSensitivity, MaxScrollSensitivity);
+        PlayerPrefs.SetFloat(ScrollPrefKey, cachedScrollSensitivity);
+        PlayerPrefs.Save();
+
+        for (int i = activeScrollRects.Count - 1; i >= 0; i--)
+        {
+            if (activeScrollRects[i] == null)
+            {
+                activeScrollRects.RemoveAt(i);
+                continue;
+            }
+            activeScrollRects[i].scrollSensitivity = cachedScrollSensitivity;
+        }
+    }
+
     /// <summary>
-    /// Normalizes ScrollRect speed for Unity New Input System (wheel delta ~120/notch -> smooth ~42px/notch).
+    /// Configures ScrollRect with smooth inertia & user-configurable persisted scroll speed.
+    /// Automatically receives live updates whenever the player adjusts the Scroll Speed slider!
     /// </summary>
     public static void ConfigureScrollRect(ScrollRect sr)
     {
         if (sr == null) return;
-        sr.scrollSensitivity = 0.35f;
+        sr.scrollSensitivity = ScrollSensitivity;
         sr.inertia = true;
-        sr.decelerationRate = 0.08f;
+        sr.decelerationRate = 0.12f;
         sr.movementType = ScrollRect.MovementType.Clamped;
         sr.elasticity = 0.05f;
+
+        activeScrollRects.RemoveAll(x => x == null);
+        if (!activeScrollRects.Contains(sr)) activeScrollRects.Add(sr);
     }
 
     /// <summary>

@@ -458,6 +458,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 if (photonEvent.CustomData is object[] svfxData) ReceiveProjectileVfx(svfxData);
                 break;
 
+            case NetEvents.SoldierHeal:
+                if (photonEvent.CustomData is object[] sHealData) ReceiveSoldierHeal(sHealData);
+                break;
+
+            case NetEvents.MeleeSlashVfx:
+                if (photonEvent.CustomData is object[] slashData) ReceiveMeleeSlashVfx(slashData);
+                break;
+
             case NetEvents.BuildingDestroy:
                 if (photonEvent.CustomData is object[] bData) ReceiveBuildingDestroy(bData);
                 break;
@@ -661,7 +669,31 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         Vector3 from = new Vector3(System.Convert.ToSingle(data[0]), System.Convert.ToSingle(data[1]), -0.25f);
         Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
         bool isCannon = data.Length >= 5 && System.Convert.ToBoolean(data[4]);
-        ArrowProjectile.SpawnVisualOnly(from, to, isCannon);
+        bool isFireBolt = data.Length >= 6 && System.Convert.ToBoolean(data[5]);
+        ArrowProjectile.SpawnVisualOnly(from, to, isCannon, isFireBolt);
+    }
+
+    private void ReceiveSoldierHeal(object[] data)
+    {
+        if (data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        float newHp = System.Convert.ToSingle(data[1]);
+        bool fruitBoosted = data.Length >= 3 && System.Convert.ToBoolean(data[2]);
+        Soldier s = Soldier.FindByNetId(netId);
+        if (s != null && !s.IsOwnedByLocalPlayer)
+        {
+            s.ApplyNetworkHeal(newHp, fruitBoosted);
+        }
+    }
+
+    private void ReceiveMeleeSlashVfx(object[] data)
+    {
+        if (data.Length < 6) return;
+        Vector3 from = new Vector3(System.Convert.ToSingle(data[0]), System.Convert.ToSingle(data[1]), -0.25f);
+        Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
+        SoldierType sType = (SoldierType)System.Convert.ToInt32(data[4]);
+        bool isCounter = System.Convert.ToBoolean(data[5]);
+        CombatVFX.SpawnMeleeSlash(from, to, sType, isCounter);
     }
 
     private void ReceiveBuildingDestroy(object[] data)

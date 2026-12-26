@@ -1439,9 +1439,13 @@ public class Player_UI : MonoBehaviour
         }
         else if (resourceId == "soldaten")
         {
+            bool hasFruit = GetResource("wüstenfrucht") > 0;
             lines.Add($"<b><color=#F2C25C>Armee: {GetResource("soldaten")} / {GetMaxResource("soldaten")}</color></b>");
             lines.Add("Speer > Schild | Schwert > Speer & Gebäude");
             lines.Add("Schild blockt Pfeile | Bogen > Schwert");
+            lines.Add(hasFruit
+                ? "<color=#FF8FCC>Frucht-Heilboost AKTIV:</color> 10 HP/s außer Kampf!"
+                : "<color=#6FE38B>Regeneration:</color> 3.5 HP/s (mit Früchten: 10 HP/s!)");
         }
         else
         {
@@ -1451,6 +1455,10 @@ public class Player_UI : MonoBehaviour
             string netCol = net >= 0f ? "#6FE38B" : "#F56B6B";
             lines.Add($"<b><color=#F2C25C>{name}: {GetResource(resourceId)}</color></b>");
             lines.Add($"Bilanz: <color={netCol}>{(net >= 0f ? "+" : "")}{net:0.0}/Min</color>");
+            if (resourceId == "wüstenfrucht")
+            {
+                lines.Add("<color=#FF8FCC>Armee-Bonus:</color> Boostet Soldaten-Heilung auf 10 HP/s!");
+            }
             if (breakdown.Count > 0)
             {
                 lines.AddRange(breakdown);
@@ -1775,7 +1783,7 @@ public class Player_UI : MonoBehaviour
         win.anchorMin = new Vector2(0.5f, 0.5f);
         win.anchorMax = new Vector2(0.5f, 0.5f);
         win.pivot = new Vector2(0.5f, 0.5f);
-        win.sizeDelta = new Vector2(540f, 540f);
+        win.sizeDelta = new Vector2(560f, 595f);
         Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         winImg.raycastTarget = true;
 
@@ -1799,6 +1807,9 @@ public class Player_UI : MonoBehaviour
             v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, v, AudioManager.Instance.SfxVolume));
         CreateVolumeSliderRow(win, "Soundeffekte", AudioManager.Instance != null ? AudioManager.Instance.SfxVolume : 0.90f,
             v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, AudioManager.Instance.AmbientVolume, v));
+
+        // Menu Scroll Speed Setting (persisted & updates all menus live!)
+        CreateScrollSpeedSliderRow(win);
 
         // Schulmodus (Accessibility Dwell-Click) Toggle
         btnSchoolModeToggle = UITheme.CreateButton(win, "SchoolModeToggleBtn", "Schulmodus (Auto-Klick): AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, () =>
@@ -1898,6 +1909,67 @@ public class Player_UI : MonoBehaviour
         {
             pctTxt.text = $"{Mathf.RoundToInt(v * 100f)}%";
             onChanged?.Invoke(v);
+        });
+    }
+
+    private void CreateScrollSpeedSliderRow(Transform parent)
+    {
+        RectTransform row = UITheme.CreateRect("Slider_ScrollSpeed", parent);
+        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
+        HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.spacing = 12f;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+
+        TextMeshProUGUI lbl = UITheme.CreateText(row, "Lbl", "Menü-Scroll-Tempo", 14f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
+        lbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 170f;
+
+        RectTransform sliderRT = UITheme.CreateRect("SliderObj", row);
+        LayoutElement sle = sliderRT.gameObject.AddComponent<LayoutElement>();
+        sle.flexibleWidth = 1f;
+        sle.preferredHeight = 20f;
+
+        Slider slider = sliderRT.gameObject.AddComponent<Slider>();
+        slider.minValue = UITheme.MinScrollSensitivity;
+        slider.maxValue = UITheme.MaxScrollSensitivity;
+        slider.value = UITheme.ScrollSensitivity;
+
+        RectTransform bg = UITheme.CreateRect("BG", sliderRT);
+        bg.anchorMin = new Vector2(0f, 0.35f); bg.anchorMax = new Vector2(1f, 0.65f);
+        bg.offsetMin = Vector2.zero; bg.offsetMax = Vector2.zero;
+        UITheme.ApplyPanelStyle(bg.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+
+        RectTransform fillArea = UITheme.CreateRect("FillArea", sliderRT);
+        fillArea.anchorMin = new Vector2(0f, 0.35f); fillArea.anchorMax = new Vector2(1f, 0.65f);
+        fillArea.offsetMin = Vector2.zero; fillArea.offsetMax = Vector2.zero;
+        RectTransform fill = UITheme.CreateRect("Fill", fillArea);
+        fill.anchorMin = Vector2.zero; fill.anchorMax = Vector2.one;
+        fill.offsetMin = Vector2.zero; fill.offsetMax = Vector2.zero;
+        Image fillImg = fill.gameObject.AddComponent<Image>();
+        fillImg.sprite = UITheme.RoundedSmallSprite;
+        fillImg.color = UITheme.AccentBlueHi;
+
+        RectTransform handleArea = UITheme.CreateRect("HandleArea", sliderRT);
+        handleArea.anchorMin = Vector2.zero; handleArea.anchorMax = Vector2.one;
+        handleArea.offsetMin = new Vector2(8f, 0f); handleArea.offsetMax = new Vector2(-8f, 0f);
+        RectTransform handle = UITheme.CreateRect("Handle", handleArea);
+        handle.sizeDelta = new Vector2(18f, 18f);
+        Image handleImg = handle.gameObject.AddComponent<Image>();
+        handleImg.sprite = UITheme.CircleSprite;
+        handleImg.color = UITheme.TextPrimary;
+
+        slider.fillRect = fill;
+        slider.handleRect = handle;
+        slider.targetGraphic = handleImg;
+
+        TextMeshProUGUI valTxt = UITheme.CreateText(row, "Val", $"{UITheme.ScrollSensitivity:0.0}x", 13f, UITheme.TextGold, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+        valTxt.gameObject.AddComponent<LayoutElement>().preferredWidth = 46f;
+
+        slider.onValueChanged.AddListener(v =>
+        {
+            valTxt.text = $"{v:0.0}x";
+            UITheme.SetScrollSensitivity(v);
         });
     }
 

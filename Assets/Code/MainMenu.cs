@@ -624,9 +624,67 @@ public class MainMenu : MonoBehaviourPunCallbacks
         fhlg.childForceExpandWidth = false;
 
         TextMeshProUGUI tips = UITheme.CreateText(footer, "ControlsTip",
-            "<color=#F2C25C>STEUERUNG:</color>  WASD / Rechtsklick ziehen: Kamera   |   Mausrad: Zoom   |   [Space]: Heimatinsel   |   [T]: Chat   |   [Esc]: Menü",
+            "<color=#F2C25C>STEUERUNG:</color>  WASD / RMB ziehen: Kamera   |   Mausrad: Zoom   |   [Space]: Heimat   |   [Esc]: Menü",
             13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
         tips.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        // Live Scroll-Speed Setting right in Main Menu footer!
+        RectTransform scrollBox = UITheme.CreateRect("ScrollSettingBox", footer);
+        scrollBox.gameObject.AddComponent<LayoutElement>().preferredWidth = 285f;
+        HorizontalLayoutGroup shlg = scrollBox.gameObject.AddComponent<HorizontalLayoutGroup>();
+        shlg.spacing = 8f;
+        shlg.childAlignment = TextAnchor.MiddleLeft;
+        shlg.childControlWidth = true;
+        shlg.childControlHeight = true;
+
+        TextMeshProUGUI sLbl = UITheme.CreateText(scrollBox, "SLbl", "Scroll-Tempo:", 12f, UITheme.TextGold, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+        sLbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 92f;
+
+        RectTransform sliderRT = UITheme.CreateRect("ScrollSlider", scrollBox);
+        LayoutElement sle = sliderRT.gameObject.AddComponent<LayoutElement>();
+        sle.flexibleWidth = 1f;
+        sle.preferredHeight = 18f;
+        Slider slider = sliderRT.gameObject.AddComponent<Slider>();
+        slider.minValue = UITheme.MinScrollSensitivity;
+        slider.maxValue = UITheme.MaxScrollSensitivity;
+        slider.value = UITheme.ScrollSensitivity;
+
+        RectTransform bg = UITheme.CreateRect("BG", sliderRT);
+        bg.anchorMin = new Vector2(0f, 0.35f); bg.anchorMax = new Vector2(1f, 0.65f);
+        bg.offsetMin = Vector2.zero; bg.offsetMax = Vector2.zero;
+        UITheme.ApplyPanelStyle(bg.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+
+        RectTransform fillArea = UITheme.CreateRect("FillArea", sliderRT);
+        fillArea.anchorMin = new Vector2(0f, 0.35f); fillArea.anchorMax = new Vector2(1f, 0.65f);
+        fillArea.offsetMin = Vector2.zero; fillArea.offsetMax = Vector2.zero;
+        RectTransform fill = UITheme.CreateRect("Fill", fillArea);
+        fill.anchorMin = Vector2.zero; fill.anchorMax = Vector2.one;
+        fill.offsetMin = Vector2.zero; fill.offsetMax = Vector2.zero;
+        Image fillImg = fill.gameObject.AddComponent<Image>();
+        fillImg.sprite = UITheme.RoundedSmallSprite;
+        fillImg.color = UITheme.AccentGold;
+
+        RectTransform handleArea = UITheme.CreateRect("HandleArea", sliderRT);
+        handleArea.anchorMin = Vector2.zero; handleArea.anchorMax = Vector2.one;
+        handleArea.offsetMin = new Vector2(6f, 0f); handleArea.offsetMax = new Vector2(-6f, 0f);
+        RectTransform handle = UITheme.CreateRect("Handle", handleArea);
+        handle.sizeDelta = new Vector2(15f, 15f);
+        Image handleImg = handle.gameObject.AddComponent<Image>();
+        handleImg.sprite = UITheme.CircleSprite;
+        handleImg.color = UITheme.TextPrimary;
+
+        slider.fillRect = fill;
+        slider.handleRect = handle;
+        slider.targetGraphic = handleImg;
+
+        TextMeshProUGUI sVal = UITheme.CreateText(scrollBox, "SVal", $"{UITheme.ScrollSensitivity:0.0}x", 12f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        sVal.gameObject.AddComponent<LayoutElement>().preferredWidth = 38f;
+
+        slider.onValueChanged.AddListener(v =>
+        {
+            sVal.text = $"{v:0.0}x";
+            UITheme.SetScrollSensitivity(v);
+        });
 
         Button quitBtn = UITheme.CreateButton(footer, "QuitBtn", "BEENDEN", UITheme.ButtonDanger, UITheme.BorderSubtle, 13f, OnQuitClicked);
         quitBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 112f;

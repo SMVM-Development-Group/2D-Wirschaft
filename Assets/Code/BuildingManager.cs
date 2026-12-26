@@ -429,10 +429,19 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             : CreateWarehouseSpriteObject(position, occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width, occupiedHeightOverride > 0 ? occupiedHeightOverride : data.height);
 
         building.name = $"{data.buildingName}_{resolvedNetId}";
-        building.transform.rotation = Quaternion.Euler(0f, 0f, rotationDegrees);
-
         int occupiedWidth = occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width;
         int occupiedHeight = occupiedHeightOverride > 0 ? occupiedHeightOverride : data.height;
+
+        // Guarantee vertical ship sprites ALWAYS align their long axis with the placed footprint!
+        int rot = Mathf.RoundToInt(Mathf.Repeat(rotationDegrees, 360f));
+        if (data.placementRule == PlacementRule.Ship)
+        {
+            if (occupiedWidth > occupiedHeight && (rot == 0 || rot == 180))
+                rot = 90;
+            else if (occupiedHeight > occupiedWidth && (rot == 90 || rot == 270))
+                rot = 0;
+        }
+        building.transform.rotation = Quaternion.Euler(0f, 0f, rot);
 
         building.transform.localScale = Vector3.one;
         float naturalW = 1f, naturalH = 1f;
@@ -457,7 +466,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (naturalW <= 0.01f) naturalW = 1f;
         if (naturalH <= 0.01f) naturalH = 1f;
 
-        int rot = Mathf.RoundToInt(Mathf.Repeat(rotationDegrees, 360f));
         float targetW = (rot == 90 || rot == 270) ? occupiedHeight : occupiedWidth;
         float targetH = (rot == 90 || rot == 270) ? occupiedWidth : occupiedHeight;
 

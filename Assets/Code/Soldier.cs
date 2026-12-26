@@ -92,6 +92,15 @@ public class Soldier : MonoBehaviour
     private Vector2 attackMoveDestination;
     private bool wasChasing;
 
+    // HP Regeneration & Fruit Boost
+    private const float RegenOutOfCombatDelay = 4.0f;
+    private const float BaseRegenPerSec = 3.5f;
+    private const float FruitBoostRegenPerSec = 10.0f;
+    private const float HpPerFruitConsumed = 25f;
+    private float fruitHealAccumulator;
+    private float regenVfxTimer;
+    private float regenDisplayedAmount;
+
     // Network Sync
     private Vector2 lastSyncedPos;
     private float lastSyncTime;
@@ -328,6 +337,9 @@ public class Soldier : MonoBehaviour
             currentShield = Mathf.Min(shield, currentShield + 4.5f * Time.deltaTime);
             UpdateHealthBarVisual();
         }
+
+        // HP regeneration out of combat (boosted 2.8x when player has Fruits "wüstenfrucht"!)
+        UpdateHealthRegeneration();
 
         CleanupInvalidTargets();
 
@@ -599,6 +611,16 @@ public class Soldier : MonoBehaviour
         {
             TriggerLunge(target.Position2D);
             AudioManager.Instance?.PlayMeleeSound(transform.position);
+            CombatVFX.SpawnMeleeSlash(transform.position, target.transform.position, soldierType, isCounter);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
+                {
+                    transform.position.x, transform.position.y,
+                    target.transform.position.x, target.transform.position.y,
+                    (int)soldierType, isCounter
+                });
+            }
             target.TakeDamage(finalDmg, attackerActor, isCounter);
         }
     }
@@ -627,6 +649,16 @@ public class Soldier : MonoBehaviour
         {
             TriggerLunge(target.transform.position);
             AudioManager.Instance?.PlayMeleeSound(transform.position);
+            CombatVFX.SpawnMeleeSlash(transform.position, target.transform.position, soldierType, false);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
+                {
+                    transform.position.x, transform.position.y,
+                    target.transform.position.x, target.transform.position.y,
+                    (int)soldierType, false
+                });
+            }
             target.TakeDamage(finalDmg, attackerActor);
         }
     }
@@ -656,8 +688,76 @@ public class Soldier : MonoBehaviour
         {
             TriggerLunge(impactPoint);
             AudioManager.Instance?.PlayMeleeSound(transform.position);
+            Vector3 hitPos = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
+            CombatVFX.SpawnMeleeSlash(transform.position, hitPos, soldierType, soldierType == SoldierType.Sword);
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
+                {
+                    transform.position.x, transform.position.y,
+                    hitPos.x, hitPos.y,
+                    (int)soldierType, soldierType == SoldierType.Sword
+                });
+            }
             target.TakeDamage(finalDmg, attackerActor);
         }
+    }
+
+    // ── Out-of-Combat Regeneration & Fruit Boost ─────────────────────────────
+
+    private void UpdateHealthRegeneration()
+    {
+        if (currentHealth >= maxHealth || Time.time - lastDamageTakenTime < RegenOutOfCombatDelay)
+        {
+            regenVfxTimer = 0f;
+            regenDisplayedAmount = 0f;
+            return;
+        }
+
+        bool hasFruit = ResourceManager.Instance != null && ResourceManager.Instance.HasResource("wüstenfrucht", 1);
+        float rate = hasFruit ? FruitBoostRegenPerSec : BaseRegenPerSec;
+        float healed = Mathf.Min(maxHealth - currentHealth, rate * Time.deltaTime);
+        if (healed <= 0f) return;
+
+        currentHealth += healed;
+        regenDisplayedAmount += healed;
+        UpdateHealthBarVisual();
+
+        if (hasFruit)
+        {
+            fruitHealAccumulator += healed;
+            while (fruitHealAccumulator >= HpPerFruitConsumed && ResourceManager.Instance.HasResource("wüstenfrucht", 1))
+            {
+                fruitHealAccumulator -= HpPerFruitConsumed;
+                ResourceManager.Instance.SpendResource("wüstenfrucht", 1);
+            }
+        }
+
+        regenVfxTimer += Time.deltaTime;
+        if (regenVfxTimer >= 1.05f || currentHealth >= maxHealth)
+        {
+            regenVfxTimer = 0f;
+            int shown = Mathf.Max(1, Mathf.RoundToInt(regenDisplayedAmount));
+            regenDisplayedAmount = 0f;
+
+            CombatVFX.SpawnHealSparkles(transform.position, hasFruit);
+            Color healCol = hasFruit ? new Color(1f, 0.56f, 0.80f, 1f) : UITheme.TextPositive;
+            string healLabel = hasFruit ? $"+{shown} [Frucht]" : $"+{shown}";
+            FloatingCombatText.Spawn(transform.position + Vector3.up * 0.65f, healLabel, healCol);
+
+            if (PhotonNetwork.InRoom)
+            {
+                NetEvents.RaiseUnreliable(NetEvents.SoldierHeal, new object[] { netId, currentHealth, hasFruit });
+            }
+        }
+    }
+
+    public void ApplyNetworkHeal(float newHp, bool fruitBoosted)
+    {
+        if (IsDead) return;
+        currentHealth = Mathf.Clamp(newHp, 1f, maxHealth);
+        UpdateHealthBarVisual();
+        CombatVFX.SpawnHealSparkles(transform.position, fruitBoosted);
     }
 
     // ── Damage & Death (Authoritative + Synced) ──────────────────────────────
@@ -708,6 +808,7 @@ public class Soldier : MonoBehaviour
             float absorbed = Mathf.Min(currentShield, remaining);
             currentShield -= absorbed;
             remaining -= absorbed;
+            if (absorbed > 0f) CombatVFX.SpawnShieldBlock(transform.position);
         }
 
         if (remaining > 0f)
@@ -731,6 +832,8 @@ public class Soldier : MonoBehaviour
     {
         if (IsDead || isEmbarked) return;
         IsDead = true;
+
+        CombatVFX.SpawnUnitDeathBurst(transform.position, PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer));
 
         if (IsOwnedByLocalPlayer && Player_UI.Instance != null)
         {

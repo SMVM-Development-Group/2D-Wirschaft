@@ -1256,6 +1256,7 @@ public class BuildingInstance : MonoBehaviour
         if (wh != null) wh.currentHealth = currentHP;
 
         FloatingCombatText.Spawn(transform.position + Vector3.up * 0.8f, $"-{amount}", UITheme.TextNegative);
+        CombatVFX.SpawnBuildingHitSparks(transform.position, amount >= 20);
 
         if (isLocal)
         {
@@ -1281,6 +1282,8 @@ public class BuildingInstance : MonoBehaviour
     {
         if (isDying) return;
         isDying = true;
+
+        CombatVFX.SpawnBuildingCollapse(transform.position, Mathf.Max(FootprintWidth, FootprintHeight));
 
         // Refund active + queued barracks orders if local
         if (isLocal) RefundActiveAndQueuedOrders();
@@ -1320,6 +1323,8 @@ public class BuildingInstance : MonoBehaviour
     {
         if (isDying) return;
         isDying = true;
+
+        CombatVFX.SpawnBuildingCollapse(transform.position, Mathf.Max(FootprintWidth, FootprintHeight));
         Destroy(gameObject);
     }
 

@@ -32,6 +32,7 @@ public class PlacementManager : MonoBehaviour
     private int currentRotationDegrees;
     private int currentOccupiedWidth = 1;
     private int currentOccupiedHeight = 1;
+    private bool shipFlip180;
 
     // Pier drag state
     private bool isDraggingPier;
@@ -102,8 +103,18 @@ public class PlacementManager : MonoBehaviour
         currentBuilding = data;
         isPlacing = true;
         currentRotationDegrees = 0;
-        currentOccupiedWidth = Mathf.Max(1, data.width);
-        currentOccupiedHeight = Mathf.Max(1, data.height);
+        shipFlip180 = false;
+        if (data.placementRule == PlacementRule.Ship)
+        {
+            // Ship sprites are vertical (+Y bow), so start vertically aligned (shipWid x shipLen, 0 deg)
+            currentOccupiedWidth = Mathf.Max(1, Mathf.Min(data.width, data.height));
+            currentOccupiedHeight = Mathf.Max(1, Mathf.Max(data.width, data.height));
+        }
+        else
+        {
+            currentOccupiedWidth = Mathf.Max(1, data.width);
+            currentOccupiedHeight = Mathf.Max(1, data.height);
+        }
 
         if (data.placementRule != PlacementRule.Pier)
         {
@@ -148,17 +159,23 @@ public class PlacementManager : MonoBehaviour
             return;
         }
 
-        // Rotate normal buildings with R
-        if (currentBuilding.placementRule != PlacementRule.Ship &&
-            currentBuilding.placementRule != PlacementRule.Pier &&
+        // Rotate normal buildings with R (or flip ship bow 180 deg with R!)
+        if (currentBuilding.placementRule != PlacementRule.Pier &&
             Keyboard.current != null && Keyboard.current.rKey.wasPressedThisFrame &&
             !UITheme.IsTypingInInputField())
         {
-            currentRotationDegrees = (currentRotationDegrees + 90) % 360;
-            int tmp = currentOccupiedWidth;
-            currentOccupiedWidth = currentOccupiedHeight;
-            currentOccupiedHeight = tmp;
-            CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+            if (currentBuilding.placementRule == PlacementRule.Ship)
+            {
+                shipFlip180 = !shipFlip180;
+            }
+            else
+            {
+                currentRotationDegrees = (currentRotationDegrees + 90) % 360;
+                int tmp = currentOccupiedWidth;
+                currentOccupiedWidth = currentOccupiedHeight;
+                currentOccupiedHeight = tmp;
+                CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+            }
         }
 
         // Hide ghost & skip world clicks while pointer is over UI!
@@ -540,22 +557,24 @@ public class PlacementManager : MonoBehaviour
         {
             bestW = shipWid;
             bestH = shipLen;
-            bestRot = 0;
+            bestRot = shipFlip180 ? 180 : 0;
             bestCenter = SnapCenter(mouseWorld, bestW, bestH);
             invalidReason = "Schiffe müssen im Wasser direkt neben einem eigenen Steg gebaut werden!";
         }
         else
         {
+            if (shipFlip180) bestRot = (bestRot + 180) % 360;
             invalidReason = "";
         }
 
-        if (bestW != currentOccupiedWidth || bestH != currentOccupiedHeight)
+        // CRITICAL: set currentRotationDegrees BEFORE CreateGhostVisual AND rebuild whenever rotation OR size changes!
+        if (bestW != currentOccupiedWidth || bestH != currentOccupiedHeight || bestRot != currentRotationDegrees)
         {
             currentOccupiedWidth = bestW;
             currentOccupiedHeight = bestH;
+            currentRotationDegrees = bestRot;
             CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
         }
-        currentRotationDegrees = bestRot;
 
         if (ghostParent != null)
             ghostParent.transform.position = new Vector3(bestCenter.x, bestCenter.y, -0.3f);
@@ -583,11 +602,11 @@ public class PlacementManager : MonoBehaviour
         bestRot = 0;
         bestW = shipWid;
         bestH = shipLen;
-        float bestDist = float.MaxValue;
+        float bestScore = float.MaxValue;
         bool found = false;
 
-        // Check candidates in a small radius around mouse
-        (int w, int h, int rot)[] configs =
+        // Vertical (w=shipWid, h=shipLen, rot=0/180) and Horizontal (w=shipLen, h=shipWid, rot=90/270)
+        (int w, int h, int baseRot)[] configs =
         {
             (shipWid, shipLen, 0),
             (shipLen, shipWid, 90)
@@ -603,12 +622,15 @@ public class PlacementManager : MonoBehaviour
                     Vector2 center = SnapCenter(new Vector2(anchor.x, anchor.y), cfg.w, cfg.h);
                     if (!IsValidShipFootprint(center, cfg.w, cfg.h)) continue;
 
+                    // Prefer broadside docking parallel to the pier!
+                    int broadsideContacts = CountBroadsidePierContacts(center, cfg.w, cfg.h);
                     float dist = Vector2.Distance(center, nearGrid);
-                    if (dist < bestDist)
+                    float score = dist - broadsideContacts * 0.65f;
+                    if (score < bestScore)
                     {
-                        bestDist = dist;
+                        bestScore = score;
                         bestCenter = center;
-                        bestRot = cfg.rot;
+                        bestRot = ChooseOpenWaterBowRotation(center, cfg.w, cfg.h, cfg.baseRot);
                         bestW = cfg.w;
                         bestH = cfg.h;
                         found = true;
@@ -618,6 +640,55 @@ public class PlacementManager : MonoBehaviour
         }
 
         return found;
+    }
+
+    private int CountBroadsidePierContacts(Vector2 center, int w, int h)
+    {
+        float startX = -(w - 1) / 2f;
+        float startY = -(h - 1) / 2f;
+        int contacts = 0;
+        bool horizontal = w > h;
+
+        for (int x = 0; x < w; x++)
+        {
+            for (int y = 0; y < h; y++)
+            {
+                Vector2Int g = BuildingManager.ToGrid(center + new Vector2(startX + x, startY + y));
+                if (horizontal)
+                {
+                    if (BuildingManager.IsStegAt(g + Vector2Int.up) || BuildingManager.IsStegAt(g + Vector2Int.down)) contacts++;
+                }
+                else
+                {
+                    if (BuildingManager.IsStegAt(g + Vector2Int.left) || BuildingManager.IsStegAt(g + Vector2Int.right)) contacts++;
+                }
+            }
+        }
+        return contacts;
+    }
+
+    /// <summary>
+    /// Automatically points the ship's bow (+Y at 0 deg) toward open water rather than into land!
+    /// </summary>
+    private int ChooseOpenWaterBowRotation(Vector2 center, int w, int h, int baseRot)
+    {
+        int rotA = baseRot;
+        int rotB = (baseRot + 180) % 360;
+
+        Vector2 dirA = rotA == 0 ? Vector2.up : (rotA == 90 ? Vector2.left : (rotA == 180 ? Vector2.down : Vector2.right));
+        Vector2 dirB = -dirA;
+
+        int waterA = 0, waterB = 0;
+        float probeStart = Mathf.Max(w, h) * 0.5f + 1f;
+        for (int step = 0; step < 5; step++)
+        {
+            Vector2 pA = center + dirA * (probeStart + step);
+            Vector2 pB = center + dirB * (probeStart + step);
+            if (!IslandManager.IsLand(pA) && !BuildingManager.IsOccupied(pA)) waterA++;
+            if (!IslandManager.IsLand(pB) && !BuildingManager.IsOccupied(pB)) waterB++;
+        }
+
+        return waterB > waterA ? rotB : rotA;
     }
 
     private bool IsValidShipFootprint(Vector2 center, int w, int h)
@@ -705,12 +776,15 @@ public class PlacementManager : MonoBehaviour
             ghostPreviewSprite.sprite = previewSpr;
             ghostPreviewSprite.sortingOrder = 36;
 
-            float baseW = currentBuilding != null ? Mathf.Max(1, currentBuilding.width) : w;
-            float baseH = currentBuilding != null ? Mathf.Max(1, currentBuilding.height) : h;
+            // Use the EXACT same unrotated footprint formula as BuildingManager.SpawnBuilding
+            // so vertical ship sprites fit 100% identically in preview and when placed!
+            int rot = Mathf.RoundToInt(Mathf.Repeat(currentRotationDegrees, 360f));
+            float unrotW = (rot == 90 || rot == 270) ? h : w;
+            float unrotH = (rot == 90 || rot == 270) ? w : h;
             Vector2 sz = previewSpr.bounds.size;
             float uni = Mathf.Min(
-                sz.x > 0.01f ? baseW / sz.x : 1f,
-                sz.y > 0.01f ? baseH / sz.y : 1f);
+                sz.x > 0.01f ? unrotW / sz.x : 1f,
+                sz.y > 0.01f ? unrotH / sz.y : 1f);
             previewObj.transform.localScale = new Vector3(uni, uni, 1f);
         }
     }
