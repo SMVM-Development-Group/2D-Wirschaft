@@ -79,6 +79,8 @@ public class IslandManager : MonoBehaviour
     private static readonly HashSet<Vector2> shallowWaterCells = new HashSet<Vector2>();
     private static Sprite defaultNodeSprite;
 
+    private readonly List<Mesh> runtimeMeshes = new List<Mesh>();
+    private readonly List<Material> runtimeMaterials = new List<Material>();
     private float nextFogCheckTime;
 
     public bool IsGenerated { get; private set; }
@@ -287,7 +289,8 @@ public class IslandManager : MonoBehaviour
         MeshRenderer mr = swObj.AddComponent<MeshRenderer>();
         Material mat = new Material(Shader.Find("Sprites/Default"));
         mat.color = new Color(0.26f, 0.58f, 0.92f, 0.34f);
-        mr.material = mat;
+        runtimeMaterials.Add(mat);
+        mr.sharedMaterial = mat;
         mr.sortingOrder = -1;
 
         List<Vector3> verts = new List<Vector3>(shallowWaterCells.Count * 4);
@@ -309,7 +312,17 @@ public class IslandManager : MonoBehaviour
         Mesh mesh = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
         mesh.vertices = verts.ToArray();
         mesh.triangles = tris.ToArray();
-        mf.mesh = mesh;
+        runtimeMeshes.Add(mesh);
+        mf.sharedMesh = mesh;
+    }
+
+    private void OnDestroy()
+    {
+        for (int i = 0; i < runtimeMeshes.Count; i++) if (runtimeMeshes[i] != null) Destroy(runtimeMeshes[i]);
+        for (int i = 0; i < runtimeMaterials.Count; i++) if (runtimeMaterials[i] != null) Destroy(runtimeMaterials[i]);
+        runtimeMeshes.Clear();
+        runtimeMaterials.Clear();
+        if (Instance == this) Instance = null;
     }
 
     private void CreateIslandMesh(Vector2 startPos, IslandType type, int islandIdx)
@@ -413,7 +426,8 @@ public class IslandManager : MonoBehaviour
         Texture2D texture = Resources.Load<Texture2D>($"Textures/{selectedTexture}");
         Material mat = new Material(Shader.Find("Sprites/Default"));
         if (texture != null) mat.mainTexture = texture;
-        meshRenderer.material = mat;
+        runtimeMaterials.Add(mat);
+        meshRenderer.sharedMaterial = mat;
 
         List<Vector3> vertices = new List<Vector3>(occupiedCells.Count * 4);
         List<Color> colors = new List<Color>(occupiedCells.Count * 4);
@@ -449,7 +463,8 @@ public class IslandManager : MonoBehaviour
         mesh.colors = colors.ToArray();
         mesh.SetTriangles(triangles.ToArray(), 0);
         mesh.RecalculateNormals();
-        meshFilter.mesh = mesh;
+        runtimeMeshes.Add(mesh);
+        meshFilter.sharedMesh = mesh;
     }
 
     private List<string> GetTextureNamesForBiome(IslandType type)

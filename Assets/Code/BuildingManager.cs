@@ -458,8 +458,12 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         float scaleY = (rot == 90 || rot == 270) ? (occupiedWidth / naturalH) : (occupiedHeight / naturalH);
         building.transform.localScale = new Vector3(scaleX, scaleY, 1f);
 
+        // Remove any 3D Collider immediately so AddComponent<BoxCollider2D>() never fails!
+        Collider existing3D = building.GetComponent<Collider>();
+        if (existing3D != null) DestroyImmediate(existing3D);
+
         BoxCollider2D box = building.GetComponent<BoxCollider2D>() ?? building.AddComponent<BoxCollider2D>();
-        box.size = new Vector2(naturalW, naturalH);
+        if (box != null) box.size = new Vector2(naturalW, naturalH);
 
         BuildingInstance instance = building.AddComponent<BuildingInstance>();
         instance.data = data;
@@ -469,6 +473,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         instance.footprintWidthOverride = occupiedWidth;
         instance.footprintHeightOverride = occupiedHeight;
         instance.startPreConstructed = startConstructed;
+        instance.InitializeStatsImmediate();
 
         if (data.isWarehouseType)
         {
@@ -496,9 +501,10 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             ship.isLocal = resolvedLocal;
             ship.spawnOrigin = ToGrid(position);
             if (data.shipData != null) ship.shipData = data.shipData;
-            if (data.buildingName.Contains("Small")) ship.shipLevel = 1;
-            else if (data.buildingName.Contains("Medium")) ship.shipLevel = 2;
-            else if (data.buildingName.Contains("Large")) ship.shipLevel = 3;
+            string bn = (data.buildingName ?? "").ToLowerInvariant();
+            if (bn.Contains("small") || bn.Contains("klein")) ship.shipLevel = 1;
+            else if (bn.Contains("medium") || bn.Contains("normal") || bn.Contains("mittel")) ship.shipLevel = 2;
+            else if (bn.Contains("large") || bn.Contains("big") || bn.Contains("groß") || bn.Contains("gross") || bn.Contains("krieg")) ship.shipLevel = 3;
             ship.SyncFromData();
         }
 
@@ -536,7 +542,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         warehouse.transform.localScale = new Vector3(3f, 3f, 1f);
 
         BoxCollider2D box = warehouse.AddComponent<BoxCollider2D>();
-        box.size = Vector2.one;
+        if (box != null) box.size = Vector2.one;
 
         FogRevealer revealer = warehouse.AddComponent<FogRevealer>();
         revealer.radius = 18f;
@@ -561,6 +567,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         lodging.sleepCapacityOverride = mainData.sleepCapacity;
         lodging.footprintWidthOverride = 3;
         lodging.footprintHeightOverride = 3;
+        lodging.InitializeStatsImmediate();
         lodging.ApplyOwnerVisualTint();
 
         if (!resolvedLocal)
@@ -577,7 +584,9 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     {
         GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
         quad.transform.position = new Vector3(position.x, position.y, -0.21f);
-        Destroy(quad.GetComponent<MeshCollider>());
+        // MUST use DestroyImmediate so AddComponent<BoxCollider2D>() succeeds in the same frame!
+        MeshCollider mc = quad.GetComponent<MeshCollider>();
+        if (mc != null) DestroyImmediate(mc);
 
         Renderer rend = quad.GetComponent<Renderer>();
         if (warehouseMaterial != null)

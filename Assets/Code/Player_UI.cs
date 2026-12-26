@@ -355,32 +355,76 @@ public class Player_UI : MonoBehaviour
         EnsureResourceKey("soldaten", "Soldaten", 0, 10);
         EnsureResourceKey("stimmung", "Stimmung", 65, 100);
 
-        // Ensure categories (including "wasser"!)
+        // Ensure categories & normalize clean German display names (even if scene had old "Andere")
         EnsureCategory("ressourcen", "Rohstoffe");
         EnsureCategory("hauser", "Häuser");
         EnsureCategory("wasser", "Schiffe & Steg");
         EnsureCategory("andere", "Militär & Lager");
 
-        // Ensure critical runtime / Resources buildings exist and are properly categorized
-        EnsureBuildingMenuItem("lagerhaus_runtime", "Lagerhaus", "andere", BuildingManager.GetOrCreateColonyWarehouseData(), "Textures/warehouse_texture");
-        EnsureBuildingMenuItem("turm_runtime", "Wachturm", "andere", Resources.Load<BuildingData>("BuildingData/Turm"), "Textures/turm");
-        EnsureBuildingMenuItem("smallship_runtime", "Kleines Schiff", "wasser", Resources.Load<BuildingData>("BuildingData/SmallShip"), null);
-        EnsureBuildingMenuItem("mediumship_runtime", "Mittleres Schiff", "wasser", Resources.Load<BuildingData>("BuildingData/MediumShip"), null);
-        EnsureBuildingMenuItem("largeship_runtime", "Kriegsschiff", "wasser", Resources.Load<BuildingData>("BuildingData/LargeShip"), null);
-
-        // Move any water/ship items that were placed under "andere" in scene into "wasser" for clean organization!
-        foreach (var item in menuItems)
+        foreach (var c in menuCategories)
         {
+            if (c == null) continue;
+            if (c.id == "ressourcen") c.displayName = "Rohstoffe";
+            else if (c.id == "hauser") c.displayName = "Häuser";
+            else if (c.id == "wasser") c.displayName = "Schiffe & Steg";
+            else if (c.id == "andere") c.displayName = "Militär & Lager";
+        }
+
+        // Upgrade legacy scene ship assets ("Big Ship" / "Normal Ship" / "Small Ship") to canonical Resources ship assets
+        // so there are ZERO duplicate ship cards and LargeShip is always a real Level-3 Warship!
+        BuildingData resSmallShip = Resources.Load<BuildingData>("BuildingData/SmallShip");
+        BuildingData resMedShip   = Resources.Load<BuildingData>("BuildingData/MediumShip");
+        BuildingData resLargeShip = Resources.Load<BuildingData>("BuildingData/LargeShip");
+
+        for (int i = menuItems.Count - 1; i >= 0; i--)
+        {
+            var item = menuItems[i];
             if (item == null || item.buildingData == null) continue;
-            if (item.buildingData.placementRule == PlacementRule.Ship || item.buildingData.placementRule == PlacementRule.Pier)
+            if (item.buildingData.placementRule == PlacementRule.Ship)
+            {
+                string bn = (item.buildingData.buildingName ?? "").ToLowerInvariant();
+                if ((bn.Contains("big") || bn.Contains("large")) && resLargeShip != null)
+                {
+                    item.buildingData = resLargeShip;
+                    item.displayName = "Kriegsschiff";
+                }
+                else if ((bn.Contains("medium") || bn.Contains("normal")) && resMedShip != null)
+                {
+                    item.buildingData = resMedShip;
+                    item.displayName = "Mittleres Schiff";
+                }
+                else if (bn.Contains("small") && resSmallShip != null)
+                {
+                    item.buildingData = resSmallShip;
+                    item.displayName = "Kleines Schiff";
+                }
+                item.categoryId = "wasser";
+            }
+            else if (item.buildingData.placementRule == PlacementRule.Pier)
             {
                 item.categoryId = "wasser";
             }
-            if (item.buildingData.isWarehouseType)
+            else if (item.buildingData.isWarehouseType)
             {
                 item.categoryId = "andere";
             }
         }
+
+        // Deduplicate menu items pointing to the exact same BuildingData
+        HashSet<BuildingData> seenData = new HashSet<BuildingData>();
+        for (int i = menuItems.Count - 1; i >= 0; i--)
+        {
+            var m = menuItems[i];
+            if (m == null || m.buildingData == null) continue;
+            if (!seenData.Add(m.buildingData)) menuItems.RemoveAt(i);
+        }
+
+        // Ensure critical runtime / Resources buildings exist and are properly categorized
+        EnsureBuildingMenuItem("lagerhaus_runtime", "Lagerhaus", "andere", BuildingManager.GetOrCreateColonyWarehouseData(), "Textures/warehouse_texture");
+        EnsureBuildingMenuItem("turm_runtime", "Wachturm", "andere", Resources.Load<BuildingData>("BuildingData/Turm"), "Textures/turm");
+        EnsureBuildingMenuItem("smallship_runtime", "Kleines Schiff", "wasser", resSmallShip, null);
+        EnsureBuildingMenuItem("mediumship_runtime", "Mittleres Schiff", "wasser", resMedShip, null);
+        EnsureBuildingMenuItem("largeship_runtime", "Kriegsschiff", "wasser", resLargeShip, null);
     }
 
     private void EnsureResourceKey(string id, string label, int defVal, int defMax)
@@ -619,7 +663,7 @@ public class Player_UI : MonoBehaviour
         }
         else
         {
-            TextMeshProUGUI rateTxt = UITheme.CreateText(col, "Rate", GetShortLabel(resId), 10f, UITheme.TextMuted, TextAlignmentOptions.MidlineLeft);
+            TextMeshProUGUI rateTxt = UITheme.CreateText(col, "Rate", GetShortLabel(resId), 11f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
             rateTxt.textWrappingMode = TextWrappingModes.NoWrap;
             rateTexts[resId] = rateTxt;
         }
@@ -1386,24 +1430,24 @@ public class Player_UI : MonoBehaviour
             }
         }
 
-        // Draw Buildings (Warehouses larger!)
+        // Draw Buildings (enemy buildings respect live FogProjector.IsVisible so no fog leak!)
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (b == null) continue;
-            if (!b.isLocal && !FogProjector.IsExplored(b.transform.position)) continue;
+            if (!b.isLocal && !FogProjector.IsVisible(b.transform.position)) continue;
 
             Color c = PlayerColorUtility.GetColorForActor(b.ownerActorNumber, b.isLocal);
             int rad = (b.data != null && b.data.isWarehouseType) ? 2 : 1;
             PlotMinimapDot(b.transform.position, half, c, rad);
         }
 
-        // Draw Soldiers
+        // Draw Soldiers (enemy soldiers ONLY visible when currently inside live vision!)
         for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
             Soldier s = Soldier.ActiveSoldiers[i];
             if (s == null || s.IsDead) continue;
-            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsExplored(s.Position2D)) continue;
+            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(s.Position2D)) continue;
             PlotMinimapDot(s.Position2D, half, s.IsOwnedByLocalPlayer ? Color.white : Color.red, 1);
         }
 
@@ -1939,9 +1983,19 @@ public class Player_UI : MonoBehaviour
 public class ResourceSlotHoverTrigger : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IPointerMoveHandler
 {
     public string resourceId;
+    private Image bgImage;
+    private Outline borderOutline;
+
+    private void Awake()
+    {
+        bgImage = GetComponent<Image>();
+        borderOutline = GetComponent<Outline>();
+    }
 
     public void OnPointerEnter(PointerEventData eventData)
     {
+        if (bgImage != null) bgImage.color = UITheme.CardBgHover;
+        if (borderOutline != null) borderOutline.effectColor = UITheme.BorderGold;
         Player_UI.Instance?.ShowTooltip(resourceId, eventData.position);
     }
 
@@ -1952,6 +2006,8 @@ public class ResourceSlotHoverTrigger : MonoBehaviour, IPointerEnterHandler, IPo
 
     public void OnPointerExit(PointerEventData eventData)
     {
+        if (bgImage != null) bgImage.color = UITheme.CardBg;
+        if (borderOutline != null) borderOutline.effectColor = UITheme.BorderSubtle;
         Player_UI.Instance?.HideTooltip();
     }
 }

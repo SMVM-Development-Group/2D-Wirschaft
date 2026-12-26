@@ -510,7 +510,7 @@ public class ShipCargoUI : MonoBehaviour
         {
             string resId = res.id;
             int stock = Player_UI.Instance.GetResource(resId);
-            int maxLoadable = Mathf.Min(stock, Mathf.Min(16, currentShip.GetFreeCargoSpace()));
+            int maxLoadable = Mathf.Min(stock, Mathf.Min(16, currentShip.GetFreeCargoSpaceFor(resId)));
 
             Button btn = UITheme.CreateButton(subModalContent, "LoadMat_" + resId,
                 $"{res.name}  (Vorrat: {stock})   ->   +{Mathf.Max(0, maxLoadable)} laden",
@@ -519,11 +519,12 @@ public class ShipCargoUI : MonoBehaviour
                 {
                     if (currentShip == null || ResourceManager.Instance == null) return;
                     int curStock = Player_UI.Instance.GetResource(resId);
-                    int toLoad = Mathf.Min(curStock, Mathf.Min(16, currentShip.GetFreeCargoSpace()));
-                    if (toLoad > 0 && currentShip.TryLoadMaterial(resId, toLoad))
+                    int toLoad = Mathf.Min(curStock, Mathf.Min(16, currentShip.GetFreeCargoSpaceFor(resId)));
+                    int loaded = currentShip.LoadMaterialUpTo(resId, toLoad);
+                    if (loaded > 0)
                     {
-                        ResourceManager.Instance.SpendResource(resId, toLoad);
-                        OpenLoadMaterialModal(); // Refresh modal stock counts cleanly!
+                        ResourceManager.Instance.SpendResource(resId, loaded);
+                        OpenLoadMaterialModal();
                     }
                     else
                     {

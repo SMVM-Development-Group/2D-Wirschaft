@@ -164,13 +164,17 @@ public class FogProjector : MonoBehaviour
     private void Awake()
     {
         exploredCells.Clear();
-        revealers.Clear();
+        revealers.RemoveAll(r => r == null);
         explorationVersion = 0;
         exploredDirty = false;
     }
 
     private void Start()
     {
+        // Re-register any FogRevealer that enabled before FogProjector
+        FogRevealer[] existing = FindObjectsByType<FogRevealer>();
+        for (int i = 0; i < existing.Length; i++) AddRevealer(existing[i]);
+
         if (GridManager.Instance != null)
         {
             int gridSize = GridManager.Instance.GetGridSize();

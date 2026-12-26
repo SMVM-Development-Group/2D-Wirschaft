@@ -128,7 +128,7 @@ public class Villager : MonoBehaviour
             else
             {
                 UpdateMovement(moodSpeedFactor);
-                if (!hasArrivedAtBuildSite && assignedBuilding.DistanceToFootprint(transform.position) <= 1.6f)
+                if (!hasArrivedAtBuildSite && assignedBuilding.DistanceToFootprint(transform.position) <= 2.3f)
                 {
                     hasArrivedAtBuildSite = true;
                     isMoving = false;
@@ -137,10 +137,9 @@ public class Villager : MonoBehaviour
                 }
                 else if (!hasArrivedAtBuildSite && !isMoving)
                 {
-                    // Retry path if stalled
-                    if (!SetPathTo(assignedBuilding.GetClosestPointOnFootprint(transform.position)))
+                    // Retry path to nearest walkable land/pier access tile
+                    if (!SetPathTo(assignedBuilding.GetNearestWalkableAccessPoint(transform.position)))
                     {
-                        // Can't reach build site (e.g. different island) -> release cleanly so another builder can take it
                         Release();
                     }
                 }
@@ -179,9 +178,9 @@ public class Villager : MonoBehaviour
 
             if (isWorkTime)
             {
-                if (assignedBuilding.DistanceToFootprint(transform.position) > 1.8f && !isMoving)
+                if (assignedBuilding.DistanceToFootprint(transform.position) > 2.2f && !isMoving)
                 {
-                    SetPathTo(assignedBuilding.GetClosestPointOnFootprint(transform.position));
+                    SetPathTo(assignedBuilding.GetNearestWalkableAccessPoint(transform.position));
                 }
                 UpdateMoodAndStamina(working: true, sleeping: false, night: isNight);
             }
@@ -232,8 +231,17 @@ public class Villager : MonoBehaviour
                 assignedSleepHouse = FindAndReserveSameIslandHouse();
                 if (assignedSleepHouse != null)
                 {
-                    isHomelessAtNight = false;
-                    SetPathTo(assignedSleepHouse.GetClosestPointOnFootprint(transform.position));
+                    Vector2 bedAccess = assignedSleepHouse.GetNearestWalkableAccessPoint(transform.position);
+                    if (assignedSleepHouse.DistanceToFootprint(transform.position) <= 2.2f || SetPathTo(bedAccess))
+                    {
+                        isHomelessAtNight = false;
+                    }
+                    else
+                    {
+                        // Unreachable house -> release reserved bed immediately so we never freeze holding it!
+                        LeaveBedIfSleeping();
+                        isHomelessAtNight = true;
+                    }
                 }
                 else
                 {
@@ -518,8 +526,8 @@ public class Villager : MonoBehaviour
         if (building == null || IsBusy()) return false;
         LeaveBedIfSleeping();
 
-        Vector2 dest = building.GetClosestPointOnFootprint(transform.position);
-        if (Vector2.Distance(transform.position, dest) > 1.8f && !SetPathTo(dest))
+        Vector2 dest = building.GetNearestWalkableAccessPoint(transform.position);
+        if (building.DistanceToFootprint(transform.position) > 2.3f && !SetPathTo(dest))
         {
             return false;
         }
@@ -537,7 +545,7 @@ public class Villager : MonoBehaviour
         LeaveBedIfSleeping();
         assignedBuilding = building;
         isOperatingWorker = true;
-        SetPathTo(building.GetClosestPointOnFootprint(transform.position));
+        SetPathTo(building.GetNearestWalkableAccessPoint(transform.position));
     }
 
     public void Release()

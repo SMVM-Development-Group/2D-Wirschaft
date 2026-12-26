@@ -43,12 +43,15 @@ public class BuildingInstance : MonoBehaviour
     private GameObject healthBarObj;
     private Transform healthBarFill;
     private Renderer healthBarFillRenderer;
+    private Material healthBarBgMat;
+    private Material healthBarFillMat;
 
     // ── Construction ──
     private bool isConstructed = false;
     public float ConstructionProgress { get; private set; }
     private readonly List<Villager> assignedWorkers = new List<Villager>();
-    private int workersArrived = 0;
+    private readonly HashSet<Villager> arrivedWorkers = new HashSet<Villager>();
+    private bool statsInitialized;
 
     // ── Production & Schedule ──
     public enum ScheduleMode { Continuous, DayOnly, Leisure }
@@ -86,10 +89,19 @@ public class BuildingInstance : MonoBehaviour
     public int bowSoldierCost = 7;
 
     public enum BarracksResource { Wood, Stone, Gold, Iron }
+    public struct QueuedRecruitOrder
+    {
+        public SoldierType type;
+        public BarracksResource material;
+        public int cost;
+    }
+
     public BarracksResource selectedResource = BarracksResource.Wood;
     public bool autoRecruit = false;
     public readonly List<SoldierType> recruitQueue = new List<SoldierType>();
+    private readonly List<QueuedRecruitOrder> recruitOrderDetails = new List<QueuedRecruitOrder>();
     public SoldierType? currentRecruitingType = null;
+    private QueuedRecruitOrder currentRecruitingOrder;
     private float recruitTimer = 0f;
     private const float RecruitDuration = 7f;
     public float RecruitProgress => currentRecruitingType.HasValue ? Mathf.Clamp01(recruitTimer / RecruitDuration) : 0f;
@@ -105,7 +117,7 @@ public class BuildingInstance : MonoBehaviour
         get
         {
             if (isPreBuiltLodging) return true;
-            if (data == null) return false;
+            if (data == null || data.isWarehouseType) return false;
             return data.sleepCapacity > 0 || data.producesVillagers || data.productionResourceId == "bevolkerung";
         }
     }
@@ -132,12 +144,24 @@ public class BuildingInstance : MonoBehaviour
             buildingByNetId.Remove(netId);
     }
 
+    /// <summary>
+    /// Initializes maxHP & currentHP immediately on spawn so late-join world sync & upgrades
+    /// never suffer a Start() execution-order race!
+    /// </summary>
+    public void InitializeStatsImmediate()
+    {
+        if (statsInitialized) return;
+        statsInitialized = true;
+        maxHP = (data != null && data.maxHP > 0) ? data.maxHP : (isPreBuiltLodging ? 2000 : 100);
+        currentHP = maxHP;
+    }
+
     private void Start()
     {
         if (netId > 0) buildingByNetId[netId] = this;
         isLocal = ownerActorNumber == NetEvents.LocalActorNumber;
 
-        maxHP = (data != null && data.maxHP > 0) ? data.maxHP : (isPreBuiltLodging ? 2000 : 100);
+        if (!statsInitialized) InitializeStatsImmediate();
         if (currentHP <= 0 || currentHP > maxHP) currentHP = maxHP;
 
         CreateHealthBar();
@@ -172,6 +196,8 @@ public class BuildingInstance : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (healthBarBgMat != null) Destroy(healthBarBgMat);
+        if (healthBarFillMat != null) Destroy(healthBarFillMat);
         CleanupAllLinks();
     }
 
@@ -576,14 +602,15 @@ public class BuildingInstance : MonoBehaviour
 
     private void ApplyHouseUpgradeInternal(int newLevel, bool broadcast)
     {
+        int levelsGained = Mathf.Max(1, newLevel - houseLevel);
         houseLevel = newLevel;
-        int hpGain = 75;
+        int hpGain = 75 * levelsGained;
         maxHP += hpGain;
         currentHP = Mathf.Min(maxHP, currentHP + hpGain);
         UpdateHealthBar();
 
-        // Subtle visual upgrade scale boost
-        transform.localScale *= 1.06f;
+        // Subtle visual upgrade scale boost per gained level
+        transform.localScale *= Mathf.Pow(1.06f, levelsGained);
 
         if (isLocal) ApplyHousingBonus();
 
@@ -650,8 +677,9 @@ public class BuildingInstance : MonoBehaviour
 
         if (isLocal && reqWorkers > 0)
         {
-            while (workersArrived < reqWorkers)
+            while (arrivedWorkers.Count < reqWorkers)
             {
+                arrivedWorkers.RemoveWhere(w => w == null);
                 yield return null;
             }
         }
@@ -660,7 +688,7 @@ public class BuildingInstance : MonoBehaviour
         float soundTimer = 0f;
         while (elapsed < buildDuration)
         {
-            float workerSpeedBonus = (isLocal && workersArrived > reqWorkers) ? 1.25f : 1f;
+            float workerSpeedBonus = (isLocal && arrivedWorkers.Count > reqWorkers) ? 1.25f : 1f;
             elapsed += Time.deltaTime * workerSpeedBonus;
             ConstructionProgress = Mathf.Clamp01(elapsed / buildDuration);
 
@@ -690,7 +718,7 @@ public class BuildingInstance : MonoBehaviour
             if (assignedWorkers[i] != null) assignedWorkers[i].Release();
         }
         assignedWorkers.Clear();
-        workersArrived = 0;
+        arrivedWorkers.Clear();
 
         // Re-enable FogRevealer now that construction finished
         FogRevealer fr = GetComponent<FogRevealer>();
@@ -741,9 +769,9 @@ public class BuildingInstance : MonoBehaviour
     public void UnregisterWorker(Villager v)
     {
         if (v == null) return;
+        arrivedWorkers.Remove(v);
         if (assignedWorkers.Remove(v))
         {
-            workersArrived = Mathf.Max(0, workersArrived - 1);
             // Re-request a replacement builder if still under construction!
             if (!isConstructed && isLocal && VillagerManager.Instance != null)
             {
@@ -756,7 +784,7 @@ public class BuildingInstance : MonoBehaviour
     {
         if (v != null && assignedWorkers.Contains(v))
         {
-            workersArrived++;
+            arrivedWorkers.Add(v);
         }
     }
 
@@ -944,17 +972,58 @@ public class BuildingInstance : MonoBehaviour
             return false;
         }
 
+        int paidCost = GetCostForSoldierType(type);
+        BarracksResource paidMat = selectedResource;
         SpendSoldierResources(type);
         recruitQueue.Add(type);
+        recruitOrderDetails.Add(new QueuedRecruitOrder { type = type, material = paidMat, cost = paidCost });
         return true;
     }
 
     public void CancelQueuedSoldier(int index)
     {
         if (index < 0 || index >= recruitQueue.Count) return;
-        SoldierType type = recruitQueue[index];
         recruitQueue.RemoveAt(index);
-        ResourceManager.Instance?.AddResource(GetSelectedBarracksResourceId(), GetCostForSoldierType(type));
+        if (index < recruitOrderDetails.Count)
+        {
+            QueuedRecruitOrder ord = recruitOrderDetails[index];
+            recruitOrderDetails.RemoveAt(index);
+            ResourceManager.Instance?.AddResource(GetResourceIdForBarracksMaterial(ord.material), ord.cost);
+        }
+    }
+
+    private void RefundActiveAndQueuedOrders()
+    {
+        if (currentRecruitingType.HasValue)
+        {
+            ResourceManager.Instance?.AddResource(GetResourceIdForBarracksMaterial(currentRecruitingOrder.material), currentRecruitingOrder.cost);
+            currentRecruitingType = null;
+        }
+        for (int i = recruitQueue.Count - 1; i >= 0; i--) CancelQueuedSoldier(i);
+    }
+
+    private static string GetResourceIdForBarracksMaterial(BarracksResource res)
+    {
+        switch (res)
+        {
+            case BarracksResource.Wood:  return "holz";
+            case BarracksResource.Stone: return "stein";
+            case BarracksResource.Gold:  return "gold";
+            case BarracksResource.Iron:  return "eisen";
+            default:                     return "holz";
+        }
+    }
+
+    private static WeaponMaterial GetWeaponMaterialForBarracksResource(BarracksResource res)
+    {
+        switch (res)
+        {
+            case BarracksResource.Wood:  return WeaponMaterial.Wood;
+            case BarracksResource.Stone: return WeaponMaterial.Stone;
+            case BarracksResource.Gold:  return WeaponMaterial.Gold;
+            case BarracksResource.Iron:  return WeaponMaterial.Iron;
+            default:                     return WeaponMaterial.Wood;
+        }
     }
 
     private void UpdateBarracksRecruitment()
@@ -965,6 +1034,15 @@ public class BuildingInstance : MonoBehaviour
             {
                 currentRecruitingType = recruitQueue[0];
                 recruitQueue.RemoveAt(0);
+                if (recruitOrderDetails.Count > 0)
+                {
+                    currentRecruitingOrder = recruitOrderDetails[0];
+                    recruitOrderDetails.RemoveAt(0);
+                }
+                else
+                {
+                    currentRecruitingOrder = new QueuedRecruitOrder { type = currentRecruitingType.Value, material = selectedResource, cost = GetCostForSoldierType(currentRecruitingType.Value) };
+                }
                 recruitTimer = 0f;
             }
             else if (autoRecruit && Player_UI.Instance != null && VillagerManager.Instance != null)
@@ -978,8 +1056,11 @@ public class BuildingInstance : MonoBehaviour
                     SoldierType autoType = PickAutoRecruitType();
                     if (CanAffordSoldier(autoType))
                     {
+                        int paidCost = GetCostForSoldierType(autoType);
+                        BarracksResource paidMat = selectedResource;
                         SpendSoldierResources(autoType);
                         currentRecruitingType = autoType;
+                        currentRecruitingOrder = new QueuedRecruitOrder { type = autoType, material = paidMat, cost = paidCost };
                         recruitTimer = 0f;
                     }
                 }
@@ -998,9 +1079,9 @@ public class BuildingInstance : MonoBehaviour
         if (recruitTimer >= RecruitDuration)
         {
             recruitTimer = 0f;
-            SoldierType spawnedType = currentRecruitingType.Value;
+            QueuedRecruitOrder doneOrder = currentRecruitingOrder;
             currentRecruitingType = null;
-            CompleteRecruitment(spawnedType, candidate);
+            CompleteRecruitment(doneOrder, candidate);
         }
     }
 
@@ -1015,23 +1096,24 @@ public class BuildingInstance : MonoBehaviour
         return enabled[Random.Range(0, enabled.Count)];
     }
 
-    private void CompleteRecruitment(SoldierType type, Villager candidate)
+    private void CompleteRecruitment(QueuedRecruitOrder order, Villager candidate)
     {
+        SoldierType type = order.type;
         if (Player_UI.Instance != null)
         {
             int curSol = Player_UI.Instance.GetResource("soldaten");
             int maxSol = Player_UI.Instance.GetMaxResource("soldaten");
             if (curSol >= maxSol)
             {
-                // Refund instead of losing paid resources!
-                ResourceManager.Instance?.AddResource(GetSelectedBarracksResourceId(), GetCostForSoldierType(type));
+                // Refund exact paid material instead of losing resources!
+                ResourceManager.Instance?.AddResource(GetResourceIdForBarracksMaterial(order.material), order.cost);
                 return;
             }
         }
 
         Vector2 spawnPos = FindSafeLandSpawnAroundBuilding();
         int newNetId = NetEvents.AllocateNetId();
-        WeaponMaterial mat = GetSelectedWeaponMaterial();
+        WeaponMaterial mat = GetWeaponMaterialForBarracksResource(order.material);
 
         // Remove converted villager cleanly and sync destruction
         if (candidate != null)
@@ -1095,6 +1177,44 @@ public class BuildingInstance : MonoBehaviour
             Mathf.Clamp(fromPoint.y, c.y - halfH, c.y + halfH));
     }
 
+    /// <summary>
+    /// Returns the nearest walkable land or pier tile on or adjacent to this building's footprint.
+    /// Critical for Ships & coastal buildings so builders/villagers can ALWAYS reach them via piers!
+    /// </summary>
+    public Vector2 GetNearestWalkableAccessPoint(Vector2 fromPoint)
+    {
+        Vector2 closest = GetClosestPointOnFootprint(fromPoint);
+        if (BuildingManager.IsWalkable(closest)) return closest;
+
+        Vector2 c = transform.position;
+        int minX = Mathf.FloorToInt(c.x - FootprintWidth * 0.5f) - 2;
+        int maxX = Mathf.CeilToInt(c.x + FootprintWidth * 0.5f) + 2;
+        int minY = Mathf.FloorToInt(c.y - FootprintHeight * 0.5f) - 2;
+        int maxY = Mathf.CeilToInt(c.y + FootprintHeight * 0.5f) + 2;
+
+        Vector2 best = closest;
+        float bestDist = float.MaxValue;
+        bool found = false;
+
+        for (int x = minX; x <= maxX; x++)
+        {
+            for (int y = minY; y <= maxY; y++)
+            {
+                Vector2 cell = new Vector2(x, y);
+                if (!BuildingManager.IsWalkable(cell)) continue;
+                float d = Vector2.Distance(cell, fromPoint);
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    best = cell;
+                    found = true;
+                }
+            }
+        }
+
+        return found ? best : closest;
+    }
+
     public float DistanceToFootprint(Vector2 fromPoint)
     {
         return Vector2.Distance(fromPoint, GetClosestPointOnFootprint(fromPoint));
@@ -1156,11 +1276,8 @@ public class BuildingInstance : MonoBehaviour
         if (isDying) return;
         isDying = true;
 
-        // Refund queued barracks orders if local
-        if (isLocal && recruitQueue.Count > 0)
-        {
-            for (int i = recruitQueue.Count - 1; i >= 0; i--) CancelQueuedSoldier(i);
-        }
+        // Refund active + queued barracks orders if local
+        if (isLocal) RefundActiveAndQueuedOrders();
 
         // If this is a Warehouse (Main or Colony), capture the whole island for the attacker!
         if (data != null && data.isWarehouseType)
@@ -1230,6 +1347,11 @@ public class BuildingInstance : MonoBehaviour
             FogRevealer fr = b.GetComponent<FogRevealer>();
             if (fr != null) fr.isLocalPlayer = newOwnerIsLocal;
 
+            // Keep FogMemory in sync with new ownership (captured local buildings must NOT be hidden!)
+            FogMemory fm = b.GetComponent<FogMemory>();
+            if (newOwnerIsLocal && fm != null) Destroy(fm);
+            else if (!newOwnerIsLocal && fm == null) FogMemory.Add(b.gameObject);
+
             Warehouse wh = b.GetComponent<Warehouse>();
             if (wh != null) wh.SetOwner(newOwnerIsLocal, newOwnerActor);
         }
@@ -1240,8 +1362,8 @@ public class BuildingInstance : MonoBehaviour
         if (!isLocal || isPreBuiltLodging || isDying) return;
         isDying = true;
 
-        // Refund queued barracks orders
-        for (int i = recruitQueue.Count - 1; i >= 0; i--) CancelQueuedSoldier(i);
+        // Refund active + queued barracks orders
+        RefundActiveAndQueuedOrders();
 
         // Refund 100% if unbuilt blueprint, otherwise 50% scaled by remaining HP
         if (data != null && ResourceManager.Instance != null)
@@ -1329,8 +1451,9 @@ public class BuildingInstance : MonoBehaviour
         bg.transform.localScale = new Vector3(barW + 0.06f, barH + 0.05f, 1f);
         Destroy(bg.GetComponent<MeshCollider>());
         Renderer bgR = bg.GetComponent<Renderer>();
-        bgR.material = new Material(Shader.Find("Sprites/Default"));
-        bgR.material.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
+        healthBarBgMat = new Material(Shader.Find("Sprites/Default"));
+        healthBarBgMat.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
+        bgR.sharedMaterial = healthBarBgMat;
         bgR.sortingOrder = 40;
 
         GameObject fill = GameObject.CreatePrimitive(PrimitiveType.Quad);
@@ -1340,7 +1463,8 @@ public class BuildingInstance : MonoBehaviour
         fill.transform.localScale = new Vector3(barW, barH, 1f);
         Destroy(fill.GetComponent<MeshCollider>());
         healthBarFillRenderer = fill.GetComponent<Renderer>();
-        healthBarFillRenderer.material = new Material(Shader.Find("Sprites/Default"));
+        healthBarFillMat = new Material(Shader.Find("Sprites/Default"));
+        healthBarFillRenderer.sharedMaterial = healthBarFillMat;
         healthBarFillRenderer.sortingOrder = 41;
         healthBarFill = fill.transform;
 
@@ -1360,9 +1484,9 @@ public class BuildingInstance : MonoBehaviour
         healthBarFill.localScale = new Vector3(barW * pct, 0.16f, 1f);
         healthBarFill.localPosition = new Vector3(-barW * (1f - pct) * 0.5f, 0f, -0.01f);
 
-        if (healthBarFillRenderer != null)
+        if (healthBarFillMat != null)
         {
-            healthBarFillRenderer.material.color = isLocal
+            healthBarFillMat.color = isLocal
                 ? Color.Lerp(UITheme.TextNegative, UITheme.TextPositive, pct)
                 : PlayerColorUtility.GetColorForActor(ownerActorNumber, false);
         }

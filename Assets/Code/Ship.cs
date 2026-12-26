@@ -408,6 +408,24 @@ public class Ship : MonoBehaviour
         if (v != null && v.gameObject != null)
         {
             Vector2 dropPos = FindNearestLandTile(14);
+            if (!IslandManager.IsLand(dropPos))
+            {
+                // Ship sank in deep ocean -> return rescued crew to nearest local warehouse (never strand in water!)
+                Warehouse homeWh = WarehouseManager.Instance != null
+                    ? WarehouseManager.Instance.GetNearestLocalWarehouse(transform.position)
+                    : null;
+                if (homeWh != null)
+                {
+                    dropPos = (Vector2)homeWh.transform.position + new Vector2(2f, -2f);
+                }
+                else
+                {
+                    if (isLocal && PhotonNetwork.InRoom)
+                        NetEvents.RaiseReliable(NetEvents.VillagerDestroy, new object[] { v.netId });
+                    Destroy(v.gameObject);
+                    return;
+                }
+            }
             v.transform.position = new Vector3(dropPos.x, dropPos.y, -0.22f);
             v.gameObject.SetActive(true);
         }
@@ -420,6 +438,25 @@ public class Ship : MonoBehaviour
     public int GetCargoCount() { int t = 0; foreach (var s in slots) if (!s.IsEmpty) t += s.content == ShipSlot.SlotContent.Material ? s.amount : 1; return t; }
     public int GetCargoCapacity() => slots.Count * 16;
     public int GetFreeCargoSpace() => GetFreeSlotCount() * 16;
+
+    /// <summary>
+    /// Counts BOTH empty slots AND remaining room inside partial stacks of the same material!
+    /// </summary>
+    public int GetFreeCargoSpaceFor(string resourceId)
+    {
+        int space = GetFreeSlotCount() * 16;
+        if (!string.IsNullOrEmpty(resourceId))
+        {
+            for (int i = 0; i < slots.Count; i++)
+            {
+                ShipSlot s = slots[i];
+                if (s.content == ShipSlot.SlotContent.Material && s.resourceId == resourceId && s.amount < 16)
+                    space += (16 - s.amount);
+            }
+        }
+        return space;
+    }
+
     public bool CanAddCargo() => HasFreeSlot();
     public List<ShipSlot> GetAllSlots() => slots;
 
@@ -438,12 +475,13 @@ public class Ship : MonoBehaviour
 
     public Dictionary<string, int> GetAllCargo() => GetAllCargoGrouped();
 
-    public bool TryLoadMaterial(string resourceId, int amount)
+    public bool TryLoadMaterial(string resourceId, int amount) => LoadMaterialUpTo(resourceId, amount) > 0;
+
+    public int LoadMaterialUpTo(string resourceId, int amount)
     {
-        if (!isLocal || !IsConstructed() || string.IsNullOrEmpty(resourceId) || amount <= 0) return false;
+        if (!isLocal || !IsConstructed() || string.IsNullOrEmpty(resourceId) || amount <= 0) return 0;
 
         int remaining = amount;
-        // Fill existing partial stacks first
         foreach (var s in slots)
         {
             if (remaining <= 0) break;
@@ -455,7 +493,6 @@ public class Ship : MonoBehaviour
             }
         }
 
-        // Then fill empty slots
         foreach (var s in slots)
         {
             if (remaining <= 0) break;
@@ -469,9 +506,9 @@ public class Ship : MonoBehaviour
             }
         }
 
-        bool loadedAny = remaining < amount;
-        if (loadedAny) OnCargoChanged?.Invoke();
-        return loadedAny;
+        int loaded = amount - remaining;
+        if (loaded > 0) OnCargoChanged?.Invoke();
+        return loaded;
     }
 
     public bool TryLoadBuilder()
@@ -535,6 +572,11 @@ public class Ship : MonoBehaviour
         best.StopOrders();
         best.gameObject.SetActive(false);
 
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.SoldierEmbarked, new object[] { best.netId, true });
+        }
+
         slot.content = ShipSlot.SlotContent.Soldier;
         slot.soldierType = type;
         slot.loadedSoldierRef = best;
@@ -590,6 +632,7 @@ public class Ship : MonoBehaviour
                     slot.loadedSoldierRef.gameObject.SetActive(true);
                     if (PhotonNetwork.InRoom)
                     {
+                        NetEvents.RaiseReliable(NetEvents.SoldierEmbarked, new object[] { slot.loadedSoldierRef.netId, false });
                         NetEvents.RaiseReliable(NetEvents.SoldierMove, new object[] { slot.loadedSoldierRef.netId, spawnP.x, spawnP.y });
                     }
                 }
@@ -645,6 +688,11 @@ public class Ship : MonoBehaviour
             {
                 slot.loadedSoldierRef.transform.position = new Vector3(landPos.x, landPos.y, -0.24f);
                 slot.loadedSoldierRef.gameObject.SetActive(true);
+                if (PhotonNetwork.InRoom)
+                {
+                    NetEvents.RaiseReliable(NetEvents.SoldierEmbarked, new object[] { slot.loadedSoldierRef.netId, false });
+                    NetEvents.RaiseReliable(NetEvents.SoldierMove, new object[] { slot.loadedSoldierRef.netId, landPos.x, landPos.y });
+                }
             }
         }
 
@@ -675,11 +723,18 @@ public class Ship : MonoBehaviour
             if (s == null || s.IsEmpty) continue;
             if (s.content == ShipSlot.SlotContent.Builder && s.villager != null)
             {
+                if (isLocal && PhotonNetwork.InRoom)
+                    NetEvents.RaiseReliable(NetEvents.VillagerDestroy, new object[] { s.villager.netId });
                 Destroy(s.villager.gameObject);
             }
             else if (s.content == ShipSlot.SlotContent.Soldier && s.loadedSoldierRef != null)
             {
-                if (isLocal) Player_UI.Instance?.AddResource("soldaten", -1);
+                if (isLocal)
+                {
+                    Player_UI.Instance?.AddResource("soldaten", -1);
+                    if (PhotonNetwork.InRoom)
+                        NetEvents.RaiseReliable(NetEvents.SoldierDeath, new object[] { s.loadedSoldierRef.netId });
+                }
                 Destroy(s.loadedSoldierRef.gameObject);
             }
             s.Clear();

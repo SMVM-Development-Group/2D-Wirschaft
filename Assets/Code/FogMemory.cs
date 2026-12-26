@@ -37,6 +37,7 @@ public class FogMemory : MonoBehaviour
     private FovState state = FovState.Unknown;
     private bool logicalVisible = true;
     private Renderer[] sources;
+    private bool postStartRefreshed;
     private readonly List<Ghost> ghosts = new List<Ghost>();
     private Vector3 lastSeenPos;
     private float pollTimer;
@@ -76,8 +77,20 @@ public class FogMemory : MonoBehaviour
         pollTimer = Random.Range(0.05f, PollInterval); // Poll-Intervall ueber Frames verteilen
     }
 
+    private void OnDestroy()
+    {
+        HideGhosts();
+    }
+
     private void Update()
     {
+        if (!postStartRefreshed)
+        {
+            postStartRefreshed = true;
+            CollectSources();
+            SetSourcesEnabled(state == FovState.Live);
+        }
+
         pollTimer -= Time.deltaTime;
         if (pollTimer > 0f) return;
         pollTimer = PollInterval;
@@ -142,12 +155,13 @@ public class FogMemory : MonoBehaviour
         sources = list.ToArray();
     }
 
-    /// <summary>Renderer, die NICHT ins Gedaechtnis gehoeren (Maske/Explored-Mesh/eigene Fabrik-Helper).</summary>
+    /// <summary>Renderer, die NICHT ins Gedaechtnis gehoeren (Maske/Explored-Mesh/Range-Ringe).</summary>
     private static bool IsExcluded(Renderer r)
     {
         if (r == null) return true;
-        if (r.gameObject.name == "FogMask" || r.gameObject.name == "MaskIndicator") return true;
-        if (r.gameObject.layer == 31 || r.gameObject.layer == 30) return true; // Fog-Masken-Layer
+        string n = r.gameObject.name;
+        if (n == "FogMask" || n == "MaskIndicator" || n == "RangeCircle" || n == "TowerAttackRange" || n == "SelectionRing") return true;
+        if (r.gameObject.layer == 31 || r.gameObject.layer == 30) return true;
         return false;
     }
 
@@ -224,6 +238,7 @@ public class FogMemory : MonoBehaviour
                 if (tex != null) gm.mainTexture = tex;
                 gm.color = Dim(col2);
                 gr.material = gm;
+                g.AddComponent<FogGhostMaterialCleanup>().mat = gm;
             }
 
             g.transform.SetParent(GhostRoot, false);
@@ -280,6 +295,15 @@ public class FogMemory : MonoBehaviour
             // wuerde der Snapshot genau in dem Moment geloescht, in dem er entsteht
             // (die letzte gesehene Position liegt ja per Definition am Sichtrand).
             if (FogProjector.VisibilityDepth(pos) > 3f) Destroy(gameObject);
+        }
+    }
+
+    private class FogGhostMaterialCleanup : MonoBehaviour
+    {
+        public Material mat;
+        private void OnDestroy()
+        {
+            if (mat != null) Destroy(mat);
         }
     }
 }

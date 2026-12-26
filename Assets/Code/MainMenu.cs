@@ -52,6 +52,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
     private TextMeshProUGUI roomListHeaderText;
     private TextMeshProUGUI roomListEmptyText;
     private bool isJoiningOrCreating;
+    private bool pendingOfflineSolo;
 
     private void Start()
     {
@@ -195,6 +196,13 @@ public class MainMenu : MonoBehaviourPunCallbacks
         cachedRoomList.Clear();
         RefreshRoomListUI();
         SetConnectionActionsInteractable(false);
+
+        if (pendingOfflineSolo)
+        {
+            pendingOfflineSolo = false;
+            StartOfflineSoloRoomNow();
+            return;
+        }
 
         if (cause == DisconnectCause.DisconnectByClientLogic)
         {
@@ -388,8 +396,18 @@ public class MainMenu : MonoBehaviourPunCallbacks
         if (!PreparePlayerName()) return;
         if (PhotonNetwork.IsConnected)
         {
+            pendingOfflineSolo = true;
+            SetConnectionActionsInteractable(false);
+            SetStatus("Wechsle in den Solo-Offline-Modus...", UITheme.TextGold);
             PhotonNetwork.Disconnect();
+            return;
         }
+
+        StartOfflineSoloRoomNow();
+    }
+
+    private void StartOfflineSoloRoomNow()
+    {
         PhotonNetwork.OfflineMode = true;
         RoomOptions opts = new RoomOptions
         {

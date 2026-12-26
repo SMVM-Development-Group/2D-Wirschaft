@@ -38,6 +38,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private bool chatBuilt;
     private bool isGameScene;
     private bool worldStateApplied;
+    private bool hasEverHadLocalWarehouse;
+    private bool hasEverHadEnemyWarehouse;
     private float matchEndCheckTimer;
 
     private void Awake()
@@ -428,6 +430,10 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 if (photonEvent.CustomData is object[] sDeadData) ReceiveSoldierDeath(sDeadData);
                 break;
 
+            case NetEvents.SoldierEmbarked:
+                if (photonEvent.CustomData is object[] sEmbData) ReceiveSoldierEmbarked(sEmbData);
+                break;
+
             case NetEvents.SoldierAttackVfx:
                 if (photonEvent.CustomData is object[] svfxData) ReceiveProjectileVfx(svfxData);
                 break;
@@ -615,6 +621,18 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (s != null)
         {
             s.ApplyNetworkDeath();
+        }
+    }
+
+    private void ReceiveSoldierEmbarked(object[] data)
+    {
+        if (data.Length < 2) return;
+        int netId = System.Convert.ToInt32(data[0]);
+        bool embarked = System.Convert.ToBoolean(data[1]);
+        Soldier s = Soldier.FindByNetId(netId);
+        if (s != null && !s.IsOwnedByLocalPlayer)
+        {
+            s.SetEmbarkedVisual(embarked);
         }
     }
 
@@ -825,6 +843,17 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
         state[(byte)4] = rnList.ToArray();
 
+        // 6. Main Warehouses current HP & owner (in case damaged or captured before late-join!)
+        List<object> mainWhList = new List<object>();
+        foreach (BuildingInstance b in BuildingInstance.AllBuildings)
+        {
+            if (b == null || !b.isPreBuiltLodging) continue;
+            mainWhList.Add(b.netId);
+            mainWhList.Add(b.ownerActorNumber);
+            mainWhList.Add(b.currentHP);
+        }
+        state[(byte)5] = mainWhList.ToArray();
+
         NetEvents.RaiseReliableToActor(NetEvents.WorldStateResponse, state, targetPlayer.ActorNumber);
         Debug.Log($"[GameManager] Sent full world state to late-joiner {targetPlayer.NickName}.");
     }
@@ -920,6 +949,26 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 IslandManager.RemoveResourceNodeAt(new Vector2(System.Convert.ToSingle(rns[i]), System.Convert.ToSingle(rns[i + 1])), false);
             }
         }
+
+        // 6. Main Warehouses HP & owner sync
+        if (stateData.TryGetValue((byte)5, out object mwhObj) && mwhObj is object[] mwhs)
+        {
+            for (int i = 0; i + 2 < mwhs.Length; i += 3)
+            {
+                int mNetId = System.Convert.ToInt32(mwhs[i]);
+                int mOwner = System.Convert.ToInt32(mwhs[i + 1]);
+                int mHp = System.Convert.ToInt32(mwhs[i + 2]);
+                BuildingInstance mbi = BuildingInstance.FindByNetId(mNetId);
+                if (mbi != null)
+                {
+                    mbi.ownerActorNumber = mOwner;
+                    mbi.isLocal = mOwner == localActor;
+                    mbi.currentHP = Mathf.Clamp(mHp, 1, mbi.maxHP);
+                    mbi.ApplyOwnerVisualTint();
+                    mbi.UpdateHealthBar();
+                }
+            }
+        }
     }
 
     // ── Victory / Defeat Evaluation ──────────────────────────────────────────
@@ -930,11 +979,15 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         int localWarehouses = WarehouseManager.Instance.GetLocalWarehouseCount();
         int enemyWarehouses = WarehouseManager.Instance.GetEnemyWarehouseCount();
 
-        if (localWarehouses <= 0)
+        if (localWarehouses > 0) hasEverHadLocalWarehouse = true;
+        if (enemyWarehouses > 0) hasEverHadEnemyWarehouse = true;
+
+        // Only evaluate defeat/victory once warehouses actually existed (never false-triggers on startup!)
+        if (hasEverHadLocalWarehouse && localWarehouses <= 0)
         {
             TriggerMatchEnd(false, "Alle deine Lagerhäuser wurden zerstört oder erobert!");
         }
-        else if (enemyWarehouses <= 0 && (PhotonNetwork.InRoom ? PhotonNetwork.CurrentRoom.PlayerCount > 1 || IsTestModeRoom() : true))
+        else if (hasEverHadEnemyWarehouse && enemyWarehouses <= 0)
         {
             TriggerMatchEnd(true, "Du hast alle feindlichen Inseln erobert!");
         }
