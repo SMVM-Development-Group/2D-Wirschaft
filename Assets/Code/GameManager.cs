@@ -81,6 +81,10 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (!isGameScene) return;
 
+        Application.runInBackground = true;
+        PhotonNetwork.KeepAliveInBackground = 60f;
+        PhotonNetwork.IsMessageQueueRunning = true;
+
         EnsureRequiredManagers();
         ApplyLobbyGameSpeed();
         ParseIslandAssignments();
@@ -329,12 +333,28 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private void RevealLocalStartingIsland(Vector2 islandPos)
     {
-        GameObject islandRevealer = new GameObject("StartIslandRevealer");
-        islandRevealer.transform.position = new Vector3(islandPos.x, islandPos.y, 0f);
-        FogRevealer fr = islandRevealer.AddComponent<FogRevealer>();
-        fr.radius = 55f;
-        fr.isLocalPlayer = true;
-        FogProjector.RegisterExploration(islandPos, 55f);
+        // Reveal ONLY the natural organic shape of the player's starting island + a clean 3-tile shoreline
+        // (replaces the old giant 55-radius ocean circle that revealed empty sea & neighbor islands!)
+        var islandCells = IslandManager.GetIslandCells(LocalIslandIndex);
+        if (islandCells != null && islandCells.Count > 0)
+        {
+            foreach (Vector2Int cell in islandCells)
+            {
+                FogProjector.RegisterSingleCell(cell);
+                // Add tight 3-tile coastal margin around shore cells only (fast!)
+                if (!IslandManager.IsLand(new Vector2(cell.x + 1, cell.y)) ||
+                    !IslandManager.IsLand(new Vector2(cell.x - 1, cell.y)) ||
+                    !IslandManager.IsLand(new Vector2(cell.x, cell.y + 1)) ||
+                    !IslandManager.IsLand(new Vector2(cell.x, cell.y - 1)))
+                {
+                    FogProjector.RegisterExploration(new Vector2(cell.x, cell.y), 3.2f);
+                }
+            }
+        }
+        else
+        {
+            FogProjector.RegisterExploration(islandPos, 18f);
+        }
     }
 
     private void SpawnDummyOpponent()
@@ -574,8 +594,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         s.Initialize(type, mat, isLocal ? Team.Player : Team.Enemy, ownerActor, netId);
 
         FogRevealer fr = solObj.AddComponent<FogRevealer>();
-        fr.radius = type == SoldierType.Bow ? 10f : 7f;
-        fr.isLocalPlayer = isLocal;
+        fr.Configure(isLocal, type == SoldierType.Bow ? 9f : 7f);
 
         if (!isLocal)
         {
@@ -1050,9 +1069,10 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     public void ReturnToMenu()
     {
         Time.timeScale = 1f;
+        MainMenu.PendingLeaveRoomOnStart = true;
         if (PhotonNetwork.InRoom)
         {
-            PhotonNetwork.LeaveRoom();
+            PhotonNetwork.LeaveRoom(false);
         }
         else if (PhotonNetwork.IsConnected)
         {
@@ -1060,6 +1080,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
         else
         {
+            MainMenu.PendingLeaveRoomOnStart = false;
             SceneManager.LoadScene(SceneNames.StartMenuScene);
         }
     }
@@ -1068,6 +1089,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (!isGameScene) return;
         Time.timeScale = 1f;
+        MainMenu.PendingLeaveRoomOnStart = false;
         SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 
@@ -1075,6 +1097,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (!isGameScene) return;
         Time.timeScale = 1f;
+        MainMenu.PendingLeaveRoomOnStart = false;
+        MainMenu.LastNoticeMessage = $"Verbindung im Spiel getrennt ({cause}).";
         SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 

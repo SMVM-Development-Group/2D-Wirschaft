@@ -32,6 +32,11 @@ public class MainMenu : MonoBehaviourPunCallbacks
     private const string PlayerNamePrefKey = "PlayerName";
     private const int DefaultMaxPlayers = 4;
 
+    /// <summary>Set true ONLY when user explicitly chose to leave a lobby/match.</summary>
+    public static bool PendingLeaveRoomOnStart;
+    /// <summary>Optional diagnostic status shown on return from Lobby/Game.</summary>
+    public static string LastNoticeMessage;
+
     private readonly Dictionary<string, RoomInfo> cachedRoomList = new Dictionary<string, RoomInfo>();
 
     // Runtime polished UI references
@@ -61,6 +66,9 @@ public class MainMenu : MonoBehaviourPunCallbacks
     private void Start()
     {
         Time.timeScale = 1f;
+        Application.runInBackground = true;
+        PhotonNetwork.KeepAliveInBackground = 60f;
+        PhotonNetwork.IsMessageQueueRunning = true;
         PhotonNetwork.AutomaticallySyncScene = true;
         PhotonNetwork.OfflineMode = false;
 
@@ -69,6 +77,12 @@ public class MainMenu : MonoBehaviourPunCallbacks
         SetConnectionActionsInteractable(false);
 
         InitializePhotonConnection();
+
+        if (!string.IsNullOrEmpty(LastNoticeMessage))
+        {
+            SetStatus(LastNoticeMessage, UITheme.TextWarning);
+            LastNoticeMessage = null;
+        }
     }
 
     private void InitializePhotonConnection()
@@ -79,10 +93,21 @@ public class MainMenu : MonoBehaviourPunCallbacks
         ClientState state = PhotonNetwork.NetworkClientState;
         if (PhotonNetwork.InRoom)
         {
-            SetStatus("Verlasse vorherigen Raum...", UITheme.TextWarning);
-            PhotonNetwork.LeaveRoom();
+            if (PendingLeaveRoomOnStart)
+            {
+                PendingLeaveRoomOnStart = false;
+                SetStatus("Verlasse vorherigen Raum...", UITheme.TextWarning);
+                PhotonNetwork.LeaveRoom(false);
+                return;
+            }
+
+            // Still legitimately in a room (e.g. synced while host transitioned) -> go straight to Lobby/Game instead of kicking!
+            bool started = IsCurrentRoomGameStarted();
+            SetStatus("Betrete Raum...", UITheme.TextPositive);
+            PhotonNetwork.LoadLevel(started ? SceneNames.GameScene : SceneNames.LobbyScene);
             return;
         }
+        PendingLeaveRoomOnStart = false;
 
         if (PhotonNetwork.InLobby)
         {
@@ -239,27 +264,46 @@ public class MainMenu : MonoBehaviourPunCallbacks
         RefreshRoomListUI();
     }
 
+    private static bool IsCurrentRoomGameStarted()
+    {
+        if (PhotonNetwork.CurrentRoom != null &&
+            PhotonNetwork.CurrentRoom.CustomProperties != null &&
+            PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.GameStarted, out object startedObj))
+        {
+            return startedObj is bool b && b;
+        }
+        return false;
+    }
+
     public override void OnJoinedRoom()
     {
         isJoiningOrCreating = false;
+        PendingLeaveRoomOnStart = false;
         SetStatus($"Raum '{PhotonNetwork.CurrentRoom.Name}' beigetreten!", UITheme.TextPositive);
 
-        // With AutomaticallySyncScene = true, ONLY the MasterClient should trigger LoadLevel.
-        // Non-MasterClients automatically follow MasterClient's current scene!
+        bool gameStarted = IsCurrentRoomGameStarted();
+
+        // With AutomaticallySyncScene = true, MasterClient sets the room scene via LoadLevel.
+        // Non-MasterClients normally follow via PUN2's LoadLevelIfSynced(), plus a safe fallback
+        // coroutine in case the room's "curScn" property hadn't arrived yet!
         if (PhotonNetwork.IsMasterClient)
         {
-            bool gameStarted = false;
-            if (PhotonNetwork.CurrentRoom.CustomProperties != null &&
-                PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.GameStarted, out object startedObj))
-            {
-                gameStarted = startedObj is bool b && b;
-            }
-
             PhotonNetwork.LoadLevel(gameStarted ? SceneNames.GameScene : SceneNames.LobbyScene);
         }
         else
         {
-            SetStatus("Synchronisiere Szene mit Host...", UITheme.TextGold);
+            SetStatus("Trete Lobby bei...", UITheme.TextGold);
+            StartCoroutine(EnsureGuestEntersRoomScene(gameStarted));
+        }
+    }
+
+    private System.Collections.IEnumerator EnsureGuestEntersRoomScene(bool gameStarted)
+    {
+        yield return new WaitForSecondsRealtime(0.7f);
+        if (PhotonNetwork.InRoom && SceneManager.GetActiveScene().name == SceneNames.StartMenuScene)
+        {
+            bool startedNow = IsCurrentRoomGameStarted() || gameStarted;
+            PhotonNetwork.LoadLevel(startedNow ? SceneNames.GameScene : SceneNames.LobbyScene);
         }
     }
 

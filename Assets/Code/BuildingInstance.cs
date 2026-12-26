@@ -724,9 +724,8 @@ public class BuildingInstance : MonoBehaviour
         FogRevealer fr = GetComponent<FogRevealer>();
         if (fr != null)
         {
-            fr.isLocalPlayer = isLocal;
             fr.enabled = true;
-            if (isLocal) FogProjector.RegisterExploration(transform.position, fr.radius);
+            fr.Configure(isLocal, fr.radius);
         }
 
         if (isLocal)
@@ -751,6 +750,13 @@ public class BuildingInstance : MonoBehaviour
         foreach (Vector2Int c in cells)
         {
             FogProjector.RegisterSingleCell(c);
+            if (!IslandManager.IsLand(new Vector2(c.x + 1, c.y)) ||
+                !IslandManager.IsLand(new Vector2(c.x - 1, c.y)) ||
+                !IslandManager.IsLand(new Vector2(c.x, c.y + 1)) ||
+                !IslandManager.IsLand(new Vector2(c.x, c.y - 1)))
+            {
+                FogProjector.RegisterExploration(new Vector2(c.x, c.y), 2.8f);
+            }
         }
     }
 
@@ -1345,7 +1351,7 @@ public class BuildingInstance : MonoBehaviour
             if (!wasLocal && newOwnerIsLocal && b.IsConstructed()) b.ApplyHousingBonus();
 
             FogRevealer fr = b.GetComponent<FogRevealer>();
-            if (fr != null) fr.isLocalPlayer = newOwnerIsLocal;
+            if (fr != null) fr.Configure(newOwnerIsLocal, fr.radius);
 
             // Keep FogMemory in sync with new ownership (captured local buildings must NOT be hidden!)
             FogMemory fm = b.GetComponent<FogMemory>();
@@ -1476,8 +1482,14 @@ public class BuildingInstance : MonoBehaviour
         if (healthBarObj == null || healthBarFill == null) return;
 
         bool damaged = currentHP < maxHP;
-        // Show bar when damaged OR on enemy buildings so players can identify team color easily
+        // Show bar logically when damaged OR on enemy buildings; hide renderers immediately if enemy is in fog
+        // so FogMemory can smoothly reveal them the instant the player scouts the enemy!
         healthBarObj.SetActive(damaged || !isLocal);
+        if (!isLocal && !FogProjector.IsVisible(transform.position))
+        {
+            foreach (Renderer r in healthBarObj.GetComponentsInChildren<Renderer>(true))
+                if (r != null) r.enabled = false;
+        }
 
         float pct = Mathf.Clamp01((float)currentHP / Mathf.Max(1, maxHP));
         float barW = Mathf.Clamp(FootprintWidth * 0.9f, 1.0f, 2.8f);
@@ -1494,7 +1506,7 @@ public class BuildingInstance : MonoBehaviour
 
     private void SetMissingResourceWarning(bool show, string msg)
     {
-        if (!show)
+        if (!show || !isLocal)
         {
             if (missingResourceWarningObj != null) missingResourceWarningObj.SetActive(false);
             return;

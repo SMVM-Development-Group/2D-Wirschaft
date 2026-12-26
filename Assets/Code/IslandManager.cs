@@ -117,6 +117,13 @@ public class IslandManager : MonoBehaviour
 
     public static IReadOnlyCollection<Vector2> GetAllLandCells() => allLandCells;
 
+    public static IReadOnlyCollection<Vector2Int> GetIslandCells(int islandIndex)
+    {
+        if (Instance == null || islandIndex < 0 || islandIndex >= Instance.islandCellSets.Count)
+            return null;
+        return Instance.islandCellSets[islandIndex];
+    }
+
     private void Awake()
     {
         if (Instance == null)
@@ -128,6 +135,11 @@ public class IslandManager : MonoBehaviour
             Destroy(gameObject);
             return;
         }
+
+        // Normalize transform so child meshes & resource nodes never inherit scene offset
+        transform.position = Vector3.zero;
+        transform.rotation = Quaternion.identity;
+        transform.localScale = Vector3.one;
 
         ApplyLobbySettings();
 

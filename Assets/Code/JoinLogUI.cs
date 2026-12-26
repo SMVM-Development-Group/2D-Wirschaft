@@ -17,10 +17,12 @@ public class JoinLogUI : MonoBehaviour
     [SerializeField] private float slideDuration = 0.25f;
 
     private readonly List<GameObject> activeMessages = new List<GameObject>();
+    private bool isDocked;
 
     public void SetContainer(Transform newContainer)
     {
         logContainer = newContainer;
+        isDocked = newContainer != null;
     }
 
     public void LogPlayerJoin(string playerName)
@@ -39,9 +41,10 @@ public class JoinLogUI : MonoBehaviour
 
         GameObject go;
         TextMeshProUGUI tmp;
-        if (logTextPrefab != null)
+        if (!isDocked && logTextPrefab != null)
         {
             go = Instantiate(logTextPrefab, logContainer);
+            go.SetActive(true);
             tmp = go.GetComponent<TextMeshProUGUI>();
         }
         else

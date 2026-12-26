@@ -155,7 +155,7 @@ public class FogMemory : MonoBehaviour
         sources = list.ToArray();
     }
 
-    /// <summary>Renderer, die NICHT ins Gedaechtnis gehoeren (Maske/Explored-Mesh/Range-Ringe).</summary>
+    /// <summary>Renderer, die nie gesteuert werden duerfen (Fog-Masken / Range-Ringe).</summary>
     private static bool IsExcluded(Renderer r)
     {
         if (r == null) return true;
@@ -163,6 +163,14 @@ public class FogMemory : MonoBehaviour
         if (n == "FogMask" || n == "MaskIndicator" || n == "RangeCircle" || n == "TowerAttackRange" || n == "SelectionRing") return true;
         if (r.gameObject.layer == 31 || r.gameObject.layer == 30) return true;
         return false;
+    }
+
+    /// <summary>UI-/Status-Overlays (HP-Balken, Team-Ringe) werden im Nebel ausgeblendet, aber NIE als Ghost eingefroren.</summary>
+    private static bool IsExcludedFromGhost(Renderer r)
+    {
+        if (IsExcluded(r)) return true;
+        string n = r.gameObject.name;
+        return n == "HP_BG" || n == "HP_Fill" || n == "ShieldBar" || n == "TeamRing" || n == "MissingResourceBadge";
     }
 
     private void SetSourcesEnabled(bool on)
@@ -205,7 +213,7 @@ public class FogMemory : MonoBehaviour
 
         foreach (Renderer r in sources)
         {
-            if (r == null || IsExcluded(r)) continue;
+            if (r == null || IsExcludedFromGhost(r)) continue;
 
             GameObject g;
             Vector3 gPos = r.transform.position + shift;

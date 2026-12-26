@@ -376,7 +376,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             runtimeMainWarehouseData.sleepCapacity = 6;
             runtimeMainWarehouseData.maxHP = 2000;
             runtimeMainWarehouseData.isWarehouseType = true;
-            runtimeMainWarehouseData.fogRevealRadius = 18f;
+            runtimeMainWarehouseData.fogRevealRadius = 16f;
         }
         return runtimeMainWarehouseData;
     }
@@ -399,7 +399,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             runtimeColonyWarehouseData.maxHP = 1200;
             runtimeColonyWarehouseData.isWarehouseType = true;
             runtimeColonyWarehouseData.canBuildOnOtherIslands = true;
-            runtimeColonyWarehouseData.fogRevealRadius = 22f;
+            runtimeColonyWarehouseData.fogRevealRadius = 15f;
         }
         return runtimeColonyWarehouseData;
     }
@@ -525,9 +525,19 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             UITheme.GetOrAdd<DefenseTower>(building);
         }
 
+        float revealRad;
+        if (data.placementRule == PlacementRule.Ship)
+        {
+            Ship shComp = building.GetComponent<Ship>();
+            int lvl = shComp != null ? shComp.shipLevel : 1;
+            revealRad = lvl >= 3 ? 12f : (lvl == 2 ? 10f : 9f);
+        }
+        else if (data.isDefenseTower) revealRad = 14f;
+        else if (data.isWarehouseType) revealRad = 15f;
+        else revealRad = Mathf.Clamp(data.fogRevealRadius > 0f ? data.fogRevealRadius : 7f, 5f, 12f);
+
         FogRevealer revealer = UITheme.GetOrAdd<FogRevealer>(building);
-        revealer.isLocalPlayer = resolvedLocal;
-        revealer.radius = data.fogRevealRadius > 0f ? data.fogRevealRadius : 7f;
+        revealer.Configure(resolvedLocal, revealRad);
 
         if (!resolvedLocal)
         {
@@ -562,8 +572,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
 
         FogRevealer revealer = warehouse.AddComponent<FogRevealer>();
-        revealer.radius = 18f;
-        revealer.isLocalPlayer = resolvedLocal;
+        revealer.Configure(resolvedLocal, 16f);
 
         Warehouse wh = warehouse.AddComponent<Warehouse>();
         wh.ownerActorNumber = resolvedOwner;

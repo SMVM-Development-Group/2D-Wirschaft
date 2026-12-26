@@ -101,7 +101,14 @@ public class Player_UI : MonoBehaviour
     private RectTransform subMenuGridContent;
     private string activeCategoryId = "";
     private readonly Dictionary<string, Button> categoryDockButtons = new Dictionary<string, Button>();
-    private readonly List<(BuildingData data, Button btn, TextMeshProUGUI costTxt)> visibleBuildCards = new List<(BuildingData, Button, TextMeshProUGUI)>();
+    private readonly List<BuildCardEntry> visibleBuildCards = new List<BuildCardEntry>();
+
+    private class BuildCardEntry
+    {
+        public BuildingData data;
+        public Button btn;
+        public readonly List<(string resId, int cost, TextMeshProUGUI txt)> costBadges = new List<(string, int, TextMeshProUGUI)>();
+    }
 
     // Army Command Bar UI
     private GameObject armyPanelGO;
@@ -119,7 +126,9 @@ public class Player_UI : MonoBehaviour
 
     // Placement Banner UI
     private GameObject placementBannerGO;
-    private TextMeshProUGUI placementBannerText;
+    private TextMeshProUGUI placementBannerTitle;
+    private RectTransform placementBannerCostRow;
+    private TextMeshProUGUI placementBannerHint;
 
     // Tooltip UI
     private RectTransform tooltipRT;
@@ -1051,11 +1060,81 @@ public class Player_UI : MonoBehaviour
         TextMeshProUGUI hintTxt = UITheme.CreateText(cardBtn.transform, "Hint", hint, 11f, UITheme.TextSecondary, TextAlignmentOptions.Center);
         hintTxt.gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
 
-        // Cost string
-        TextMeshProUGUI costTxt = UITheme.CreateText(cardBtn.transform, "Cost", FormatCostString(d), 12f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
-        costTxt.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
+        // Cost icon row: shows "10 [Holz-Icon]  5 [Stein-Icon]" instead of "10H 5S"!
+        RectTransform costRow = UITheme.CreateRect("CostRow", cardBtn.transform);
+        costRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
 
-        visibleBuildCards.Add((d, cardBtn, costTxt));
+        BuildCardEntry entry = new BuildCardEntry { data = d, btn = cardBtn };
+        PopulateCostIconRow(costRow, d, entry.costBadges);
+        visibleBuildCards.Add(entry);
+    }
+
+    private void PopulateCostIconRow(Transform rowParent, BuildingData d, List<(string resId, int cost, TextMeshProUGUI txt)> outBadges)
+    {
+        for (int i = rowParent.childCount - 1; i >= 0; i--)
+        {
+            Destroy(rowParent.GetChild(i).gameObject);
+        }
+
+        HorizontalLayoutGroup chlg = UITheme.GetOrAdd<HorizontalLayoutGroup>(rowParent.gameObject);
+        chlg.spacing = 8f;
+        chlg.childAlignment = TextAnchor.MiddleCenter;
+        chlg.childControlWidth = true;
+        chlg.childControlHeight = true;
+        chlg.childForceExpandWidth = false;
+        chlg.childForceExpandHeight = false;
+
+        int added = 0;
+        void AddBadge(int cost, string resId)
+        {
+            if (cost <= 0) return;
+            added++;
+
+            RectTransform badge = UITheme.CreateRect("Cost_" + resId, rowParent);
+            HorizontalLayoutGroup bhlg = badge.gameObject.AddComponent<HorizontalLayoutGroup>();
+            bhlg.spacing = 3f;
+            bhlg.childAlignment = TextAnchor.MiddleCenter;
+            bhlg.childControlWidth = true;
+            bhlg.childControlHeight = true;
+            bhlg.childForceExpandWidth = false;
+            bhlg.childForceExpandHeight = false;
+
+            bool ok = GetResource(resId) >= cost;
+            TextMeshProUGUI numTxt = UITheme.CreateText(badge, "Val", cost.ToString(), 13f, ok ? UITheme.TextPositive : UITheme.TextNegative, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+            numTxt.textWrappingMode = TextWrappingModes.NoWrap;
+
+            RectTransform icoRT = UITheme.CreateRect("Ico", badge);
+            LayoutElement icoLe = icoRT.gameObject.AddComponent<LayoutElement>();
+            icoLe.preferredWidth = 18f;
+            icoLe.preferredHeight = 18f;
+            Image icoImg = icoRT.gameObject.AddComponent<Image>();
+            icoImg.preserveAspect = true;
+            icoImg.raycastTarget = false;
+            Sprite spr = ResolveResourceIcon(resId);
+            if (spr != null)
+            {
+                icoImg.sprite = spr;
+                icoImg.color = Color.white;
+            }
+            else
+            {
+                icoImg.sprite = UITheme.CircleSprite;
+                icoImg.color = GetFallbackResourceColor(resId);
+            }
+
+            outBadges?.Add((resId, cost, numTxt));
+        }
+
+        AddBadge(d.woodCost, "holz");
+        AddBadge(d.stoneCost, "stein");
+        AddBadge(d.ironCost, "eisen");
+        AddBadge(d.goldCost, "gold");
+
+        if (added == 0)
+        {
+            TextMeshProUGUI freeTxt = UITheme.CreateText(rowParent, "Free", "Kostenlos", 12f, UITheme.TextPositive, TextAlignmentOptions.Center, FontStyles.Bold);
+            freeTxt.textWrappingMode = TextWrappingModes.NoWrap;
+        }
     }
 
     private void RefreshVisibleBuildCardsAffordability()
@@ -1066,24 +1145,31 @@ public class Player_UI : MonoBehaviour
             if (entry.btn == null || entry.data == null) continue;
             bool afford = ResourceManager.Instance.CanAfford(entry.data.woodCost, entry.data.stoneCost, entry.data.ironCost, entry.data.goldCost);
             UITheme.SetButtonBaseColor(entry.btn, afford ? UITheme.CardBg : UITheme.ButtonDisabled);
-            if (entry.costTxt != null) entry.costTxt.text = FormatCostString(entry.data);
+            for (int i = 0; i < entry.costBadges.Count; i++)
+            {
+                var badge = entry.costBadges[i];
+                if (badge.txt != null)
+                {
+                    badge.txt.color = GetResource(badge.resId) >= badge.cost ? UITheme.TextPositive : UITheme.TextNegative;
+                }
+            }
         }
     }
 
     private string FormatCostString(BuildingData d)
     {
         List<string> parts = new List<string>();
-        void Add(int cost, string id, string sym)
+        void Add(int cost, string id, string label)
         {
             if (cost <= 0) return;
             bool ok = GetResource(id) >= cost;
             string col = ok ? "#6FE38B" : "#F56B6B";
-            parts.Add($"<color={col}>{cost}{sym}</color>");
+            parts.Add($"<color={col}>{cost} {label}</color>");
         }
-        Add(d.woodCost, "holz", "H");
-        Add(d.stoneCost, "stein", "S");
-        Add(d.ironCost, "eisen", "E");
-        Add(d.goldCost, "gold", "G");
+        Add(d.woodCost, "holz", "Holz");
+        Add(d.stoneCost, "stein", "Stein");
+        Add(d.ironCost, "eisen", "Eisen");
+        Add(d.goldCost, "gold", "Gold");
         return parts.Count > 0 ? string.Join("  ", parts) : "<color=#6FE38B>Kostenlos</color>";
     }
 
@@ -1246,15 +1332,26 @@ public class Player_UI : MonoBehaviour
         rt.anchorMax = new Vector2(0.5f, 1f);
         rt.pivot = new Vector2(0.5f, 1f);
         rt.anchoredPosition = new Vector2(0f, -72f);
-        rt.sizeDelta = new Vector2(620f, 44f);
+        rt.sizeDelta = new Vector2(760f, 44f);
         Image bg = UITheme.ApplyPanelStyle(placementBannerGO, UITheme.PanelBg, UITheme.BorderGold, true);
         bg.raycastTarget = false;
 
-        placementBannerText = UITheme.CreateText(rt, "Text", "", 14f, UITheme.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
-        placementBannerText.rectTransform.anchorMin = Vector2.zero;
-        placementBannerText.rectTransform.anchorMax = Vector2.one;
-        placementBannerText.rectTransform.offsetMin = new Vector2(14f, 4f);
-        placementBannerText.rectTransform.offsetMax = new Vector2(-14f, -4f);
+        HorizontalLayoutGroup hlg = placementBannerGO.AddComponent<HorizontalLayoutGroup>();
+        hlg.padding = new RectOffset(16, 16, 4, 4);
+        hlg.spacing = 12f;
+        hlg.childAlignment = TextAnchor.MiddleCenter;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
+
+        placementBannerTitle = UITheme.CreateText(rt, "Title", "", 14f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        placementBannerTitle.textWrappingMode = TextWrappingModes.NoWrap;
+
+        placementBannerCostRow = UITheme.CreateRect("CostRow", rt);
+        placementBannerCostRow.gameObject.AddComponent<LayoutElement>().minHeight = 24f;
+
+        placementBannerHint = UITheme.CreateText(rt, "Hint", "", 12f, UITheme.TextSecondary, TextAlignmentOptions.MidlineRight);
+        placementBannerHint.textWrappingMode = TextWrappingModes.NoWrap;
 
         placementBannerGO.SetActive(false);
     }
@@ -1262,10 +1359,11 @@ public class Player_UI : MonoBehaviour
     public void ShowPlacementBanner(BuildingData data)
     {
         if (placementBannerGO == null || data == null) return;
-        string hint = data.placementRule == PlacementRule.Pier
-            ? "Linksklick + Ziehen im Wasser  |  Rechtsklick: Abbrechen"
-            : "Linksklick: Bauen  |  [R] Drehen  |  [Shift] Mehrfach  |  Rechtsklick: Abbrechen";
-        placementBannerText.text = $"<color=#F2C25C>BAUEN: {data.buildingName}</color>   ({FormatCostString(data)})   —   {hint}";
+        placementBannerTitle.text = $"BAUEN: {data.buildingName}";
+        PopulateCostIconRow(placementBannerCostRow, data, null);
+        placementBannerHint.text = data.placementRule == PlacementRule.Pier
+            ? "|  LMB ziehen im Wasser  |  RMB: Abbruch"
+            : "|  LMB: Bauen  |  [R] Drehen  |  [Shift] Mehrfach  |  RMB: Abbruch";
         placementBannerGO.SetActive(true);
     }
 

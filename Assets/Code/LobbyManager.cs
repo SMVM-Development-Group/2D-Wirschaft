@@ -78,10 +78,14 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private void Start()
     {
         Time.timeScale = 1f;
-        PhotonNetwork.AutomaticallySyncScene = true;
+        Application.runInBackground = true;
+        PhotonNetwork.KeepAliveInBackground = 60f;
+        PhotonNetwork.IsMessageQueueRunning = true;
 
         if (!PhotonNetwork.InRoom)
         {
+            Debug.LogWarning("[LobbyManager] Not in a Photon room on Start — returning to StartMenu.");
+            MainMenu.LastNoticeMessage = "Nicht mehr in der Lobby (Raum wurde geschlossen).";
             SceneManager.LoadScene(SceneNames.StartMenuScene);
             return;
         }
@@ -89,7 +93,16 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (PhotonNetwork.IsMasterClient)
         {
             EnsureDefaultLobbySettings();
+            // Guarantee Photon's scene sync property is explicitly "LobbyScene" so joining guests
+            // are NEVER bounced back to StartMenuScene!
+            ExitGames.Client.Photon.Hashtable props = PhotonNetwork.CurrentRoom.CustomProperties;
+            if (props == null || !props.TryGetValue("curScn", out object scnObj) || !SceneNames.LobbyScene.Equals(scnObj))
+            {
+                PhotonNetwork.CurrentRoom.SetCustomProperties(new ExitGames.Client.Photon.Hashtable { { "curScn", SceneNames.LobbyScene } });
+            }
         }
+
+        PhotonNetwork.AutomaticallySyncScene = true;
 
         BuildPolishedLobbyUI();
         RefreshAllUI();
@@ -177,10 +190,11 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private void OnLeaveLobbyClicked()
     {
+        MainMenu.PendingLeaveRoomOnStart = true;
         if (PhotonNetwork.InRoom)
         {
             if (leaveButton != null) leaveButton.interactable = false;
-            PhotonNetwork.LeaveRoom();
+            PhotonNetwork.LeaveRoom(false);
         }
         else
         {
@@ -230,12 +244,15 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     public override void OnLeftRoom()
     {
+        MainMenu.PendingLeaveRoomOnStart = false;
         SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 
     public override void OnDisconnected(DisconnectCause cause)
     {
         Debug.LogWarning($"[LobbyManager] Disconnected: {cause}");
+        MainMenu.PendingLeaveRoomOnStart = false;
+        MainMenu.LastNoticeMessage = $"Verbindung in der Lobby getrennt ({cause}).";
         SceneManager.LoadScene(SceneNames.StartMenuScene);
     }
 

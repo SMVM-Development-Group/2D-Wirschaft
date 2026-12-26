@@ -31,6 +31,7 @@ public class FogProjector : MonoBehaviour
     private Camera maskCamera;
     private GameObject fogQuad;
     private Material instancedFogMat;
+    private Material outerBorderMat;
 
     private const float MaskRenderInterval = 0.06f; // ~16 FPS
     private const float ExploredApplyInterval = 0.14f;
@@ -59,7 +60,7 @@ public class FogProjector : MonoBehaviour
             }
             if (!r.isLocalPlayer || !r.enabled || !r.gameObject.activeInHierarchy) continue;
 
-            float rad = r.radius * 1.1f;
+            float rad = r.radius;
             float depth = rad - Vector2.Distance(pos, r.transform.position);
             if (depth > best) best = depth;
         }
@@ -194,6 +195,7 @@ public class FogProjector : MonoBehaviour
         if (maskTexture != null) { maskTexture.Release(); Destroy(maskTexture); }
         if (exploredTexture != null) { Destroy(exploredTexture); exploredTexture = null; }
         if (instancedFogMat != null) Destroy(instancedFogMat);
+        if (outerBorderMat != null) Destroy(outerBorderMat);
         exploredPixels = null;
         exploredCells.Clear();
         revealers.Clear();
@@ -273,6 +275,56 @@ public class FogProjector : MonoBehaviour
         if (fog2 == null) fog2 = Resources.Load<Texture2D>("Fog2");
         if (fog1 != null && instancedFogMat.HasProperty("_MainTex")) instancedFogMat.SetTexture("_MainTex", fog1);
         if (fog2 != null && instancedFogMat.HasProperty("_DetailTex")) instancedFogMat.SetTexture("_DetailTex", fog2);
+
+        CreateOuterFogFrame();
+    }
+
+    /// <summary>
+    /// Seamless opaque outer fog frame around the playable FogOverlay so zooming out near map edges
+    /// never exposes raw blue ocean outside the fog quad!
+    /// </summary>
+    private void CreateOuterFogFrame()
+    {
+        Color cloudCol = instancedFogMat != null && instancedFogMat.HasProperty("_CloudColor")
+            ? instancedFogMat.GetColor("_CloudColor")
+            : new Color(0.24f, 0.28f, 0.34f, 1f);
+        Color frameColor = new Color(cloudCol.r * 0.90f, cloudCol.g * 0.90f, cloudCol.b * 0.90f, 1f);
+
+        Shader sh = UITheme.FindSafeShader("Sprites/Default", "Unlit/Color");
+        outerBorderMat = new Material(sh);
+        outerBorderMat.color = frameColor;
+        outerBorderMat.renderQueue = 3100;
+
+        float half = mapSize * 0.5f;
+        const float pad = 1600f;
+        float totalSpan = mapSize + pad * 2f;
+
+        Vector3[] positions =
+        {
+            new Vector3(0f,  half + pad * 0.5f, -5f),
+            new Vector3(0f, -half - pad * 0.5f, -5f),
+            new Vector3(-half - pad * 0.5f, 0f, -5f),
+            new Vector3( half + pad * 0.5f, 0f, -5f)
+        };
+        Vector3[] scales =
+        {
+            new Vector3(totalSpan, pad, 1f),
+            new Vector3(totalSpan, pad, 1f),
+            new Vector3(pad, mapSize, 1f),
+            new Vector3(pad, mapSize, 1f)
+        };
+
+        for (int i = 0; i < 4; i++)
+        {
+            GameObject q = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            q.name = "OuterFogBorder_" + i;
+            q.transform.SetParent(transform, false);
+            q.transform.position = positions[i];
+            q.transform.localScale = scales[i];
+            Destroy(q.GetComponent<MeshCollider>());
+            Renderer r = q.GetComponent<Renderer>();
+            r.sharedMaterial = outerBorderMat;
+        }
     }
 
     private void Update()

@@ -481,7 +481,7 @@ public class BuildingInfoPanel : MonoBehaviour
         if (canRepair)
         {
             b.GetRepairCost(out int rw, out int rs);
-            txtRepairLabel.text = $"Rep. ({rw}H{(rs > 0 ? $" {rs}S" : "")})";
+            txtRepairLabel.text = $"Rep. ({rw} Holz{(rs > 0 ? $", {rs} Stein" : "")})";
             bool afford = ResourceManager.Instance != null && ResourceManager.Instance.CanAfford(rw, rs, 0, 0);
             btnRepair.interactable = afford;
             UITheme.SetButtonBaseColor(btnRepair, afford ? UITheme.ButtonPrimary : UITheme.ButtonDisabled);
@@ -541,7 +541,7 @@ public class BuildingInfoPanel : MonoBehaviour
                 if (canUpgrade)
                 {
                     b.GetUpgradeCost(out int uw, out int us, out int ui);
-                    string costStr = $"{uw}H, {us}S" + (ui > 0 ? $", {ui}E" : "");
+                    string costStr = $"{uw} Holz, {us} Stein" + (ui > 0 ? $", {ui} Eisen" : "");
                     int bedGain = (d != null && d.sleepCapacity >= 4) ? 3 : 2;
                     txtUpgradeHouse.text = $"AUSBAU ST. {b.houseLevel + 1} (+{bedGain} Betten, +75 HP)  [{costStr}]";
                     bool afford = ResourceManager.Instance != null && ResourceManager.Instance.CanAfford(uw, us, ui, 0);
