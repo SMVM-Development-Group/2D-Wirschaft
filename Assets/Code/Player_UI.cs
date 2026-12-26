@@ -1572,21 +1572,26 @@ public class Player_UI : MonoBehaviour
             float camHalfW = camHalfH * cam.aspect;
             Vector3 cp = cam.transform.position;
 
-            int x0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x - camHalfW) * (MinimapRes - 1)), 0, MinimapRes - 1);
-            int x1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x + camHalfW) * (MinimapRes - 1)), 0, MinimapRes - 1);
-            int y0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y - camHalfH) * (MinimapRes - 1)), 0, MinimapRes - 1);
-            int y1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y + camHalfH) * (MinimapRes - 1)), 0, MinimapRes - 1);
+            int x0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x - camHalfW) * (MinimapRes - 1)), 0, MinimapRes - 2);
+            int x1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.x + camHalfW) * (MinimapRes - 1)), 1, MinimapRes - 1);
+            int y0 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y - camHalfH) * (MinimapRes - 1)), 0, MinimapRes - 2);
+            int y1 = Mathf.Clamp(Mathf.RoundToInt(Mathf.InverseLerp(-half, half, cp.y + camHalfH) * (MinimapRes - 1)), 1, MinimapRes - 1);
             Color32 vpCol = new Color32(250, 220, 120, 255);
 
+            // 2-texel frame so all 4 edges ALWAYS stay razor-sharp at every resolution!
             for (int x = x0; x <= x1; x++)
             {
                 minimapPixels[y0 * MinimapRes + x] = vpCol;
+                minimapPixels[(y0 + 1) * MinimapRes + x] = vpCol;
                 minimapPixels[y1 * MinimapRes + x] = vpCol;
+                minimapPixels[(y1 - 1) * MinimapRes + x] = vpCol;
             }
             for (int y = y0; y <= y1; y++)
             {
                 minimapPixels[y * MinimapRes + x0] = vpCol;
+                minimapPixels[y * MinimapRes + (x0 + 1)] = vpCol;
                 minimapPixels[y * MinimapRes + x1] = vpCol;
+                minimapPixels[y * MinimapRes + (x1 - 1)] = vpCol;
             }
         }
 

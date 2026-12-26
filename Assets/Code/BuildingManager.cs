@@ -692,11 +692,21 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     }
 
     /// <summary>
-    /// BFS to snap a land coordinate to the nearest reachable water cell (from dev-franzose!).
+    /// Open navigable water for ships: neither land NOR piers (Stege)!
+    /// </summary>
+    public static bool IsNavigableWater(Vector2Int grid)
+    {
+        return !IslandManager.IsLand(grid) && !stegByGrid.ContainsKey(grid);
+    }
+
+    public static bool IsNavigableWater(Vector2 pos) => IsNavigableWater(ToGrid(pos));
+
+    /// <summary>
+    /// BFS to snap a land or pier coordinate to the nearest reachable open water cell!
     /// </summary>
     public static Vector2Int FindNearestWaterCell(Vector2Int from, int maxRadius = 150)
     {
-        if (!IslandManager.IsLand(from)) return from;
+        if (IsNavigableWater(from)) return from;
 
         Queue<Vector2Int> queue = new Queue<Vector2Int>();
         HashSet<Vector2Int> visited = new HashSet<Vector2Int>();
@@ -719,7 +729,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
                 Vector2Int n = curr + dirs[i];
                 if (visited.Add(n))
                 {
-                    if (!IslandManager.IsLand(n)) return n;
+                    if (IsNavigableWater(n)) return n;
                     queue.Enqueue(n);
                 }
             }
@@ -728,7 +738,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     }
 
     /// <summary>
-    /// 8-Direction Octile A* water pathfinding with corner-cutting prevention & automatic shore-snapping!
+    /// 8-Direction Octile A* water pathfinding avoiding BOTH land AND piers (Stege),
+    /// with corner-cutting prevention & automatic pier/shore snapping!
     /// </summary>
     public static List<Vector2> FindWaterPath(Vector2 start, Vector2 destination, int maxIterations = 60000)
     {
@@ -736,8 +747,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         Vector2Int destGrid = ToGrid(destination);
         List<Vector2> empty = new List<Vector2>();
 
-        if (IslandManager.IsLand(startGrid)) startGrid = FindNearestWaterCell(startGrid);
-        if (IslandManager.IsLand(destGrid)) destGrid = FindNearestWaterCell(destGrid);
+        if (!IsNavigableWater(startGrid)) startGrid = FindNearestWaterCell(startGrid);
+        if (!IsNavigableWater(destGrid)) destGrid = FindNearestWaterCell(destGrid);
 
         if (startGrid == destGrid)
         {
@@ -772,13 +783,13 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             {
                 Vector2Int next = current + dirs[i];
                 if (next.x < -bound || next.x > bound || next.y < -bound || next.y > bound) continue;
-                if (IslandManager.IsLand(next)) continue;
+                if (!IsNavigableWater(next)) continue;
 
-                // Prevent cutting across diagonal land corners
+                // Prevent cutting diagonally across land OR pier corners!
                 if (i >= 4)
                 {
-                    if (IslandManager.IsLand(new Vector2Int(current.x + dirs[i].x, current.y)) ||
-                        IslandManager.IsLand(new Vector2Int(current.x, current.y + dirs[i].y)))
+                    if (!IsNavigableWater(new Vector2Int(current.x + dirs[i].x, current.y)) ||
+                        !IsNavigableWater(new Vector2Int(current.x, current.y + dirs[i].y)))
                     {
                         continue;
                     }

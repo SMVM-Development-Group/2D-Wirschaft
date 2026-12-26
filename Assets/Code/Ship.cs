@@ -41,9 +41,13 @@ public class Ship : MonoBehaviour
     public Vector2Int spawnOrigin;
     public Color selectedColor = new Color(0.95f, 0.85f, 0.35f, 1f);
     public bool HasLeftDock { get; private set; }
+    public bool autoBoardNearbySoldiers = false;
 
     public System.Action<Ship> OnShipClicked;
     public System.Action OnCargoChanged;
+
+    private float autoBoardTimer;
+    private const float AutoBoardRadius = 7.5f;
 
     private BuildingInstance buildingInstance;
     private SpriteRenderer spriteRenderer;
@@ -176,6 +180,15 @@ public class Ship : MonoBehaviour
         {
             UpdateSailingMovement();
         }
+        else if (autoBoardNearbySoldiers && HasFreeSlot())
+        {
+            autoBoardTimer -= Time.deltaTime;
+            if (autoBoardTimer <= 0f)
+            {
+                autoBoardTimer = 0.35f;
+                AutoBoardNearbySoldiersTick();
+            }
+        }
 
         if (IsMilitaryShip())
         {
@@ -248,6 +261,25 @@ public class Ship : MonoBehaviour
 
         Vector2 wp = currentPath[currentWaypointIndex];
         Vector2 pos = transform.position;
+
+        // If a pier (Steg) was newly built right across our path, reroute cleanly around it!
+        if (!BuildingManager.IsNavigableWater(wp))
+        {
+            List<Vector2> reroute = BuildingManager.FindWaterPath(pos, targetPosition);
+            if (reroute != null && reroute.Count > 0)
+            {
+                currentPath.Clear();
+                currentPath.AddRange(reroute);
+                currentWaypointIndex = 0;
+                wp = currentPath[0];
+            }
+            else
+            {
+                StopMovementCommand();
+                return;
+            }
+        }
+
         Vector2 dir = wp - pos;
         float dist = dir.magnitude;
 
@@ -565,24 +597,106 @@ public class Ship : MonoBehaviour
             return false;
         }
 
+        return TryBoardSpecificSoldier(best);
+    }
+
+    /// <summary>
+    /// Boards one specific friendly alive soldier into the first free cargo slot.
+    /// </summary>
+    public bool TryBoardSpecificSoldier(Soldier soldier)
+    {
+        if (!isLocal || !IsConstructed() || !HasFreeSlot()) return false;
+        if (soldier == null || soldier.IsDead || !soldier.IsOwnedByLocalPlayer || !soldier.gameObject.activeInHierarchy) return false;
+
         ShipSlot slot = slots.Find(s => s.IsEmpty);
         if (slot == null) return false;
 
-        SelectionManager.Instance?.NotifySoldierDestroyed(best);
-        best.StopOrders();
-        best.gameObject.SetActive(false);
+        SelectionManager.Instance?.NotifySoldierDestroyed(soldier);
+        soldier.StopOrders();
+        soldier.gameObject.SetActive(false);
 
         if (PhotonNetwork.InRoom)
         {
-            NetEvents.RaiseReliable(NetEvents.SoldierEmbarked, new object[] { best.netId, true });
+            NetEvents.RaiseReliable(NetEvents.SoldierEmbarked, new object[] { soldier.netId, true });
         }
 
         slot.content = ShipSlot.SlotContent.Soldier;
-        slot.soldierType = type;
-        slot.loadedSoldierRef = best;
+        slot.soldierType = soldier.soldierType;
+        slot.loadedSoldierRef = soldier;
         slot.amount = 1;
         OnCargoChanged?.Invoke();
         return true;
+    }
+
+    /// <summary>
+    /// Immediately loads ALL nearby friendly soldiers within maxRadius into free cargo slots!
+    /// </summary>
+    public int LoadAllNearbySoldiers(float maxRadius = 26f, bool silentIfEmpty = false)
+    {
+        if (!isLocal || !IsConstructed() || !HasFreeSlot()) return 0;
+        if (!IsNearFriendlyCoastOrPier())
+        {
+            if (!silentIfEmpty)
+                NotificationManager.Instance?.Notify("ship_dock", "Schiff muss nahe einer Küste/Steg liegen, um Soldaten zu laden!", 3f, NotificationType.Warning);
+            return 0;
+        }
+
+        List<Soldier> nearby = new List<Soldier>();
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || !s.gameObject.activeInHierarchy) continue;
+            if (Vector2.Distance(s.Position2D, transform.position) <= maxRadius)
+            {
+                nearby.Add(s);
+            }
+        }
+
+        Vector2 shipPos = transform.position;
+        nearby.Sort((a, b) =>
+            Vector2.SqrMagnitude(a.Position2D - shipPos).CompareTo(Vector2.SqrMagnitude(b.Position2D - shipPos)));
+
+        int loaded = 0;
+        for (int i = 0; i < nearby.Count && HasFreeSlot(); i++)
+        {
+            if (TryBoardSpecificSoldier(nearby[i])) loaded++;
+        }
+
+        if (loaded > 0)
+        {
+            AudioManager.Instance?.PlaySelectSound();
+            FloatingCombatText.Spawn(transform.position + Vector3.up * 0.9f, $"+{loaded} An Bord!", UITheme.TextGold);
+            if (!silentIfEmpty)
+                NotificationManager.Instance?.Notify("ship_auto_load", $"{loaded} Soldat(en) eingeschifft!", 2.5f, NotificationType.Success);
+        }
+        else if (!silentIfEmpty)
+        {
+            NotificationManager.Instance?.Notify("ship_no_sol", "Keine eigenen Soldaten in der Nähe des Schiffs!", 2.5f, NotificationType.Warning);
+        }
+
+        return loaded;
+    }
+
+    private void AutoBoardNearbySoldiersTick()
+    {
+        if (!IsNearFriendlyCoastOrPier()) return;
+
+        int loaded = 0;
+        for (int i = Soldier.ActiveSoldiers.Count - 1; i >= 0 && HasFreeSlot(); i--)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || !s.gameObject.activeInHierarchy) continue;
+            if (Vector2.Distance(s.Position2D, transform.position) <= AutoBoardRadius)
+            {
+                if (TryBoardSpecificSoldier(s)) loaded++;
+            }
+        }
+
+        if (loaded > 0)
+        {
+            AudioManager.Instance?.PlaySelectSound();
+            FloatingCombatText.Spawn(transform.position + Vector3.up * 0.9f, $"+{loaded} An Bord!", UITheme.TextGold);
+        }
     }
 
     public void UnloadAllToIsland()

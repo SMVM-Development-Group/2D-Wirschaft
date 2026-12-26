@@ -36,6 +36,8 @@ public class ShipCargoUI : MonoBehaviour
     private TextMeshProUGUI txtCrewStatus;
     private TextMeshProUGUI txtCapacity;
     private RectTransform slotsContainer;
+    private Button btnAutoBoardToggle;
+    private TextMeshProUGUI txtAutoBoardToggle;
 
     // Sub-modal for choosing Soldier Type or Material to load
     private GameObject subModalRoot;
@@ -265,6 +267,19 @@ public class ShipCargoUI : MonoBehaviour
         gsr.viewport = gridScroll;
         gsr.content = slotsContainer;
 
+        // Auto-Board & Load All Nearby Soldiers Row
+        RectTransform autoRow = UITheme.CreateRect("AutoBoardRow", panelRoot);
+        autoRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
+        HorizontalLayoutGroup abhlg = autoRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        abhlg.spacing = 8f;
+        abhlg.childControlWidth = true;
+        abhlg.childControlHeight = true;
+        abhlg.childForceExpandWidth = true;
+
+        btnAutoBoardToggle = UITheme.CreateButton(autoRow, "AutoBoardBtn", "AUTO-EINLADEN: AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f, OnToggleAutoBoardClicked);
+        txtAutoBoardToggle = btnAutoBoardToggle.GetComponentInChildren<TextMeshProUGUI>();
+        UITheme.CreateButton(autoRow, "LoadAllNearBtn", "ALLE NAHEN LADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 12f, OnLoadAllNearbyClicked);
+
         // Load Buttons Row (ALL 3: Soldiers, Builders, Material!)
         RectTransform loadRow = UITheme.CreateRect("LoadButtonsRow", panelRoot);
         loadRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
@@ -394,6 +409,33 @@ public class ShipCargoUI : MonoBehaviour
         txtCrewStatus.color = currentShip.HasCrew() ? UITheme.TextPositive : UITheme.TextNegative;
 
         txtCapacity.text = $"Laderaum: {currentShip.GetUsedSlotCount()} / {currentShip.GetSlotCount()} Slots  (Klick auf Slot = Entladen)";
+
+        if (btnAutoBoardToggle != null && txtAutoBoardToggle != null)
+        {
+            bool on = currentShip.autoBoardNearbySoldiers;
+            txtAutoBoardToggle.text = on ? "AUTO-EINLADEN: AN" : "AUTO-EINLADEN: AUS";
+            UITheme.SetButtonBaseColor(btnAutoBoardToggle, on ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        }
+    }
+
+    private void OnToggleAutoBoardClicked()
+    {
+        if (currentShip == null) return;
+        currentShip.autoBoardNearbySoldiers = !currentShip.autoBoardNearbySoldiers;
+        AudioManager.Instance?.PlaySelectSound();
+        if (currentShip.autoBoardNearbySoldiers)
+        {
+            currentShip.LoadAllNearbySoldiers(7.5f, silentIfEmpty: true);
+            NotificationManager.Instance?.Notify("auto_board", "Auto-Einladen AN: Soldaten in Schiffsnähe steigen automatisch ein!", 3.5f, NotificationType.Info);
+        }
+        RefreshAll();
+    }
+
+    private void OnLoadAllNearbyClicked()
+    {
+        if (currentShip == null) return;
+        currentShip.LoadAllNearbySoldiers(26f, silentIfEmpty: false);
+        RefreshAll();
     }
 
     private void RefreshAll()

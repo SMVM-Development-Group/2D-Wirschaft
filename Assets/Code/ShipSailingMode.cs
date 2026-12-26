@@ -104,12 +104,12 @@ public class ShipSailingMode : MonoBehaviour
         Vector3 mouseWorld = Camera.main.ScreenToWorldPoint(Mouse.current.position.ReadValue());
         mouseWorld.z = -0.3f;
         Vector2Int grid = BuildingManager.ToGrid(mouseWorld);
-        if (IslandManager.IsLand(grid))
+        if (!BuildingManager.IsNavigableWater(grid))
         {
             grid = BuildingManager.FindNearestWaterCell(grid, 25);
         }
 
-        bool validWater = !IslandManager.IsLand(grid) && Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
+        bool validWater = BuildingManager.IsNavigableWater(grid) && Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
         if (indicatorObj != null)
         {
             indicatorObj.transform.position = new Vector3(grid.x, grid.y, -0.3f);
