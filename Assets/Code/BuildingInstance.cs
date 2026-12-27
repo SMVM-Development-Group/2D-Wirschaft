@@ -130,6 +130,31 @@ public class BuildingInstance : MonoBehaviour
     private bool isDying;
     private bool occupancyRegistered = true;
 
+    // Repair cooldown, Barracks claim lock, Living-world animation & juice
+    private float lastRepairTime = -999f;
+    private const float RepairCooldownSeconds = 4.0f;
+    private static readonly HashSet<Villager> claimedRecruitVillagers = new HashSet<Villager>();
+    private Vector3 baseVisualScale = Vector3.one;
+    private bool hasBaseVisualScale;
+    private float bounceTimer;
+    private float damageFlashTimer;
+    private float damageSmokeTimer;
+    private SpriteRenderer nightGlowSr;
+    private Ship cachedShipComp;
+    private float workPulseTimer;
+
+    public float GetRepairCooldownRemaining() => Mathf.Max(0f, (lastRepairTime + RepairCooldownSeconds) - Time.unscaledTime);
+
+    public void PlayPlacementBounce()
+    {
+        if (!hasBaseVisualScale)
+        {
+            baseVisualScale = transform.localScale;
+            hasBaseVisualScale = true;
+        }
+        bounceTimer = 0.28f;
+    }
+
     public bool IsHouse
     {
         get
@@ -181,8 +206,15 @@ public class BuildingInstance : MonoBehaviour
 
         if (!statsInitialized) InitializeStatsImmediate();
         if (currentHP <= 0 || currentHP > maxHP) currentHP = maxHP;
+        if (!hasBaseVisualScale)
+        {
+            baseVisualScale = transform.localScale;
+            hasBaseVisualScale = true;
+        }
+        cachedShipComp = GetComponent<Ship>();
 
         CreateHealthBar();
+        if (cachedShipComp == null) CreateNightGlowVisual();
 
         if (isPreBuiltLodging || startPreConstructed)
         {
@@ -270,6 +302,8 @@ public class BuildingInstance : MonoBehaviour
 
     private void Update()
     {
+        UpdateLivingVisuals();
+
         if (!isLocal || !isConstructed || data == null) return;
 
         // 1. Houses: organic population growth (NO operating worker required!)
@@ -339,6 +373,102 @@ public class BuildingInstance : MonoBehaviour
         }
     }
 
+    private void LateUpdate()
+    {
+        // Keep ship health bars upright & hovering above the hull regardless of ship rotation!
+        if (healthBarObj != null && cachedShipComp != null)
+        {
+            healthBarObj.transform.rotation = Quaternion.identity;
+            float yOff = Mathf.Max(FootprintWidth, FootprintHeight) * 0.5f + 0.52f;
+            healthBarObj.transform.position = transform.position + new Vector3(0f, yOff, -0.35f);
+        }
+    }
+
+    private void CreateNightGlowVisual()
+    {
+        if (nightGlowSr != null) return;
+        GameObject glowGO = new GameObject("NightLanternGlow");
+        glowGO.transform.SetParent(transform, false);
+        float invX = Mathf.Abs(transform.localScale.x) > 0.01f ? 1f / transform.localScale.x : 1f;
+        float invY = Mathf.Abs(transform.localScale.y) > 0.01f ? 1f / transform.localScale.y : 1f;
+        float rad = Mathf.Max(FootprintWidth, FootprintHeight) * 1.15f;
+        glowGO.transform.localPosition = new Vector3(0f, -0.05f * invY, -0.04f);
+        glowGO.transform.localScale = new Vector3(rad * invX, rad * invY, 1f);
+
+        nightGlowSr = glowGO.AddComponent<SpriteRenderer>();
+        nightGlowSr.sprite = CombatVFX.LoadVfxSprite("flare_01") ?? UITheme.CircleSprite;
+        nightGlowSr.color = new Color(1f, 0.72f, 0.28f, 0f);
+        nightGlowSr.sortingOrder = 19;
+        nightGlowSr.enabled = false;
+    }
+
+    private void UpdateLivingVisuals()
+    {
+        // 1. Elastic placement / upgrade / production pulse
+        if (hasBaseVisualScale)
+        {
+            if (bounceTimer > 0f)
+            {
+                bounceTimer = Mathf.Max(0f, bounceTimer - Time.unscaledDeltaTime);
+                float t = 1f - (bounceTimer / 0.28f);
+                float overshoot = 1f + Mathf.Sin(t * Mathf.PI) * 0.14f * (1f - t * 0.5f);
+                transform.localScale = baseVisualScale * overshoot;
+            }
+            else if (workPulseTimer > 0f)
+            {
+                workPulseTimer = Mathf.Max(0f, workPulseTimer - Time.deltaTime);
+                float t = 1f - (workPulseTimer / 0.35f);
+                float s = 1f + Mathf.Sin(t * Mathf.PI) * 0.055f;
+                transform.localScale = new Vector3(baseVisualScale.x * s, baseVisualScale.y * (2f - s), baseVisualScale.z);
+            }
+            else if ((transform.localScale - baseVisualScale).sqrMagnitude > 0.00001f)
+            {
+                transform.localScale = baseVisualScale;
+            }
+        }
+
+        // 2. Hit flash recovery
+        if (damageFlashTimer > 0f)
+        {
+            damageFlashTimer -= Time.unscaledDeltaTime;
+            if (damageFlashTimer <= 0f)
+            {
+                ApplyOwnerVisualTint();
+            }
+            else
+            {
+                Color baseCol = GetOwnerTargetTint();
+                Color flash = Color.Lerp(baseCol, new Color(1f, 0.38f, 0.30f, 1f), Mathf.Clamp01(damageFlashTimer / 0.16f));
+                SetVisualTint(flash);
+            }
+        }
+
+        // 3. Damage smoke (<50% HP) & fire (<25% HP) for constructed buildings
+        if (isConstructed && !isDying && currentHP > 0 && currentHP < maxHP * 0.5f)
+        {
+            damageSmokeTimer -= Time.deltaTime;
+            if (damageSmokeTimer <= 0f)
+            {
+                float hpPct = (float)currentHP / Mathf.Max(1, maxHP);
+                damageSmokeTimer = hpPct < 0.25f ? Random.Range(0.45f, 0.85f) : Random.Range(1.1f, 1.8f);
+                CombatVFX.SpawnDamageSmoke(transform.position + new Vector3(Random.Range(-0.4f, 0.4f), Random.Range(-0.2f, 0.4f), 0f), hpPct < 0.25f);
+            }
+        }
+
+        // 4. Warm night lantern glow synced to DayNightManager
+        if (nightGlowSr != null)
+        {
+            float night = DayNightManager.Instance != null ? DayNightManager.Instance.NightFactor : 0f;
+            bool visible = isConstructed && night > 0.06f && (isLocal || FogProjector.IsVisible(transform.position));
+            if (nightGlowSr.enabled != visible) nightGlowSr.enabled = visible;
+            if (visible)
+            {
+                float flicker = 0.88f + 0.12f * Mathf.Sin(Time.time * 4.5f + netId * 1.7f);
+                nightGlowSr.color = new Color(1.00f, 0.70f, 0.26f, night * 0.34f * flicker);
+            }
+        }
+    }
+
     // ── House Logic (Beds, Population Cap, Comfort, Growth, Upgrades) ────────
 
     public string GetDisplayName()
@@ -359,7 +489,7 @@ public class BuildingInstance : MonoBehaviour
                 return $"Großes Herrenhaus (St. {houseLevel})";
             }
         }
-        return data.buildingName;
+        return UITheme.GetLocalizedBuildingName(data);
     }
 
     public int GetSleepCapacity()
@@ -627,8 +757,13 @@ public class BuildingInstance : MonoBehaviour
         currentHP = Mathf.Min(maxHP, currentHP + hpGain);
         UpdateHealthBar();
 
-        // Subtle visual upgrade scale boost per gained level
-        transform.localScale *= Mathf.Pow(1.06f, levelsGained);
+        // Elastic bounce + golden upgrade celebration instead of collider-warping permanent scale growth!
+        PlayPlacementBounce();
+        CombatVFX.SpawnHealSparkles(transform.position, true);
+        if (isLocal || FogProjector.IsVisible(transform.position))
+        {
+            FloatingCombatText.Spawn(transform.position + Vector3.up * 0.85f, $"STUFE {houseLevel}!", UITheme.TextGold);
+        }
 
         if (isLocal) ApplyHousingBonus();
 
@@ -648,15 +783,21 @@ public class BuildingInstance : MonoBehaviour
     public void GetRepairCost(out int wood, out int stone)
     {
         float missingRatio = 1f - ((float)currentHP / Mathf.Max(1, maxHP));
-        int baseW = data != null ? Mathf.Max(2, data.woodCost) : 10;
-        int baseS = data != null ? Mathf.Max(1, data.stoneCost) : 6;
-        wood = Mathf.Max(1, Mathf.CeilToInt(baseW * 0.4f * missingRatio));
-        stone = Mathf.Max(0, Mathf.CeilToInt(baseS * 0.4f * missingRatio));
+        int baseW = (isPreBuiltLodging || data == null || data.woodCost <= 0) ? 50 : Mathf.Max(4, data.woodCost);
+        int baseS = (isPreBuiltLodging || data == null || data.woodCost <= 0) ? 35 : Mathf.Max(2, data.stoneCost);
+        wood = Mathf.Max(1, Mathf.CeilToInt(baseW * 0.45f * missingRatio));
+        stone = Mathf.Max(0, Mathf.CeilToInt(baseS * 0.45f * missingRatio));
     }
 
     public bool TryRepair()
     {
         if (!CanRepair() || ResourceManager.Instance == null) return false;
+        float cd = GetRepairCooldownRemaining();
+        if (cd > 0.05f)
+        {
+            NotificationManager.Instance?.Notify("repair_cd", $"Reparatur bereit in {cd:F1}s.", 2f, NotificationType.Info);
+            return false;
+        }
         GetRepairCost(out int wood, out int stone);
         if (!ResourceManager.Instance.CanAfford(wood, stone, 0, 0))
         {
@@ -666,8 +807,13 @@ public class BuildingInstance : MonoBehaviour
         }
 
         ResourceManager.Instance.SpendResources(wood, stone, 0, 0);
+        int healed = maxHP - currentHP;
         currentHP = maxHP;
+        lastRepairTime = Time.unscaledTime;
         UpdateHealthBar();
+        PlayPlacementBounce();
+        CombatVFX.SpawnHealSparkles(transform.position, false);
+        FloatingCombatText.Spawn(transform.position + Vector3.up * 0.8f, $"+{healed} HP", UITheme.TextPositive);
         AudioManager.Instance?.PlayConstructionSound(transform.position);
 
         if (PhotonNetwork.InRoom)
@@ -794,6 +940,17 @@ public class BuildingInstance : MonoBehaviour
         isConstructed = true;
         ConstructionProgress = 1f;
         ApplyOwnerVisualTint();
+        PlayPlacementBounce();
+
+        // Permanently clear covered resource nodes now that construction finished
+        RemoveCoveredResourceNodes(broadcast: isLocal);
+
+        // Register completed colony warehouse ownership!
+        Warehouse wh = GetComponent<Warehouse>();
+        if (wh != null)
+        {
+            WarehouseManager.Instance?.RegisterWarehouse(wh);
+        }
 
         // Release builders
         for (int i = assignedWorkers.Count - 1; i >= 0; i--)
@@ -811,6 +968,8 @@ public class BuildingInstance : MonoBehaviour
             fr.Configure(isLocal, fr.radius);
         }
 
+        CombatVFX.SpawnHealSparkles(transform.position, true);
+
         if (isLocal)
         {
             AudioManager.Instance?.PlayCompleteSound(transform.position);
@@ -818,11 +977,39 @@ public class BuildingInstance : MonoBehaviour
             if (data != null && data.isWarehouseType)
             {
                 RevealWholeIsland();
-                NotificationManager.Instance?.Notify("colony_done", "Neues Lagerhaus errichtet! Du kannst nun auf dieser Insel bauen.", 5f, NotificationType.Success);
+                NotificationManager.Instance?.NotifyAt("colony_done", "Neues Lagerhaus errichtet! Du kannst nun auf dieser Insel bauen.", transform.position, 5f, NotificationType.Success);
             }
             if (!IsHouse && !data.isBarracks && data.workersNeeded > 0 && !IsProductionPaused)
             {
                 TryHireOperatingWorkers();
+            }
+        }
+    }
+
+    private void RemoveCoveredResourceNodes(bool broadcast)
+    {
+        float startX = -(FootprintWidth - 1) / 2f;
+        float startY = -(FootprintHeight - 1) / 2f;
+        Vector2 c = transform.position;
+        for (int x = 0; x < FootprintWidth; x++)
+        {
+            for (int y = 0; y < FootprintHeight; y++)
+            {
+                IslandManager.RemoveResourceNodeAt(c + new Vector2(startX + x, startY + y), broadcast);
+            }
+        }
+    }
+
+    private void RestoreHiddenResourceNodes()
+    {
+        float startX = -(FootprintWidth - 1) / 2f;
+        float startY = -(FootprintHeight - 1) / 2f;
+        Vector2 c = transform.position;
+        for (int x = 0; x < FootprintWidth; x++)
+        {
+            for (int y = 0; y < FootprintHeight; y++)
+            {
+                IslandManager.SetResourceNodeHidden(c + new Vector2(startX + x, startY + y), false);
             }
         }
     }
@@ -927,7 +1114,15 @@ public class BuildingInstance : MonoBehaviour
         int produced = Mathf.Max(1, Mathf.RoundToInt(data.productionAmount * GetMoodEfficiency()));
         ResourceManager.Instance.AddResource(data.productionResourceId, produced);
         TotalProduced += produced;
+        workPulseTimer = 0.35f;
         AudioManager.Instance?.PlayProductionSound(transform.position, data.productionResourceId);
+
+        // Crisp zoom-aware world production pop-up
+        if (Camera.main != null && Camera.main.orthographicSize <= 34f)
+        {
+            string resLabel = UITheme.GetResourceDisplayName(data.productionResourceId);
+            FloatingCombatText.Spawn(transform.position + Vector3.up * (FootprintHeight * 0.45f + 0.35f), $"+{produced} {resLabel}", UITheme.TextPositive);
+        }
     }
 
     public void ToggleProduction()
@@ -1083,13 +1278,17 @@ public class BuildingInstance : MonoBehaviour
         }
     }
 
+    public void CancelActiveRecruit()
+    {
+        if (!currentRecruitingType.HasValue) return;
+        ResourceManager.Instance?.AddResource(GetResourceIdForBarracksMaterial(currentRecruitingOrder.material), currentRecruitingOrder.cost);
+        currentRecruitingType = null;
+        recruitTimer = 0f;
+    }
+
     private void RefundActiveAndQueuedOrders()
     {
-        if (currentRecruitingType.HasValue)
-        {
-            ResourceManager.Instance?.AddResource(GetResourceIdForBarracksMaterial(currentRecruitingOrder.material), currentRecruitingOrder.cost);
-            currentRecruitingType = null;
-        }
+        CancelActiveRecruit();
         for (int i = recruitQueue.Count - 1; i >= 0; i--) CancelQueuedSoldier(i);
     }
 
@@ -1206,9 +1405,16 @@ public class BuildingInstance : MonoBehaviour
         int newNetId = NetEvents.AllocateNetId();
         WeaponMaterial mat = GetWeaponMaterialForBarracksResource(order.material);
 
-        // Remove converted villager cleanly and sync destruction
+        // Remove converted villager cleanly with atomic claim guard (prevents 2 barracks double-converting 1 villager!)
         if (candidate != null)
         {
+            claimedRecruitVillagers.RemoveWhere(v => v == null);
+            if (!claimedRecruitVillagers.Add(candidate))
+            {
+                // Already claimed this frame by another barracks — refund exact paid material
+                ResourceManager.Instance?.AddResource(GetResourceIdForBarracksMaterial(order.material), order.cost);
+                return;
+            }
             if (PhotonNetwork.InRoom)
             {
                 NetEvents.RaiseReliable(NetEvents.VillagerDestroy, new object[] { candidate.netId });
@@ -1345,6 +1551,7 @@ public class BuildingInstance : MonoBehaviour
     private void ApplyDamageInternal(int amount, int attackerActor, bool broadcast)
     {
         currentHP = Mathf.Max(0, currentHP - amount);
+        damageFlashTimer = 0.16f;
         UpdateHealthBar();
 
         // Sync Warehouse mirror health
@@ -1356,11 +1563,19 @@ public class BuildingInstance : MonoBehaviour
 
         if (isLocal)
         {
-            NotificationManager.Instance?.Notify(
+            Player_UI.Instance?.TriggerMinimapPing(transform.position, UITheme.AccentRedHi);
+            NotificationManager.Instance?.NotifyAt(
                 $"under_attack_{netId}",
                 $"{GetDisplayName()} wird angegriffen! ({currentHP}/{maxHP} HP)",
+                transform.position,
                 6f,
                 NotificationType.Combat);
+
+            if (amount >= 18 && Camera.main != null &&
+                Vector2.Distance(Camera.main.transform.position, transform.position) < 28f)
+            {
+                CameraController.Instance?.AddShake(0.18f, 0.16f);
+            }
         }
 
         if (broadcast && PhotonNetwork.InRoom)
@@ -1377,34 +1592,41 @@ public class BuildingInstance : MonoBehaviour
     private void Die(int attackerActor, bool broadcast)
     {
         if (isDying) return;
-        isDying = true;
 
-        CombatVFX.SpawnBuildingCollapse(transform.position, Mathf.Max(FootprintWidth, FootprintHeight));
-
-        // Refund active + queued barracks orders if local
-        if (isLocal) RefundActiveAndQueuedOrders();
-
-        // If this is a Warehouse (Main or Colony), capture the whole island for the attacker!
+        // Warehouses (Main & Colony) are CAPTURED at 0 HP and transferred intact at 35% HP!
         if (data != null && data.isWarehouseType)
         {
             int capturer = attackerActor > 0 ? attackerActor : ownerActorNumber;
-            TransferIslandBuildings(capturer);
+            if (capturer != ownerActorNumber)
+            {
+                bool wasLocal = isLocal;
+                if (wasLocal) RefundActiveAndQueuedOrders();
 
-            if (broadcast && PhotonNetwork.InRoom)
-            {
-                NetEvents.RaiseReliable(NetEvents.BuildingCapture, new object[] { netId, capturer });
-            }
+                CaptureWarehouseAndIsland(capturer, broadcast);
 
-            if (capturer == NetEvents.LocalActorNumber)
-            {
-                NotificationManager.Instance?.Notify("island_cap", "Insel erobert! Alle Gebäude auf dieser Insel gehören nun dir!", 6f, NotificationType.Success);
-            }
-            else if (isLocal)
-            {
-                NotificationManager.Instance?.Notify("island_lost", "Dein Lagerhaus wurde zerstört! Du hast diese Insel verloren!", 6f, NotificationType.Combat);
+                if (capturer == NetEvents.LocalActorNumber)
+                {
+                    NotificationManager.Instance?.NotifyAt("island_cap", "Insel erobert! Lagerhaus & alle Gebäude gehören nun dir!", transform.position, 6f, NotificationType.Success);
+                    AudioManager.Instance?.PlayCompleteSound(transform.position);
+                }
+                else if (wasLocal)
+                {
+                    NotificationManager.Instance?.NotifyAt("island_lost", "Dein Lagerhaus wurde erobert! Du hast diese Insel verloren!", transform.position, 6f, NotificationType.Combat);
+                    AudioManager.Instance?.PlayDemolishSound(transform.position);
+                }
+                return;
             }
         }
 
+        isDying = true;
+        CombatVFX.SpawnBuildingCollapse(transform.position, Mathf.Max(FootprintWidth, FootprintHeight));
+        if (Camera.main != null && Vector2.Distance(Camera.main.transform.position, transform.position) < 34f)
+        {
+            CameraController.Instance?.AddShake(0.32f, 0.25f);
+        }
+
+        // Refund active + queued barracks orders if local
+        if (isLocal) RefundActiveAndQueuedOrders();
         AudioManager.Instance?.PlayDemolishSound(transform.position);
 
         if (broadcast && PhotonNetwork.InRoom)
@@ -1426,7 +1648,81 @@ public class BuildingInstance : MonoBehaviour
 
     public void ApplyNetworkIslandCapture(int newOwnerActor)
     {
+        CaptureWarehouseAndIsland(newOwnerActor, broadcast: false);
+    }
+
+    private void CaptureWarehouseAndIsland(int newOwnerActor, bool broadcast)
+    {
+        if (newOwnerActor <= 0) return;
+        bool newOwnerIsLocal = newOwnerActor == NetEvents.LocalActorNumber;
+
+        // Transfer the warehouse itself & restore it to 35% HP so the conqueror holds the island!
+        ReleaseBuildingPersonnel(this);
+        bool wasLocal = isLocal;
+        if (wasLocal && !newOwnerIsLocal) RemoveHousingBonus();
+
+        ownerActorNumber = newOwnerActor;
+        isLocal = newOwnerIsLocal;
+        isConstructed = true;
+        ConstructionProgress = 1f;
+        currentHP = Mathf.Max(150, Mathf.RoundToInt(maxHP * 0.35f));
+
+        Warehouse selfWh = GetComponent<Warehouse>();
+        if (selfWh != null)
+        {
+            selfWh.currentHealth = currentHP;
+            selfWh.SetOwner(newOwnerIsLocal, newOwnerActor);
+        }
+
+        FogRevealer selfFr = GetComponent<FogRevealer>();
+        if (selfFr != null)
+        {
+            selfFr.enabled = true;
+            selfFr.Configure(newOwnerIsLocal, selfFr.radius > 0f ? selfFr.radius : 15f);
+        }
+        FogMemory selfFm = GetComponent<FogMemory>();
+        if (newOwnerIsLocal && selfFm != null) Destroy(selfFm);
+        else if (!newOwnerIsLocal && selfFm == null) FogMemory.Add(gameObject);
+
+        if (!wasLocal && newOwnerIsLocal)
+        {
+            ApplyHousingBonus();
+            RevealWholeIsland();
+        }
+
+        ApplyOwnerVisualTint();
+        UpdateHealthBar();
+        PlayPlacementBounce();
+        CombatVFX.SpawnHealSparkles(transform.position, true);
+        FloatingCombatText.Spawn(transform.position + Vector3.up * 1.1f, "EROBERT!", UITheme.TextGold);
+
         TransferIslandBuildings(newOwnerActor);
+
+        if (broadcast && PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.BuildingCapture, new object[] { netId, newOwnerActor });
+        }
+    }
+
+    private static void ReleaseBuildingPersonnel(BuildingInstance b)
+    {
+        if (b == null) return;
+        for (int i = b.operatingWorkers.Count - 1; i >= 0; i--)
+            if (b.operatingWorkers[i] != null) b.operatingWorkers[i].Release();
+        b.operatingWorkers.Clear();
+
+        for (int i = b.assignedWorkers.Count - 1; i >= 0; i--)
+            if (b.assignedWorkers[i] != null) b.assignedWorkers[i].Release();
+        b.assignedWorkers.Clear();
+        b.arrivedWorkers.Clear();
+
+        for (int i = b.sleepingVillagers.Count - 1; i >= 0; i--)
+            if (b.sleepingVillagers[i] != null) b.sleepingVillagers[i].ClearSleepHouseReference();
+        b.sleepingVillagers.Clear();
+
+        for (int i = b.reservedBeds.Count - 1; i >= 0; i--)
+            if (b.reservedBeds[i] != null) b.reservedBeds[i].ClearSleepHouseReference();
+        b.reservedBeds.Clear();
     }
 
     private void TransferIslandBuildings(int newOwnerActor)
@@ -1441,6 +1737,7 @@ public class BuildingInstance : MonoBehaviour
             if (b == null || b == this) continue;
             if (IslandManager.GetIslandIdAt(b.transform.position) != targetIsland) continue;
 
+            ReleaseBuildingPersonnel(b);
             bool wasLocal = b.isLocal;
             if (wasLocal && !newOwnerIsLocal) b.RemoveHousingBonus();
 
@@ -1454,7 +1751,6 @@ public class BuildingInstance : MonoBehaviour
             FogRevealer fr = b.GetComponent<FogRevealer>();
             if (fr != null) fr.Configure(newOwnerIsLocal, fr.radius);
 
-            // Keep FogMemory in sync with new ownership (captured local buildings must NOT be hidden!)
             FogMemory fm = b.GetComponent<FogMemory>();
             if (newOwnerIsLocal && fm != null) Destroy(fm);
             else if (!newOwnerIsLocal && fm == null) FogMemory.Add(b.gameObject);
@@ -1472,13 +1768,25 @@ public class BuildingInstance : MonoBehaviour
         // Refund active + queued barracks orders
         RefundActiveAndQueuedOrders();
 
-        // Refund 100% if unbuilt blueprint, otherwise 50% scaled by remaining HP
+        // Restore hidden resource nodes if cancelling an unbuilt blueprint!
+        if (!isConstructed)
+        {
+            RestoreHiddenResourceNodes();
+        }
+
+        // Refund 100% if unbuilt blueprint, otherwise 50% scaled by remaining HP (including house upgrade costs!)
         if (data != null && ResourceManager.Instance != null)
         {
             float refundRatio = !isConstructed ? 1.0f : (0.5f * ((float)currentHP / Mathf.Max(1, maxHP)));
-            int w = Mathf.FloorToInt(data.woodCost * refundRatio);
-            int s = Mathf.FloorToInt(data.stoneCost * refundRatio);
-            int fe = Mathf.FloorToInt(data.ironCost * refundRatio);
+            int totalW = data.woodCost;
+            int totalS = data.stoneCost;
+            int totalFe = data.ironCost;
+            if (IsHouse && houseLevel >= 2) { totalW += 10; totalS += 8; }
+            if (IsHouse && houseLevel >= 3) { totalW += 16; totalS += 14; totalFe += 5; }
+
+            int w = Mathf.FloorToInt(totalW * refundRatio);
+            int s = Mathf.FloorToInt(totalS * refundRatio);
+            int fe = Mathf.FloorToInt(totalFe * refundRatio);
             int g = Mathf.FloorToInt(data.goldCost * refundRatio);
             if (w > 0) ResourceManager.Instance.AddResource("holz", w);
             if (s > 0) ResourceManager.Instance.AddResource("stein", s);
@@ -1486,6 +1794,7 @@ public class BuildingInstance : MonoBehaviour
             if (g > 0) ResourceManager.Instance.AddResource("gold", g);
         }
 
+        CombatVFX.SpawnBuildingCollapse(transform.position, Mathf.Max(FootprintWidth, FootprintHeight) * 0.7f);
         AudioManager.Instance?.PlayDemolishSound(transform.position);
 
         if (PhotonNetwork.InRoom)
@@ -1529,7 +1838,7 @@ public class BuildingInstance : MonoBehaviour
             Renderer r = cachedRenderers[i];
             if (r == null) continue;
             string n = r.gameObject.name;
-            if (n == "MaskIndicator" || n == "FogMask" || n == "HP_BG" || n == "HP_Fill" || n == "TowerAttackRange") continue;
+            if (n == "MaskIndicator" || n == "FogMask" || n == "HP_BG" || n == "HP_Fill" || n == "TowerAttackRange" || n == "NightLanternGlow") continue;
 
             if (r is SpriteRenderer sr) sr.color = tint;
             else if (r.material != null) r.material.color = tint;
@@ -1558,7 +1867,8 @@ public class BuildingInstance : MonoBehaviour
         bg.transform.localScale = new Vector3(barW + 0.06f, barH + 0.05f, 1f);
         Destroy(bg.GetComponent<MeshCollider>());
         Renderer bgR = bg.GetComponent<Renderer>();
-        healthBarBgMat = new Material(Shader.Find("Sprites/Default"));
+        Shader s = UITheme.FindSafeShader("Sprites/Default", "Unlit/Color");
+        healthBarBgMat = new Material(s);
         healthBarBgMat.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
         bgR.sharedMaterial = healthBarBgMat;
         bgR.sortingOrder = 40;
@@ -1570,7 +1880,7 @@ public class BuildingInstance : MonoBehaviour
         fill.transform.localScale = new Vector3(barW, barH, 1f);
         Destroy(fill.GetComponent<MeshCollider>());
         healthBarFillRenderer = fill.GetComponent<Renderer>();
-        healthBarFillMat = new Material(Shader.Find("Sprites/Default"));
+        healthBarFillMat = new Material(s);
         healthBarFillRenderer.sharedMaterial = healthBarFillMat;
         healthBarFillRenderer.sortingOrder = 41;
         healthBarFill = fill.transform;

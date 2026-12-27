@@ -103,8 +103,8 @@ public static class PointerInput
     public static bool IsTouchOverUI(int touchId)
     {
         if (EventSystem.current == null) return false;
-        if (touchId >= 0 && EventSystem.current.IsPointerOverGameObject(touchId))
-            return true;
+        if (touchId >= 0)
+            return EventSystem.current.IsPointerOverGameObject(touchId);
         return EventSystem.current.IsPointerOverGameObject();
     }
 

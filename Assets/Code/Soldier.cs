@@ -86,11 +86,20 @@ public class Soldier : MonoBehaviour
     private float nextPatrolRetryTime;
     private float nextTargetScanTime;
     private float hitFlashTimer;
+    private float attackPunchTimer;
+    private float walkAnimPhase;
     private Vector3 lungeOffset;
-    private bool isEmbarked;
+    public bool isEmbarked { get; private set; }
     private bool hasAttackMoveDestination;
     private Vector2 attackMoveDestination;
     private bool wasChasing;
+    private Vector2 defensiveAnchor;
+    private bool hasDefensiveAnchor;
+    private bool snapNextNetworkPos;
+    private bool movedThisFrame;
+    private float deathAnimTimer = -1f;
+    private Transform bodyVisualTransform;
+    private SpriteRenderer teamRingRenderer;
 
     // HP Regeneration & Fruit Boost
     private const float RegenOutOfCombatDelay = 4.0f;
@@ -157,6 +166,12 @@ public class Soldier : MonoBehaviour
     public void SetEmbarkedVisual(bool embarked)
     {
         isEmbarked = embarked;
+        if (!embarked) snapNextNetworkPos = true;
+
+        // Notify FogMemory so embarked enemy soldiers never leave ghosts or flash visible in fog!
+        FogMemory fm = GetComponent<FogMemory>();
+        if (fm != null) fm.SetLogicalVisible(!embarked);
+
         if (spriteRenderer != null) spriteRenderer.enabled = !embarked;
         if (hpBarRoot != null) hpBarRoot.SetActive(!embarked);
         if (teamRingObj != null) teamRingObj.SetActive(!embarked);
@@ -251,8 +266,24 @@ public class Soldier : MonoBehaviour
         currentHealth = maxHealth;
         currentShield = shield;
 
-        // Normalize visual sprite & scale cleanly
-        if (spriteRenderer == null) spriteRenderer = gameObject.AddComponent<SpriteRenderer>();
+        // Normalize visual sprite on a dedicated UnitBody child so lunge, walk bob,
+        // bow draw & death topple animate smoothly without moving colliders or HP bars!
+        SpriteRenderer rootSr = GetComponent<SpriteRenderer>();
+        if (bodyVisualTransform == null)
+        {
+            GameObject bodyGO = new GameObject("UnitBody");
+            bodyGO.transform.SetParent(transform, false);
+            bodyGO.transform.localPosition = Vector3.zero;
+            bodyGO.transform.localScale = Vector3.one;
+            bodyVisualTransform = bodyGO.transform;
+            spriteRenderer = bodyGO.AddComponent<SpriteRenderer>();
+            if (rootSr != null)
+            {
+                rootSr.sprite = null;
+                rootSr.enabled = false;
+                rootSr.forceRenderingOff = true;
+            }
+        }
         spriteRenderer.sortingOrder = 21;
 
         Sprite desired = GetSpriteForType(soldierType);
@@ -268,6 +299,10 @@ public class Soldier : MonoBehaviour
         Color teamColor = PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer);
         baseSpriteColor = Color.Lerp(Color.white, teamColor, 0.25f);
         spriteRenderer.color = baseSpriteColor;
+
+        defensiveAnchor = transform.position;
+        hasDefensiveAnchor = true;
+        walkAnimPhase = Random.Range(0f, 6.28f);
 
         EnsureVisualAttachments(teamColor);
         UpdateHealthBarVisual();
@@ -313,9 +348,14 @@ public class Soldier : MonoBehaviour
 
     private void Update()
     {
-        if (IsDead || isEmbarked) return;
+        if (IsDead)
+        {
+            UpdateDeathAnimation();
+            return;
+        }
+        if (isEmbarked) return;
 
-        UpdateHitFlashAndLunge();
+        movedThisFrame = false;
 
         // Remote soldiers: smooth network interpolation only (NEVER run local AI or re-broadcast!)
         if (!IsOwnedByLocalPlayer)
@@ -323,11 +363,22 @@ public class Soldier : MonoBehaviour
             if (hasNetworkTargetPos)
             {
                 Vector2 cur = transform.position;
-                Vector2 next = Vector2.Lerp(cur, networkTargetPos, Mathf.Min(1f, Time.deltaTime * 12f));
+                Vector2 next;
+                if (snapNextNetworkPos || Vector2.Distance(cur, networkTargetPos) > 12f)
+                {
+                    snapNextNetworkPos = false;
+                    next = networkTargetPos;
+                }
+                else
+                {
+                    next = Vector2.Lerp(cur, networkTargetPos, Mathf.Min(1f, Time.deltaTime * 12f));
+                }
+                if ((next - cur).sqrMagnitude > 0.0004f) movedThisFrame = true;
                 if (spriteRenderer != null && Mathf.Abs(networkTargetPos.x - cur.x) > 0.03f)
                     spriteRenderer.flipX = networkTargetPos.x < cur.x;
                 transform.position = new Vector3(next.x, next.y, -0.24f);
             }
+            UpdateHitFlashAndLunge();
             return;
         }
 
@@ -348,6 +399,7 @@ public class Soldier : MonoBehaviour
         {
             FollowCurrentPath();
             ApplySoftSeparation();
+            UpdateHitFlashAndLunge();
             return;
         }
 
@@ -363,6 +415,7 @@ public class Soldier : MonoBehaviour
         {
             HandleCombatVsSoldier();
             ApplySoftSeparation();
+            UpdateHitFlashAndLunge();
             return;
         }
 
@@ -370,6 +423,7 @@ public class Soldier : MonoBehaviour
         {
             HandleCombatVsShip();
             ApplySoftSeparation();
+            UpdateHitFlashAndLunge();
             return;
         }
 
@@ -377,24 +431,29 @@ public class Soldier : MonoBehaviour
         {
             HandleCombatVsBuilding();
             ApplySoftSeparation();
+            UpdateHitFlashAndLunge();
             return;
         }
 
-        // No combat target -> resume Attack-Move destination if we finished chasing, then follow orders
+        // No combat target -> resume Attack-Move, Patrol, or Defensive anchor if we finished chasing!
         if (wasChasing)
         {
             wasChasing = false;
             if (hasAttackMoveDestination) SetPath(attackMoveDestination);
+            else if (hasPatrolOrder) SetPath(patrolGoingToB ? patrolPointB : patrolPointA);
+            else if (stance == SoldierStance.Defensive && hasDefensiveAnchor && Vector2.Distance(Position2D, defensiveAnchor) > 2.5f)
+                SetPath(defensiveAnchor);
         }
         FollowCurrentPath();
         ApplySoftSeparation();
+        UpdateHitFlashAndLunge();
     }
 
     // ── Target Acquisition & Tactical Counters ───────────────────────────────
 
     private void CleanupInvalidTargets()
     {
-        if (attackTarget != null && (attackTarget.IsDead || !attackTarget.gameObject.activeInHierarchy))
+        if (attackTarget != null && (attackTarget.IsDead || attackTarget.isEmbarked || !attackTarget.gameObject.activeInHierarchy))
         {
             attackTarget = null;
             if (isFocusTargetOrder) isFocusTargetOrder = false;
@@ -409,6 +468,15 @@ public class Soldier : MonoBehaviour
             attackShipTarget = null;
             if (isFocusTargetOrder) isFocusTargetOrder = false;
         }
+
+        // Leash Defensive stance back to guard post so defenders don't wander off the map
+        if (stance == SoldierStance.Defensive && !isFocusTargetOrder && !attackMoveEnabled && !hasPatrolOrder &&
+            hasDefensiveAnchor && Vector2.Distance(Position2D, defensiveAnchor) > attackRange + 9f)
+        {
+            attackTarget = null;
+            attackShipTarget = null;
+            attackBuildingTarget = null;
+        }
     }
 
     private float GetAggroSearchRadius()
@@ -422,14 +490,15 @@ public class Soldier : MonoBehaviour
     {
         float searchRadius = GetAggroSearchRadius();
 
-        // 1. Hostile Soldiers (highest priority!)
+        // 1. Hostile Soldiers (highest priority, respects Fog of War & embarked state!)
         Soldier bestSol = null;
         float bestSolDist = float.MaxValue;
         for (int i = 0; i < ActiveSoldiers.Count; i++)
         {
             Soldier s = ActiveSoldiers[i];
-            if (s == null || s == this || s.IsDead || !s.gameObject.activeInHierarchy) continue;
+            if (s == null || s == this || s.IsDead || s.isEmbarked || !s.gameObject.activeInHierarchy) continue;
             if (!IsHostileTo(s)) continue;
+            if (!FogProjector.IsVisible(s.Position2D)) continue;
 
             float d = Vector2.Distance(Position2D, s.Position2D);
             if (d <= searchRadius && d < bestSolDist)
@@ -446,7 +515,7 @@ public class Soldier : MonoBehaviour
             return;
         }
 
-        // 2. Hostile Ships within range
+        // 2. Hostile Ships within range (respects Fog of War!)
         Ship bestShip = null;
         float bestShipDist = float.MaxValue;
         for (int i = 0; i < Ship.ActiveShips.Count; i++)
@@ -454,6 +523,7 @@ public class Soldier : MonoBehaviour
             Ship sh = Ship.ActiveShips[i];
             if (sh == null || !sh.gameObject.activeInHierarchy || sh.currentHP <= 0) continue;
             if (!IsHostileTo(sh)) continue;
+            if (!FogProjector.IsVisible(sh.transform.position)) continue;
 
             float d = Vector2.Distance(Position2D, sh.transform.position);
             if (d <= searchRadius && d < bestShipDist)
@@ -469,7 +539,7 @@ public class Soldier : MonoBehaviour
             return;
         }
 
-        // 3. Hostile Buildings (measured to footprint edge!)
+        // 3. Hostile Buildings (measured to footprint edge, respects Fog of War!)
         BuildingInstance bestBld = null;
         float bestBldDist = float.MaxValue;
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
@@ -477,8 +547,8 @@ public class Soldier : MonoBehaviour
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (b == null || !b.gameObject.activeInHierarchy || b.currentHP <= 0) continue;
             if (!IsHostileTo(b)) continue;
-            // Skip ships' attached BuildingInstance (handled cleanly via Ship list above)
             if (b.GetComponent<Ship>() != null) continue;
+            if (!FogProjector.IsVisible(b.transform.position)) continue;
 
             float d = b.DistanceToFootprint(Position2D);
             if (d <= searchRadius && d < bestBldDist)
@@ -587,6 +657,7 @@ public class Soldier : MonoBehaviour
 
         if (soldierType == SoldierType.Bow)
         {
+            attackPunchTimer = 0.22f;
             Vector3 from = transform.position + Vector3.up * 0.25f;
             Vector3 to = target.transform.position;
             ArrowProjectile.SpawnWithImpact(from, to, target.transform, () =>
@@ -628,6 +699,7 @@ public class Soldier : MonoBehaviour
 
         if (soldierType == SoldierType.Bow)
         {
+            attackPunchTimer = 0.22f;
             Vector3 from = transform.position + Vector3.up * 0.25f;
             Vector3 to = target.transform.position;
             ArrowProjectile.SpawnWithImpact(from, to, target.transform, () =>
@@ -667,6 +739,7 @@ public class Soldier : MonoBehaviour
 
         if (soldierType == SoldierType.Bow)
         {
+            attackPunchTimer = 0.22f;
             Vector3 from = transform.position + Vector3.up * 0.25f;
             Vector3 to = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
             ArrowProjectile.SpawnWithImpact(from, to, null, () =>
@@ -820,15 +893,22 @@ public class Soldier : MonoBehaviour
 
     public void ApplyNetworkDeath()
     {
-        Die(broadcast: false);
+        Die(broadcast: false, forceIfEmbarked: true);
     }
 
-    private void Die(bool broadcast)
+    private void Die(bool broadcast, bool forceIfEmbarked = false)
     {
-        if (IsDead || isEmbarked) return;
+        if (IsDead || (isEmbarked && !forceIfEmbarked)) return;
         IsDead = true;
 
-        CombatVFX.SpawnUnitDeathBurst(transform.position, PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer));
+        ActiveSoldiers.Remove(this);
+        if (netId > 0 && soldierByNetId.TryGetValue(netId, out Soldier cur) && cur == this)
+            soldierByNetId.Remove(netId);
+
+        if (!isEmbarked)
+        {
+            CombatVFX.SpawnUnitDeathBurst(transform.position, PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer));
+        }
 
         if (IsOwnedByLocalPlayer && Player_UI.Instance != null)
         {
@@ -842,7 +922,45 @@ public class Soldier : MonoBehaviour
             NetEvents.RaiseReliable(NetEvents.SoldierDeath, new object[] { netId });
         }
 
-        Destroy(gameObject);
+        if (isEmbarked || !gameObject.activeInHierarchy)
+        {
+            Destroy(gameObject);
+            return;
+        }
+
+        // Play crisp 0.28s topple & fade death animation instead of instant pop-out!
+        Collider2D col = GetComponent<Collider2D>();
+        if (col != null) col.enabled = false;
+        if (hpBarRoot != null) hpBarRoot.SetActive(false);
+        if (teamRingObj != null) teamRingObj.SetActive(false);
+        if (selectionRingObj != null) selectionRingObj.SetActive(false);
+        if (rangeCircle != null) rangeCircle.enabled = false;
+        FogRevealer fr = GetComponent<FogRevealer>();
+        if (fr != null) fr.enabled = false;
+        deathAnimTimer = 0.28f;
+    }
+
+    private void UpdateDeathAnimation()
+    {
+        if (deathAnimTimer < 0f) return;
+        deathAnimTimer -= Time.deltaTime;
+        float t = 1f - Mathf.Clamp01(deathAnimTimer / 0.28f);
+        if (bodyVisualTransform != null)
+        {
+            float dir = (spriteRenderer != null && spriteRenderer.flipX) ? 1f : -1f;
+            bodyVisualTransform.localRotation = Quaternion.Euler(0f, 0f, dir * 82f * t);
+            bodyVisualTransform.localPosition = new Vector3(0f, -0.22f * t, 0f);
+        }
+        if (spriteRenderer != null)
+        {
+            Color c = baseSpriteColor;
+            c.a = 1f - t;
+            spriteRenderer.color = c;
+        }
+        if (deathAnimTimer <= 0f)
+        {
+            Destroy(gameObject);
+        }
     }
 
     // ── Movement, Pathing, Separation & Network Sync ─────────────────────────
@@ -919,12 +1037,17 @@ public class Soldier : MonoBehaviour
     private void StepTowards(Vector2 target)
     {
         FacePoint(target);
-        Vector2 next = Vector2.MoveTowards(Position2D, target, moveSpeed * Time.deltaTime);
+        Vector2 prev = Position2D;
+        Vector2 next = Vector2.MoveTowards(prev, target, moveSpeed * Time.deltaTime);
+        if ((next - prev).sqrMagnitude > 0.0001f) movedThisFrame = true;
         transform.position = new Vector3(next.x, next.y, -0.24f);
     }
 
     private void ApplySoftSeparation()
     {
+        // Hold Position locks formation strictly in place
+        if (stance == SoldierStance.HoldPosition) return;
+
         Vector2 push = Vector2.zero;
         int neighbors = 0;
         const float sepRadius = 0.72f;
@@ -932,7 +1055,7 @@ public class Soldier : MonoBehaviour
         for (int i = 0; i < ActiveSoldiers.Count; i++)
         {
             Soldier other = ActiveSoldiers[i];
-            if (other == null || other == this || other.IsDead) continue;
+            if (other == null || other == this || other.IsDead || other.isEmbarked) continue;
             Vector2 diff = Position2D - other.Position2D;
             float sqr = diff.sqrMagnitude;
             if (sqr < sepRadius * sepRadius && sqr > 0.0001f)
@@ -943,13 +1066,15 @@ public class Soldier : MonoBehaviour
             }
             else if (sqr <= 0.0001f)
             {
-                push += new Vector2(Random.Range(-0.3f, 0.3f), Random.Range(-0.3f, 0.3f));
+                push += new Vector2(Random.Range(-0.25f, 0.25f), Random.Range(-0.25f, 0.25f));
                 neighbors++;
             }
         }
 
         if (neighbors > 0)
         {
+            // Clamp push magnitude so dense ship disembarks never teleport-launch units!
+            push = Vector2.ClampMagnitude(push, 0.35f);
             Vector2 candidate = Position2D + push * Mathf.Min(1f, Time.deltaTime * 2.5f);
             if (BuildingManager.IsWalkable(candidate))
             {
@@ -1001,6 +1126,14 @@ public class Soldier : MonoBehaviour
         Color c = PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer);
         baseSpriteColor = Color.Lerp(Color.white, c, 0.25f);
         if (spriteRenderer != null) spriteRenderer.color = baseSpriteColor;
+        if (teamRingRenderer != null) teamRingRenderer.color = new Color(c.r, c.g, c.b, 0.65f);
+        if (rangeCircle != null)
+        {
+            Color rc = new Color(c.r, c.g, c.b, 0.45f);
+            rangeCircle.startColor = rc;
+            rangeCircle.endColor = rc;
+        }
+        UpdateHealthBarVisual();
     }
 
     public void SetSelected(bool selected)
@@ -1050,6 +1183,8 @@ public class Soldier : MonoBehaviour
         hasAttackMoveDestination = false;
         wasChasing = false;
         isExplicitMoveOrder = true; // Pure move obeys retreat cleanly!
+        defensiveAnchor = destination;
+        hasDefensiveAnchor = true;
         SetPath(destination);
     }
 
@@ -1118,6 +1253,11 @@ public class Soldier : MonoBehaviour
 
     private void SetPath(Vector2 destination)
     {
+        if (!BuildingManager.IsWalkable(destination))
+        {
+            Vector2Int safe = BuildingManager.FindNearestWalkableCell(BuildingManager.ToGrid(destination), 4);
+            if (BuildingManager.IsWalkable(safe)) destination = new Vector2(safe.x, safe.y);
+        }
         moveDestination = destination;
         hasMoveDestination = true;
         List<Vector2> path = BuildingManager.FindPath(Position2D, destination, 5000);
@@ -1134,7 +1274,7 @@ public class Soldier : MonoBehaviour
         }
     }
 
-    // ── Visuals (HP/Shield Bar, Rings, Lunge, Hit Flash) ─────────────────────
+    // ── Visuals (HP/Shield Bar, Rings, Walk Bob, Attack Lunge, Hit Flash) ────
 
     private void FacePoint(Vector2 target)
     {
@@ -1147,21 +1287,66 @@ public class Soldier : MonoBehaviour
     private void TriggerLunge(Vector2 targetPos)
     {
         Vector2 dir = (targetPos - Position2D).normalized;
-        lungeOffset = new Vector3(dir.x * 0.22f, dir.y * 0.22f, 0f);
+        float invScale = Mathf.Abs(transform.localScale.x) > 0.01f ? (1f / transform.localScale.x) : 1f;
+        lungeOffset = new Vector3(dir.x * 0.26f * invScale, dir.y * 0.26f * invScale, 0f);
+        attackPunchTimer = 0.20f;
     }
 
     private void UpdateHitFlashAndLunge()
     {
         if (hitFlashTimer > 0f)
         {
-            hitFlashTimer -= Time.deltaTime;
+            hitFlashTimer = Mathf.Max(0f, hitFlashTimer - Time.deltaTime);
             if (spriteRenderer != null)
-                spriteRenderer.color = hitFlashTimer > 0f ? Color.white * 1.4f : baseSpriteColor;
+            {
+                float ft = hitFlashTimer / 0.14f;
+                spriteRenderer.color = hitFlashTimer > 0f
+                    ? Color.Lerp(baseSpriteColor, new Color(1.0f, 0.35f, 0.28f, 1f), ft)
+                    : baseSpriteColor;
+            }
         }
 
         if (lungeOffset.sqrMagnitude > 0.0001f)
         {
             lungeOffset = Vector3.Lerp(lungeOffset, Vector3.zero, Time.deltaTime * 14f);
+        }
+        else
+        {
+            lungeOffset = Vector3.zero;
+        }
+
+        if (attackPunchTimer > 0f)
+        {
+            attackPunchTimer = Mathf.Max(0f, attackPunchTimer - Time.deltaTime);
+        }
+
+        if (bodyVisualTransform != null)
+        {
+            float bobY = 0f;
+            float leanDeg = 0f;
+            Vector3 bodyScale = Vector3.one;
+
+            if (movedThisFrame)
+            {
+                walkAnimPhase += Time.deltaTime * 11.5f;
+                float invY = Mathf.Abs(transform.localScale.y) > 0.01f ? (1f / transform.localScale.y) : 1f;
+                bobY = Mathf.Abs(Mathf.Sin(walkAnimPhase)) * 0.09f * invY;
+                leanDeg = Mathf.Sin(walkAnimPhase) * 6.5f;
+            }
+            if (attackPunchTimer > 0f)
+            {
+                float pt = Mathf.Sin((attackPunchTimer / 0.20f) * Mathf.PI);
+                bodyScale = new Vector3(1f + pt * 0.14f, 1f - pt * 0.07f, 1f);
+            }
+            else if (hitFlashTimer > 0f)
+            {
+                float ht = hitFlashTimer / 0.14f;
+                bodyScale = new Vector3(1f - ht * 0.10f, 1f + ht * 0.10f, 1f);
+            }
+
+            bodyVisualTransform.localPosition = lungeOffset + new Vector3(0f, bobY, 0f);
+            bodyVisualTransform.localRotation = Quaternion.Euler(0f, 0f, leanDeg);
+            bodyVisualTransform.localScale = bodyScale;
         }
 
         if (IsSelected && rangeCircle != null && rangeCircle.enabled)
@@ -1183,10 +1368,10 @@ public class Soldier : MonoBehaviour
             teamRingObj.transform.SetParent(transform, false);
             teamRingObj.transform.localScale = new Vector3(0.85f * invX, 0.38f * invY, 1f);
             teamRingObj.transform.localPosition = new Vector3(0f, -0.42f * invY, 0.02f);
-            SpriteRenderer tr = teamRingObj.AddComponent<SpriteRenderer>();
-            tr.sprite = UITheme.CircleSprite;
-            tr.color = new Color(teamColor.r, teamColor.g, teamColor.b, 0.65f);
-            tr.sortingOrder = 19;
+            teamRingRenderer = teamRingObj.AddComponent<SpriteRenderer>();
+            teamRingRenderer.sprite = UITheme.CircleSprite;
+            teamRingRenderer.color = new Color(teamColor.r, teamColor.g, teamColor.b, 0.65f);
+            teamRingRenderer.sortingOrder = 19;
         }
 
         // Selection Highlight Ring
@@ -1204,6 +1389,7 @@ public class Soldier : MonoBehaviour
         }
 
         // Graphical HP & Shield Bar
+        Shader safeShader = UITheme.FindSafeShader("Sprites/Default", "Unlit/Color");
         if (hpBarRoot == null)
         {
             hpBarRoot = new GameObject("SoldierHPBar");
@@ -1215,22 +1401,24 @@ public class Soldier : MonoBehaviour
             const float h = 0.11f;
 
             GameObject bg = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            bg.name = "HP_BG";
             bg.transform.SetParent(hpBarRoot.transform, false);
             bg.transform.localScale = new Vector3(w + 0.05f, h + 0.04f, 1f);
             Destroy(bg.GetComponent<MeshCollider>());
             Renderer bgR = bg.GetComponent<Renderer>();
-            hpBarBgMat = new Material(Shader.Find("Sprites/Default"));
+            hpBarBgMat = new Material(safeShader);
             hpBarBgMat.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
             bgR.sharedMaterial = hpBarBgMat;
             bgR.sortingOrder = 35;
 
             GameObject fill = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            fill.name = "HP_Fill";
             fill.transform.SetParent(hpBarRoot.transform, false);
             fill.transform.localPosition = new Vector3(0f, 0f, -0.01f);
             fill.transform.localScale = new Vector3(w, h, 1f);
             Destroy(fill.GetComponent<MeshCollider>());
             hpBarFillRend = fill.GetComponent<Renderer>();
-            hpBarFillMat = new Material(Shader.Find("Sprites/Default"));
+            hpBarFillMat = new Material(safeShader);
             hpBarFillRend.sharedMaterial = hpBarFillMat;
             hpBarFillRend.sortingOrder = 36;
             hpBarFill = fill.transform;
@@ -1238,12 +1426,13 @@ public class Soldier : MonoBehaviour
             if (shield > 0f)
             {
                 shieldBarObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                shieldBarObj.name = "ShieldBar";
                 shieldBarObj.transform.SetParent(hpBarRoot.transform, false);
                 shieldBarObj.transform.localPosition = new Vector3(0f, 0.10f, -0.02f);
                 shieldBarObj.transform.localScale = new Vector3(w, 0.06f, 1f);
                 Destroy(shieldBarObj.GetComponent<MeshCollider>());
                 Renderer shR = shieldBarObj.GetComponent<Renderer>();
-                shieldBarMat = new Material(Shader.Find("Sprites/Default"));
+                shieldBarMat = new Material(safeShader);
                 shieldBarMat.color = new Color(0.32f, 0.82f, 1f, 0.95f);
                 shR.sharedMaterial = shieldBarMat;
                 shR.sortingOrder = 37;
@@ -1257,7 +1446,7 @@ public class Soldier : MonoBehaviour
             GameObject rcObj = new GameObject("RangeCircle");
             rcObj.transform.SetParent(transform, false);
             rangeCircle = rcObj.AddComponent<LineRenderer>();
-            rangeCircleMat = new Material(Shader.Find("Sprites/Default"));
+            rangeCircleMat = new Material(safeShader);
             rangeCircle.material = rangeCircleMat;
             rangeCircle.useWorldSpace = true;
             rangeCircle.loop = true;

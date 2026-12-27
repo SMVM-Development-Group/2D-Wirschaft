@@ -43,7 +43,11 @@ public class Warehouse : MonoBehaviour
     {
         if (buildingInstance == null) buildingInstance = GetComponent<BuildingInstance>();
         DetermineIslandAssociation();
-        WarehouseManager.Instance?.RegisterWarehouse(this);
+        // Only register ownership once constructed (prevents 0% colony blueprint exploit!)
+        if (buildingInstance == null || buildingInstance.IsConstructed() || buildingInstance.startPreConstructed || buildingInstance.isPreBuiltLodging)
+        {
+            WarehouseManager.Instance?.RegisterWarehouse(this);
+        }
     }
 
     private void OnDestroy()

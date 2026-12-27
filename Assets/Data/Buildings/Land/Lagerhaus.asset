@@ -34,5 +34,6 @@ MonoBehaviour:
   producesVillagers: 0
   workersNeeded: 0
   sleepCapacity: 0
+  maxHP: 1200
   ghostColor: {r: 0, g: 1, b: 0, a: 0.5}
   canBuildOnOtherIslands: 1

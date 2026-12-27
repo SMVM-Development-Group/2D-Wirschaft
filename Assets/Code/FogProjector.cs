@@ -15,7 +15,7 @@ public class FogProjector : MonoBehaviour
     private static int explorationVersion = 0;
 
     private static Texture2D exploredTexture;
-    private static Color32[] exploredPixels;
+    private static byte[] exploredPixels;
     private static bool exploredDirty;
     private static int exploredResolution = 1024;
     private static float exploredWorldSize = 1000f;
@@ -31,7 +31,6 @@ public class FogProjector : MonoBehaviour
     private Camera maskCamera;
     private GameObject fogQuad;
     private Material instancedFogMat;
-    private Material outerBorderMat;
 
     private const float MaskRenderInterval = 0.06f; // ~16 FPS
     private const float ExploredApplyInterval = 0.14f;
@@ -134,13 +133,12 @@ public class FogProjector : MonoBehaviour
         y0 = Mathf.Clamp(y0, 0, exploredResolution - 1);
         y1 = Mathf.Clamp(y1, 0, exploredResolution);
 
-        Color32 white = new Color32(255, 255, 255, 255);
         for (int py = y0; py < y1; py++)
         {
             int row = py * exploredResolution;
             for (int px = x0; px < x1; px++)
             {
-                exploredPixels[row + px] = white;
+                exploredPixels[row + px] = 255;
             }
         }
         exploredDirty = true;
@@ -149,15 +147,14 @@ public class FogProjector : MonoBehaviour
     private static void RepaintAllExplored()
     {
         if (exploredTexture == null || exploredPixels == null) return;
-        Color32 clear = new Color32(0, 0, 0, 0);
-        for (int i = 0; i < exploredPixels.Length; i++) exploredPixels[i] = clear;
+        System.Array.Clear(exploredPixels, 0, exploredPixels.Length);
 
         foreach (Vector2Int cell in exploredCells)
         {
             PaintExploredCell(cell);
         }
 
-        exploredTexture.SetPixels32(exploredPixels);
+        exploredTexture.SetPixelData(exploredPixels, 0);
         exploredTexture.Apply(false);
         exploredDirty = false;
     }
@@ -195,7 +192,6 @@ public class FogProjector : MonoBehaviour
         if (maskTexture != null) { maskTexture.Release(); Destroy(maskTexture); }
         if (exploredTexture != null) { Destroy(exploredTexture); exploredTexture = null; }
         if (instancedFogMat != null) Destroy(instancedFogMat);
-        if (outerBorderMat != null) Destroy(outerBorderMat);
         exploredPixels = null;
         exploredCells.Clear();
         revealers.Clear();
@@ -222,10 +218,11 @@ public class FogProjector : MonoBehaviour
 
         exploredResolution = Mathf.Min(maskRes, 1024);
         exploredWorldSize = mapSize;
-        exploredTexture = new Texture2D(exploredResolution, exploredResolution, TextureFormat.RGBA32, false);
+        // R8 single-channel texture cuts GPU upload bandwidth by 4x (1 MB vs 4 MB)!
+        exploredTexture = new Texture2D(exploredResolution, exploredResolution, TextureFormat.R8, false);
         exploredTexture.filterMode = FilterMode.Bilinear;
         exploredTexture.wrapMode = TextureWrapMode.Clamp;
-        exploredPixels = new Color32[exploredResolution * exploredResolution];
+        exploredPixels = new byte[exploredResolution * exploredResolution];
 
         CreateMaskCamera();
 
@@ -260,7 +257,8 @@ public class FogProjector : MonoBehaviour
         fogQuad.name = "FogOverlay";
         fogQuad.transform.SetParent(transform);
         fogQuad.transform.position = new Vector3(0f, 0f, -5f);
-        fogQuad.transform.localScale = new Vector3(mapSize, mapSize, 1f);
+        // Oversized seamless cloud sheet extends far past map edges (eliminates flat grey side borders!)
+        fogQuad.transform.localScale = new Vector3(mapSize * 4f, mapSize * 4f, 1f);
         Destroy(fogQuad.GetComponent<MeshCollider>());
 
         Renderer fogRenderer = fogQuad.GetComponent<Renderer>();
@@ -273,63 +271,7 @@ public class FogProjector : MonoBehaviour
 
         if (instancedFogMat.HasProperty("_MaskTex")) instancedFogMat.SetTexture("_MaskTex", maskTexture);
         if (instancedFogMat.HasProperty("_ExploredTex")) instancedFogMat.SetTexture("_ExploredTex", exploredTexture);
-
-        Texture2D fog1 = Resources.Load<Texture2D>("Textures/Fog1");
-        if (fog1 == null) fog1 = Resources.Load<Texture2D>("Fog1");
-        Texture2D fog2 = Resources.Load<Texture2D>("Textures/Fog2");
-        if (fog2 == null) fog2 = Resources.Load<Texture2D>("Fog2");
-        if (fog1 != null && instancedFogMat.HasProperty("_MainTex")) instancedFogMat.SetTexture("_MainTex", fog1);
-        if (fog2 != null && instancedFogMat.HasProperty("_DetailTex")) instancedFogMat.SetTexture("_DetailTex", fog2);
-
-        CreateOuterFogFrame();
-    }
-
-    /// <summary>
-    /// Seamless opaque outer fog frame around the playable FogOverlay so zooming out near map edges
-    /// never exposes raw blue ocean outside the fog quad!
-    /// </summary>
-    private void CreateOuterFogFrame()
-    {
-        Color cloudCol = instancedFogMat != null && instancedFogMat.HasProperty("_CloudColor")
-            ? instancedFogMat.GetColor("_CloudColor")
-            : new Color(0.24f, 0.28f, 0.34f, 1f);
-        Color frameColor = new Color(cloudCol.r * 0.90f, cloudCol.g * 0.90f, cloudCol.b * 0.90f, 1f);
-
-        Shader sh = UITheme.FindSafeShader("Sprites/Default", "Unlit/Color");
-        outerBorderMat = new Material(sh);
-        outerBorderMat.color = frameColor;
-        outerBorderMat.renderQueue = 3100;
-
-        float half = mapSize * 0.5f;
-        const float pad = 1600f;
-        float totalSpan = mapSize + pad * 2f;
-
-        Vector3[] positions =
-        {
-            new Vector3(0f,  half + pad * 0.5f, -5f),
-            new Vector3(0f, -half - pad * 0.5f, -5f),
-            new Vector3(-half - pad * 0.5f, 0f, -5f),
-            new Vector3( half + pad * 0.5f, 0f, -5f)
-        };
-        Vector3[] scales =
-        {
-            new Vector3(totalSpan, pad, 1f),
-            new Vector3(totalSpan, pad, 1f),
-            new Vector3(pad, mapSize, 1f),
-            new Vector3(pad, mapSize, 1f)
-        };
-
-        for (int i = 0; i < 4; i++)
-        {
-            GameObject q = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            q.name = "OuterFogBorder_" + i;
-            q.transform.SetParent(transform, false);
-            q.transform.position = positions[i];
-            q.transform.localScale = scales[i];
-            Destroy(q.GetComponent<MeshCollider>());
-            Renderer r = q.GetComponent<Renderer>();
-            r.sharedMaterial = outerBorderMat;
-        }
+        if (instancedFogMat.HasProperty("_MapSize")) instancedFogMat.SetFloat("_MapSize", mapSize);
     }
 
     private void Update()
@@ -350,7 +292,7 @@ public class FogProjector : MonoBehaviour
             if (exploredApplyTimer <= 0f)
             {
                 exploredApplyTimer = ExploredApplyInterval;
-                exploredTexture.SetPixels32(exploredPixels);
+                exploredTexture.SetPixelData(exploredPixels, 0);
                 exploredTexture.Apply(false);
                 exploredDirty = false;
             }

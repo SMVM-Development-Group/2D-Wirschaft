@@ -27,9 +27,10 @@ MonoBehaviour:
   isWorkerHub: 0
   isBarracks: 0
   productionResourceId: weizen
-  productionAmount: 3
+  productionAmount: 6
   consumedResourceId: 
   consumedAmount: 0
   productionInterval: 60
   producesVillagers: 0
+  maxHP: 140
   ghostColor: {r: 0, g: 1, b: 0, a: 0.5}

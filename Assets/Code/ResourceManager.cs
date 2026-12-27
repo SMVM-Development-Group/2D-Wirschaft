@@ -7,62 +7,69 @@ public class ResourceManager : MonoBehaviour
 
     private void Awake()
     {
-        if (Instance == null)
-        {
-            Instance = this;
-        }
-        else
-        {
-            Destroy(gameObject);
-            return;
-        }
+        if (Instance == null) Instance = this;
+        else { Destroy(gameObject); return; }
+    }
+
+    private void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
     }
 
     public void InitializeResources(IslandType type)
     {
         if (Player_UI.Instance == null) return;
 
-        bool debugMode = false;
-        if (PhotonNetwork.InRoom &&
-            PhotonNetwork.CurrentRoom != null &&
-            PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.DebugMode, out object debugVal) &&
-            debugVal is bool b)
-        {
-            debugMode = b;
-        }
+        var settings = (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom != null)
+            ? PhotonNetwork.CurrentRoom.CustomProperties
+            : null;
+
+        int startGold = 500;
+        if (settings != null && settings.TryGetValue(LobbySettingsKeys.StartGold, out object goldObj) && goldObj != null)
+            startGold = Mathf.Max(0, System.Convert.ToInt32(goldObj));
+
+        bool debugMode = settings != null &&
+                         settings.TryGetValue(LobbySettingsKeys.DebugMode, out object debugVal) &&
+                         debugVal is bool b && b;
 
         if (debugMode)
         {
             Player_UI.Instance.SetResource("holz", 999);
             Player_UI.Instance.SetResource("stein", 999);
             Player_UI.Instance.SetResource("eisen", 999);
-            Player_UI.Instance.SetResource("gold", 999);
+            Player_UI.Instance.SetResource("gold", Mathf.Max(999, startGold));
             Player_UI.Instance.SetResource("weizen", 999);
             Player_UI.Instance.SetResource("fleisch", 999);
             Player_UI.Instance.SetResource("wüstenfrucht", 999);
             return;
         }
 
-        int wood = 25;
-        int stone = 15;
-        int wheat = 25;
-
+        // Biome flavor ratios scaled coherently by the Lobby "Startvorräte" (StartTimber) setting!
+        int baseWood = 25, baseStone = 18, baseWheat = 30;
         switch (type)
         {
-            case IslandType.Plains: wood = 25; stone = 15; wheat = 30; break;
-            case IslandType.Desert: wood = 20; stone = 15; wheat = 20; break;
-            case IslandType.Jungle: wood = 40; stone = 10; wheat = 20; break;
-            case IslandType.Stone:  wood = 15; stone = 35; wheat = 20; break;
+            case IslandType.Plains: baseWood = 28; baseStone = 18; baseWheat = 35; break;
+            case IslandType.Desert: baseWood = 24; baseStone = 20; baseWheat = 26; break;
+            case IslandType.Jungle: baseWood = 40; baseStone = 14; baseWheat = 26; break;
+            case IslandType.Stone:  baseWood = 20; baseStone = 38; baseWheat = 24; break;
         }
 
-        var settings = PhotonNetwork.CurrentRoom?.CustomProperties;
-        Player_UI.Instance.SetResource("holz", settings?["Timber"] is int timber ? timber : wood);
-        Player_UI.Instance.SetResource("stein", stone);
-        Player_UI.Instance.SetResource("weizen", wheat);
-        Player_UI.Instance.SetResource("eisen", 5);
-        Player_UI.Instance.SetResource("gold", settings?["Gold"] is int gold ? gold : 10);
-        Player_UI.Instance.SetResource("fleisch", 10);
-        Player_UI.Instance.SetResource("wüstenfrucht", 10);
+        float supplyScale = 1f;
+        int wood = baseWood;
+        if (settings != null && settings.TryGetValue(LobbySettingsKeys.StartTimber, out object timberObj) && timberObj != null)
+        {
+            int chosen = Mathf.Clamp(System.Convert.ToInt32(timberObj), 25, 500);
+            supplyScale = chosen / 50f;
+            wood = Mathf.Max(chosen, Mathf.RoundToInt(baseWood * supplyScale * 0.65f));
+        }
+
+        Player_UI.Instance.SetResource("holz", wood);
+        Player_UI.Instance.SetResource("stein", Mathf.Max(15, Mathf.RoundToInt(baseStone * supplyScale)));
+        Player_UI.Instance.SetResource("weizen", Mathf.Max(25, Mathf.RoundToInt(baseWheat * supplyScale)));
+        Player_UI.Instance.SetResource("eisen", Mathf.Max(5, Mathf.RoundToInt(6 * supplyScale)));
+        Player_UI.Instance.SetResource("gold", startGold);
+        Player_UI.Instance.SetResource("fleisch", Mathf.Max(10, Mathf.RoundToInt(10 * supplyScale)));
+        Player_UI.Instance.SetResource("wüstenfrucht", Mathf.Max(10, Mathf.RoundToInt(10 * supplyScale)));
     }
 
     public bool CanAfford(int wood, int stone, int iron, int gold)

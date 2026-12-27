@@ -5,14 +5,13 @@ using UnityEngine.InputSystem;
 using TMPro;
 
 /// <summary>
-/// Overhauled Ship Cargo, Crew, Combat & Sailing Panel.
-/// Fixes & Improvements:
-/// - Exact offscreen hide coordinate (no 40px edge peeking!)
-/// - Adds the missing "Material laden" button with scrollable resource selection modal (ScrollRect!)
-/// - Fixes material load stack calculation (freeSlots * 16 instead of freeSlots!)
-/// - Clicking any loaded cargo slot immediately unloads that slot!
-/// - Live Ship HP bar & Military Ship cannon status badge
-/// - Auto-hides cleanly if the ship is destroyed/sunk!
+/// Flagship Ship Cargo, Crew, Combat & Sailing Drawer:
+/// - Safely anchored below ClockPanel (-148) and above MinimapFrame (+232) -> ZERO overlap at any aspect ratio!
+/// - Ship Portrait thumbnail + Construction Progress state for unbuilt ships
+/// - Resource & Unit ICONS inside every cargo slot (no clipped lowercase text!)
+/// - Clean OnDestroy event cleanup, Escape consumption guard, IsSubModalOpen integration + UIPanelAnimator
+/// - In-place Material Modal updates (preserves ScrollRect position while loading multiple stacks!)
+/// - Nearby available soldier counts + guard/auto-collapse on Sail
 /// </summary>
 public class ShipCargoUI : MonoBehaviour
 {
@@ -25,42 +24,49 @@ public class ShipCargoUI : MonoBehaviour
     private bool isOpen;
     private float refreshTimer;
 
-    private const float PanelWidth = 440f;
-    private const float HiddenPosX = 470f;
+    private const float PanelWidth = 432f;
+    private const float HiddenPosX = 464f;
     private const float VisiblePosX = -16f;
 
+    private Image portraitImage;
     private TextMeshProUGUI txtShipName;
     private TextMeshProUGUI txtShipRole;
     private Image hpFill;
     private TextMeshProUGUI txtHP;
+    private GameObject buildProgBoxGO;
+    private Image buildProgFill;
+    private TextMeshProUGUI txtBuildProg;
     private TextMeshProUGUI txtCrewStatus;
     private TextMeshProUGUI txtCapacity;
+    private GameObject cargoScrollGO;
     private RectTransform slotsContainer;
+    private GameObject controlsGroupGO;
     private Button btnAutoBoardToggle;
     private TextMeshProUGUI txtAutoBoardToggle;
+    private Button btnSail;
 
     // Sub-modal for choosing Soldier Type or Material to load
     private GameObject subModalRoot;
+    private UIPanelAnimator subModalAnimator;
     private TextMeshProUGUI subModalTitle;
     private RectTransform subModalContent;
+    private readonly Dictionary<string, (Button btn, TextMeshProUGUI lbl)> materialRows = new Dictionary<string, (Button, TextMeshProUGUI)>();
+    private readonly Dictionary<SoldierType, (Button btn, TextMeshProUGUI lbl)> soldierRows = new Dictionary<SoldierType, (Button, TextMeshProUGUI)>();
+    private bool subModalShowingMaterials;
 
     public bool IsVisible => isOpen;
+    public bool IsSubModalOpen => subModalAnimator != null ? subModalAnimator.IsShowing : (subModalRoot != null && subModalRoot.activeSelf);
 
     private void Awake()
     {
-        if (Instance == null)
-        {
-            Instance = this;
-        }
-        else
-        {
-            Destroy(gameObject);
-            return;
-        }
+        if (Instance == null) Instance = this;
+        else { Destroy(gameObject); return; }
     }
 
     private void OnDestroy()
     {
+        if (currentShip != null)
+            currentShip.OnCargoChanged -= RefreshAll;
         if (Instance == this) Instance = null;
     }
 
@@ -71,7 +77,7 @@ public class ShipCargoUI : MonoBehaviour
 
     public void ShowShipUI(Ship ship)
     {
-        if (ship == null) return;
+        if (ship == null || !ship.isLocal) return;
         EnsureUI();
         if (panelRoot == null) return;
 
@@ -106,6 +112,8 @@ public class ShipCargoUI : MonoBehaviour
         targetPosX = HiddenPosX;
     }
 
+    public void CloseSubModal() => HideSubModal();
+
     public void NotifyShipDestroyed(Ship ship)
     {
         if (currentShip == ship) HideShipUI();
@@ -116,20 +124,19 @@ public class ShipCargoUI : MonoBehaviour
         if (Voyage.Loading) return;
         if (panelRoot == null) return;
 
-        if (isOpen && currentShip == null)
-        {
-            HideShipUI();
-        }
+        if (isOpen && currentShip == null) HideShipUI();
 
         if (panelRoot.gameObject.activeSelf)
         {
-            currentPosX = Mathf.Lerp(currentPosX, targetPosX, Mathf.Min(1f, Time.unscaledDeltaTime * 15f));
-            panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+            currentPosX = Mathf.Lerp(currentPosX, targetPosX, Mathf.Min(1f, Time.unscaledDeltaTime * 16f));
+            panelRoot.offsetMin = new Vector2(currentPosX - PanelWidth, 232f);
+            panelRoot.offsetMax = new Vector2(currentPosX, -148f);
 
             if (!isOpen && Mathf.Abs(currentPosX - HiddenPosX) < 4f)
             {
                 currentPosX = HiddenPosX;
-                panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+                panelRoot.offsetMin = new Vector2(currentPosX - PanelWidth, 232f);
+                panelRoot.offsetMax = new Vector2(currentPosX, -148f);
                 panelRoot.gameObject.SetActive(false);
                 return;
             }
@@ -138,12 +145,21 @@ public class ShipCargoUI : MonoBehaviour
         if (!isOpen || currentShip == null) return;
 
         if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame &&
-            !UITheme.IsTypingInInputField() &&
-            (Player_UI.Instance == null || !Player_UI.Instance.IsBlockingModalOpen))
+            !UITheme.WasEscapeConsumedThisFrame &&
+            !UITheme.IsTypingInInputField())
         {
-            if (subModalRoot != null && subModalRoot.activeSelf) HideSubModal();
-            else HideShipUI();
-            return;
+            if (IsSubModalOpen)
+            {
+                UITheme.ConsumeEscapeThisFrame();
+                HideSubModal();
+                return;
+            }
+            if (Player_UI.Instance == null || !Player_UI.Instance.IsBlockingModalOpen)
+            {
+                UITheme.ConsumeEscapeThisFrame();
+                HideShipUI();
+                return;
+            }
         }
 
         refreshTimer += Time.unscaledDeltaTime;
@@ -170,33 +186,51 @@ public class ShipCargoUI : MonoBehaviour
             modalParent = canvas.transform;
         }
 
+        // Stretched safely between ClockPanel (-148) and MinimapFrame (+232)!
         panelRoot = UITheme.CreateRect("ShipCargoPanel", sideParent);
-        panelRoot.anchorMin = new Vector2(1f, 1f);
+        panelRoot.anchorMin = new Vector2(1f, 0f);
         panelRoot.anchorMax = new Vector2(1f, 1f);
-        panelRoot.pivot = new Vector2(1f, 1f);
-        panelRoot.sizeDelta = new Vector2(PanelWidth, 650f);
+        panelRoot.pivot = new Vector2(1f, 0.5f);
         currentPosX = HiddenPosX;
         targetPosX = HiddenPosX;
-        panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+        panelRoot.offsetMin = new Vector2(currentPosX - PanelWidth, 232f);
+        panelRoot.offsetMax = new Vector2(currentPosX, -148f);
 
         Image bg = UITheme.ApplyPanelStyle(panelRoot.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         bg.raycastTarget = true;
 
         VerticalLayoutGroup vlg = panelRoot.gameObject.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(18, 18, 16, 16);
-        vlg.spacing = 10f;
+        vlg.padding = new RectOffset(16, 16, 14, 14);
+        vlg.spacing = 8f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
 
-        // Header
+        // Header with Ship Portrait
         RectTransform hdr = UITheme.CreateRect("Header", panelRoot);
-        hdr.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+        hdr.gameObject.AddComponent<LayoutElement>().preferredHeight = 52f;
         HorizontalLayoutGroup hhlg = hdr.gameObject.AddComponent<HorizontalLayoutGroup>();
-        hhlg.spacing = 8f;
+        hhlg.spacing = 10f;
+        hhlg.childAlignment = TextAnchor.MiddleLeft;
         hhlg.childControlWidth = true;
         hhlg.childControlHeight = true;
+        hhlg.childForceExpandWidth = false;
+
+        RectTransform portBox = UITheme.CreateRect("ShipPortrait", hdr);
+        LayoutElement pLE = portBox.gameObject.AddComponent<LayoutElement>();
+        pLE.preferredWidth = 48f;
+        pLE.minWidth = 48f;
+        pLE.preferredHeight = 48f;
+        UITheme.ApplyPanelStyle(portBox.gameObject, UITheme.PanelBgDeep, UITheme.BorderGoldSoft, true);
+        RectTransform pImgRT = UITheme.CreateRect("Img", portBox);
+        pImgRT.anchorMin = Vector2.zero;
+        pImgRT.anchorMax = Vector2.one;
+        pImgRT.offsetMin = new Vector2(4f, 4f);
+        pImgRT.offsetMax = new Vector2(-4f, -4f);
+        portraitImage = pImgRT.gameObject.AddComponent<Image>();
+        portraitImage.preserveAspect = true;
+        portraitImage.raycastTarget = false;
 
         RectTransform titleCol = UITheme.CreateRect("TitleCol", hdr);
         titleCol.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
@@ -204,11 +238,14 @@ public class ShipCargoUI : MonoBehaviour
         tvlg.childControlWidth = true;
         tvlg.childControlHeight = true;
 
-        txtShipName = UITheme.CreateText(titleCol, "ShipName", "Schiff", 20f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-        txtShipRole = UITheme.CreateText(titleCol, "ShipRole", "Handelsschiff", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        txtShipName = UITheme.CreateText(titleCol, "ShipName", "Schiff", 18.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        txtShipRole = UITheme.CreateText(titleCol, "ShipRole", "Handelsschiff", 12.5f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
 
-        Button closeBtn = UITheme.CreateButton(hdr, "Close", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 15f, HideShipUI);
-        closeBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 34f;
+        Button closeBtn = UITheme.CreateButton(hdr, "Close", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 14f, HideShipUI);
+        LayoutElement cLE = closeBtn.gameObject.AddComponent<LayoutElement>();
+        cLE.preferredWidth = 34f;
+        cLE.minWidth = 34f;
+        cLE.preferredHeight = 34f;
 
         // HP Bar
         RectTransform hpBg = UITheme.CreateRect("ShipHPBG", panelRoot);
@@ -232,18 +269,42 @@ public class ShipCargoUI : MonoBehaviour
         txtHP.rectTransform.offsetMin = Vector2.zero;
         txtHP.rectTransform.offsetMax = Vector2.zero;
 
-        // Crew & Capacity
-        txtCrewStatus = UITheme.CreateText(panelRoot, "Crew", "Besatzung: Bereit", 13f, UITheme.TextPositive, TextAlignmentOptions.MidlineLeft);
-        txtCrewStatus.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+        // Construction Progress Bar (shown only while unbuilt!)
+        RectTransform progBox = UITheme.CreateRect("BuildProgBox", panelRoot);
+        buildProgBoxGO = progBox.gameObject;
+        progBox.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
+        UITheme.ApplyPanelStyle(progBox.gameObject, UITheme.PanelBgDeep, UITheme.BorderGoldSoft, true);
 
-        txtCapacity = UITheme.CreateText(panelRoot, "Capacity", "Laderaum: 0 / 8 Slots (Klick auf Slot = Entladen)", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
-        txtCapacity.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+        RectTransform bpFillRT = UITheme.CreateRect("Fill", progBox);
+        bpFillRT.anchorMin = Vector2.zero;
+        bpFillRT.anchorMax = Vector2.one;
+        bpFillRT.offsetMin = new Vector2(2f, 2f);
+        bpFillRT.offsetMax = new Vector2(-2f, -2f);
+        buildProgFill = bpFillRT.gameObject.AddComponent<Image>();
+        buildProgFill.sprite = UITheme.GlossyBarSprite;
+        buildProgFill.type = Image.Type.Filled;
+        buildProgFill.fillMethod = Image.FillMethod.Horizontal;
+        buildProgFill.color = UITheme.AccentBlueHi;
+
+        txtBuildProg = UITheme.CreateText(progBox, "Lbl", "Im Bau: 0%", 12f, UITheme.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
+        txtBuildProg.rectTransform.anchorMin = Vector2.zero;
+        txtBuildProg.rectTransform.anchorMax = Vector2.one;
+        txtBuildProg.rectTransform.offsetMin = Vector2.zero;
+        txtBuildProg.rectTransform.offsetMax = Vector2.zero;
+
+        // Crew & Capacity
+        txtCrewStatus = UITheme.CreateText(panelRoot, "Crew", "Besatzung: Bereit", 12.5f, UITheme.TextPositive, TextAlignmentOptions.MidlineLeft);
+        txtCrewStatus.gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
+
+        txtCapacity = UITheme.CreateText(panelRoot, "Capacity", "Laderaum: 0 / 8 Slots", 12.5f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        txtCapacity.gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
 
         // Cargo Grid inside ScrollRect
         RectTransform gridScroll = UITheme.CreateRect("CargoScroll", panelRoot);
+        cargoScrollGO = gridScroll.gameObject;
         LayoutElement gridLe = gridScroll.gameObject.AddComponent<LayoutElement>();
         gridLe.flexibleHeight = 1f;
-        gridLe.minHeight = 220f;
+        gridLe.minHeight = 150f;
         UITheme.ApplyPanelStyle(gridScroll.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
         gridScroll.gameObject.AddComponent<RectMask2D>();
 
@@ -258,9 +319,9 @@ public class ShipCargoUI : MonoBehaviour
         slotsContainer.sizeDelta = Vector2.zero;
 
         GridLayoutGroup glg = slotsContainer.gameObject.AddComponent<GridLayoutGroup>();
-        glg.cellSize = new Vector2(88f, 64f);
-        glg.spacing = new Vector2(8f, 8f);
-        glg.padding = new RectOffset(10, 10, 10, 10);
+        glg.cellSize = new Vector2(88f, 66f);
+        glg.spacing = new Vector2(7f, 7f);
+        glg.padding = new RectOffset(9, 9, 9, 9);
         glg.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
         glg.constraintCount = 4;
 
@@ -268,47 +329,54 @@ public class ShipCargoUI : MonoBehaviour
         gsr.viewport = gridScroll;
         gsr.content = slotsContainer;
 
-        // Auto-Board & Load All Nearby Soldiers Row
-        RectTransform autoRow = UITheme.CreateRect("AutoBoardRow", panelRoot);
-        autoRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
+        // Controls Container (hidden while unbuilt)
+        RectTransform ctrlGroup = UITheme.CreateRect("ControlsGroup", panelRoot);
+        controlsGroupGO = ctrlGroup.gameObject;
+        VerticalLayoutGroup cvlg = ctrlGroup.gameObject.AddComponent<VerticalLayoutGroup>();
+        cvlg.spacing = 7f;
+        cvlg.childControlWidth = true;
+        cvlg.childControlHeight = true;
+        cvlg.childForceExpandWidth = true;
+
+        // Auto-Board & Load All Nearby Row
+        RectTransform autoRow = UITheme.CreateRect("AutoBoardRow", ctrlGroup);
+        autoRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
         HorizontalLayoutGroup abhlg = autoRow.gameObject.AddComponent<HorizontalLayoutGroup>();
         abhlg.spacing = 8f;
         abhlg.childControlWidth = true;
         abhlg.childControlHeight = true;
         abhlg.childForceExpandWidth = true;
 
-        btnAutoBoardToggle = UITheme.CreateButton(autoRow, "AutoBoardBtn", "AUTO-EINLADEN: AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f, OnToggleAutoBoardClicked);
+        btnAutoBoardToggle = UITheme.CreateButton(autoRow, "AutoBoardBtn", "AUTO-EINLADEN: AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 11.5f, OnToggleAutoBoardClicked);
         txtAutoBoardToggle = btnAutoBoardToggle.GetComponentInChildren<TextMeshProUGUI>();
-        UITheme.CreateButton(autoRow, "LoadAllNearBtn", "ALLE NAHEN LADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 12f, OnLoadAllNearbyClicked);
+        UITheme.CreateButton(autoRow, "LoadAllNearBtn", "ALLE NAHEN LADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 11.5f, OnLoadAllNearbyClicked);
 
-        // Load Buttons Row (ALL 3: Soldiers, Builders, Material!)
-        RectTransform loadRow = UITheme.CreateRect("LoadButtonsRow", panelRoot);
-        loadRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+        // Load Buttons Row
+        RectTransform loadRow = UITheme.CreateRect("LoadButtonsRow", ctrlGroup);
+        loadRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
         HorizontalLayoutGroup lhlg = loadRow.gameObject.AddComponent<HorizontalLayoutGroup>();
-        lhlg.spacing = 8f;
+        lhlg.spacing = 7f;
         lhlg.childControlWidth = true;
         lhlg.childControlHeight = true;
         lhlg.childForceExpandWidth = true;
 
-        UITheme.CreateButton(loadRow, "LoadSoldiersBtn", "+ Soldaten", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, OpenLoadSoldierModal);
-        UITheme.CreateButton(loadRow, "LoadBuilderBtn", "+ Bauarbeiter", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, OnLoadBuilderClicked);
-        UITheme.CreateButton(loadRow, "LoadMatBtn", "+ Material", UITheme.ButtonGold, UITheme.BorderGold, 13f, OpenLoadMaterialModal);
+        UITheme.CreateButton(loadRow, "LoadSoldiersBtn", "+ Soldaten", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12.5f, OpenLoadSoldierModal);
+        UITheme.CreateButton(loadRow, "LoadBuilderBtn", "+ Bauarbeiter", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12.5f, OnLoadBuilderClicked);
+        UITheme.CreateButton(loadRow, "LoadMatBtn", "+ Material", UITheme.ButtonGold, UITheme.BorderGold, 12.5f, OpenLoadMaterialModal);
 
         // Action Row (Sail + Unload All)
-        RectTransform actRow = UITheme.CreateRect("ActionRow", panelRoot);
-        actRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+        RectTransform actRow = UITheme.CreateRect("ActionRow", ctrlGroup);
+        actRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 42f;
         HorizontalLayoutGroup ahlg = actRow.gameObject.AddComponent<HorizontalLayoutGroup>();
-        ahlg.spacing = 10f;
+        ahlg.spacing = 8f;
         ahlg.childControlWidth = true;
         ahlg.childControlHeight = true;
         ahlg.childForceExpandWidth = true;
 
-        UITheme.CreateButton(actRow, "SailBtn", "SEGELN", UITheme.AccentBlue, UITheme.BorderGold, 15f, OnSailClicked);
-        UITheme.CreateButton(actRow, "UnloadAllBtn", "ALLES AUSLADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 14f, OnUnloadAllClicked);
+        btnSail = UITheme.CreateButton(actRow, "SailBtn", "SEGELN", UITheme.AccentBlue, UITheme.BorderGold, 14.5f, OnSailClicked);
+        UITheme.CreateButton(actRow, "UnloadAllBtn", "ALLES AUSLADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 13.5f, OnUnloadAllClicked);
 
         panelRoot.gameObject.SetActive(false);
-
-        // Build Sub-Modal for Soldier / Material Loading
         BuildSubModal(modalParent);
     }
 
@@ -327,20 +395,24 @@ public class ShipCargoUI : MonoBehaviour
         bgBtn.transition = Selectable.Transition.None;
         bgBtn.onClick.AddListener(HideSubModal);
 
+        subModalAnimator = subModalRoot.AddComponent<UIPanelAnimator>();
+
         RectTransform win = UITheme.CreateRect("SubModalWindow", root);
         win.anchorMin = new Vector2(0.5f, 0.5f);
         win.anchorMax = new Vector2(0.5f, 0.5f);
         win.pivot = new Vector2(0.5f, 0.5f);
-        win.sizeDelta = new Vector2(440f, 420f);
+        win.sizeDelta = new Vector2(468f, 444f);
         Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         winImg.raycastTarget = true;
+        subModalAnimator.windowTarget = win;
 
-        subModalTitle = UITheme.CreateText(win, "SubTitle", "LADEN", 18f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        // Clean title that stops well before the [X] button (zero overlap!)
+        subModalTitle = UITheme.CreateText(win, "SubTitle", "LADEN", 17f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         subModalTitle.rectTransform.anchorMin = new Vector2(0f, 1f);
         subModalTitle.rectTransform.anchorMax = new Vector2(1f, 1f);
-        subModalTitle.rectTransform.pivot = new Vector2(0.5f, 1f);
-        subModalTitle.rectTransform.anchoredPosition = new Vector2(0f, -14f);
-        subModalTitle.rectTransform.sizeDelta = new Vector2(-40f, 28f);
+        subModalTitle.rectTransform.pivot = new Vector2(0f, 1f);
+        subModalTitle.rectTransform.offsetMin = new Vector2(18f, -44f);
+        subModalTitle.rectTransform.offsetMax = new Vector2(-54f, -12f);
 
         Button closeBtn = UITheme.CreateButton(win, "CloseSub", "X", UITheme.ButtonDanger, UITheme.BorderSubtle, 14f, HideSubModal);
         RectTransform cRT = closeBtn.GetComponent<RectTransform>();
@@ -348,14 +420,13 @@ public class ShipCargoUI : MonoBehaviour
         cRT.anchorMax = new Vector2(1f, 1f);
         cRT.pivot = new Vector2(1f, 1f);
         cRT.anchoredPosition = new Vector2(-12f, -12f);
-        cRT.sizeDelta = new Vector2(30f, 30f);
+        cRT.sizeDelta = new Vector2(32f, 32f);
 
-        // Scrollable list inside SubModal (fixes 8-row overflow!)
         RectTransform scrollRT = UITheme.CreateRect("SubScroll", win);
         scrollRT.anchorMin = Vector2.zero;
         scrollRT.anchorMax = Vector2.one;
         scrollRT.offsetMin = new Vector2(16f, 16f);
-        scrollRT.offsetMax = new Vector2(-16f, -52f);
+        scrollRT.offsetMax = new Vector2(-16f, -54f);
         UITheme.ApplyPanelStyle(scrollRT.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
@@ -386,7 +457,8 @@ public class ShipCargoUI : MonoBehaviour
 
     private void HideSubModal()
     {
-        if (subModalRoot != null) subModalRoot.SetActive(false);
+        if (subModalAnimator != null && subModalAnimator.IsShowing) subModalAnimator.HideAnimated();
+        else if (subModalRoot != null) subModalRoot.SetActive(false);
     }
 
     // ── Refresh Logic ────────────────────────────────────────────────────────
@@ -396,20 +468,48 @@ public class ShipCargoUI : MonoBehaviour
         if (currentShip == null) return;
         txtShipName.text = currentShip.GetShipName();
         txtShipRole.text = currentShip.IsMilitaryShip()
-            ? "Kriegsschiff (Kanonen: 28 Dmg, Reichweite 16)"
-            : $"Handelsschiff (Stufe {currentShip.shipLevel})";
+            ? $"Kriegsschiff  ·  Kanonen: {currentShip.CannonDamage} Dmg, Reichw. {currentShip.CannonRange:0}"
+            : $"Handelsschiff  ·  Stufe {currentShip.shipLevel}";
+
+        if (portraitImage != null)
+        {
+            Sprite spr = currentShip.shipLevel >= 3
+                ? SettlementArt.Get(SettlementArt.Tile.Flagship)
+                : (currentShip.shipLevel == 2 ? SettlementArt.Get(SettlementArt.Tile.Brig) : SettlementArt.Get(SettlementArt.Tile.Sloop));
+            portraitImage.sprite = spr ?? UITheme.GetUiIcon("icon_anchor");
+        }
 
         float pct = Mathf.Clamp01((float)currentShip.currentHP / Mathf.Max(1, currentShip.maxHP));
         hpFill.fillAmount = pct;
         hpFill.color = Color.Lerp(UITheme.AccentRedHi, UITheme.AccentGreenHi, pct);
         txtHP.text = $"{currentShip.currentHP} / {currentShip.maxHP} HP";
 
-        txtCrewStatus.text = currentShip.HasCrew()
-            ? "Besatzung: An Bord (Segelbereit)"
-            : "Besatzung: Fehlt! (Benötigt 1 freien Bewohner)";
-        txtCrewStatus.color = currentShip.HasCrew() ? UITheme.TextPositive : UITheme.TextNegative;
+        bool built = currentShip.IsConstructed();
+        BuildingInstance bi = currentShip.GetComponent<BuildingInstance>();
+        if (buildProgBoxGO != null) buildProgBoxGO.SetActive(!built);
+        if (!built && bi != null)
+        {
+            buildProgFill.fillAmount = bi.ConstructionProgress;
+            txtBuildProg.text = $"Schiffsbau: {Mathf.RoundToInt(bi.ConstructionProgress * 100f)}%  ({bi.GetAssignedWorkerCount()} Arbeiter)";
+        }
 
+        if (cargoScrollGO != null) cargoScrollGO.SetActive(built);
+        if (controlsGroupGO != null) controlsGroupGO.SetActive(built);
+
+        txtCrewStatus.text = !built
+            ? "Status: Schiff wird noch am Steg gebaut …"
+            : (currentShip.HasCrew() ? "Besatzung: An Bord (Segelbereit · Rechtsklick auf Wasser)" : "Besatzung: Fehlt! (Benötigt 1 freien Bewohner)");
+        txtCrewStatus.color = !built ? UITheme.TextWarning : (currentShip.HasCrew() ? UITheme.TextPositive : UITheme.TextNegative);
+
+        txtCapacity.gameObject.SetActive(built);
         txtCapacity.text = $"Laderaum: {currentShip.GetUsedSlotCount()} / {currentShip.GetSlotCount()} Slots  (Klick auf Slot = Entladen)";
+
+        if (btnSail != null)
+        {
+            bool canSail = built && currentShip.HasCrew();
+            btnSail.interactable = canSail;
+            UITheme.SetButtonBaseColor(btnSail, canSail ? UITheme.AccentBlue : UITheme.ButtonDisabled);
+        }
 
         if (btnAutoBoardToggle != null && txtAutoBoardToggle != null)
         {
@@ -417,13 +517,18 @@ public class ShipCargoUI : MonoBehaviour
             txtAutoBoardToggle.text = on ? "AUTO-EINLADEN: AN" : "AUTO-EINLADEN: AUS";
             UITheme.SetButtonBaseColor(btnAutoBoardToggle, on ? UITheme.ButtonGold : UITheme.ButtonNeutral);
         }
+
+        if (IsSubModalOpen)
+        {
+            if (subModalShowingMaterials) UpdateMaterialRowsInPlace();
+            else UpdateSoldierRowsInPlace();
+        }
     }
 
     private void OnToggleAutoBoardClicked()
     {
         if (currentShip == null) return;
         currentShip.autoBoardNearbySoldiers = !currentShip.autoBoardNearbySoldiers;
-        AudioManager.Instance?.PlaySelectSound();
         if (currentShip.autoBoardNearbySoldiers)
         {
             currentShip.LoadAllNearbySoldiers(7.5f, silentIfEmpty: true);
@@ -443,6 +548,7 @@ public class ShipCargoUI : MonoBehaviour
     {
         if (currentShip == null || slotsContainer == null) return;
         RefreshHeaderStatsOnly();
+        if (!currentShip.IsConstructed()) return;
 
         for (int i = slotsContainer.childCount - 1; i >= 0; i--)
         {
@@ -454,42 +560,67 @@ public class ShipCargoUI : MonoBehaviour
         {
             int idx = i;
             ShipSlot s = slots[i];
-            string label;
-            Color bg;
-
             if (s.IsEmpty)
             {
-                label = "Leer";
-                bg = UITheme.PanelBg;
+                // Empty lightweight card without UIButtonPolish overhead
+                RectTransform emptyRT = UITheme.CreateRect("EmptySlot_" + idx, slotsContainer);
+                UITheme.ApplyPanelStyle(emptyRT.gameObject, UITheme.PanelBg, new Color(0.32f, 0.38f, 0.48f, 0.35f), true);
+                TextMeshProUGUI eLbl = UITheme.CreateText(emptyRT, "Lbl", "Leer", 11f, UITheme.TextMuted, TextAlignmentOptions.Center);
+                eLbl.rectTransform.anchorMin = Vector2.zero;
+                eLbl.rectTransform.anchorMax = Vector2.one;
+                continue;
             }
-            else if (s.content == ShipSlot.SlotContent.Material)
+
+            Sprite icon;
+            string caption;
+            Color bg;
+
+            if (s.content == ShipSlot.SlotContent.Material)
             {
-                label = $"{s.resourceId}\n<b>x{s.amount}</b>";
+                icon = UITheme.GetResourceIcon(s.resourceId);
+                string shortRes = s.resourceId == "wüstenfrucht" ? "Frucht" : UITheme.GetResourceDisplayName(s.resourceId);
+                caption = $"{shortRes} <b>x{s.amount}</b>";
                 bg = UITheme.ButtonGold;
             }
             else if (s.content == ShipSlot.SlotContent.Builder)
             {
-                label = "Bauarbeiter\n<b>1</b>";
+                icon = UITheme.GetUiIcon("icon_worker");
+                caption = "<b>Bauarbeiter</b>";
                 bg = UITheme.AccentBlue;
             }
             else
             {
-                label = $"{Soldier.GetGermanTypeName(s.soldierType)}\n<b>1</b>";
+                icon = UITheme.GetSoldierIcon(s.soldierType);
+                caption = $"<b>{Soldier.GetGermanTypeName(s.soldierType)}</b>";
                 bg = UITheme.ButtonPrimary;
             }
 
-            Button slotBtn = UITheme.CreateButton(slotsContainer, "Slot_" + idx, label, bg, UITheme.BorderSubtle, 11f, () =>
+            Button slotBtn = UITheme.CreateButton(slotsContainer, "Slot_" + idx, "", bg, UITheme.BorderGoldSoft, 10.5f, () =>
             {
                 if (currentShip != null && !s.IsEmpty)
                 {
                     if (!currentShip.RemoveSlotItem(idx))
                     {
-                        NotificationManager.Instance?.Notify("unload_fail", "Fahre näher an Land, um Einheiten auszuladen!", 3f, NotificationType.Warning);
+                        NotificationManager.Instance?.Notify("unload_fail", "Fahre näher an eine Küste oder einen Steg, um auszuladen!", 3f, NotificationType.Warning);
                         AudioManager.Instance?.PlayErrorSound();
                     }
                 }
             });
-            slotBtn.interactable = !s.IsEmpty;
+
+            VerticalLayoutGroup svlg = slotBtn.gameObject.AddComponent<VerticalLayoutGroup>();
+            svlg.padding = new RectOffset(4, 4, 6, 4);
+            svlg.spacing = 2f;
+            svlg.childAlignment = TextAnchor.MiddleCenter;
+            svlg.childControlWidth = true;
+            svlg.childControlHeight = false;
+
+            if (icon != null) UITheme.CreateIcon(slotBtn.transform, "Icon", icon, 28f);
+            TextMeshProUGUI cLbl = UITheme.CreateText(slotBtn.transform, "Cap", caption, 10.5f, UITheme.TextPrimary, TextAlignmentOptions.Center);
+            cLbl.enableAutoSizing = true;
+            cLbl.fontSizeMin = 8.5f;
+            cLbl.fontSizeMax = 10.5f;
+            cLbl.textWrappingMode = TextWrappingModes.NoWrap;
+            cLbl.gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
         }
     }
 
@@ -504,18 +635,88 @@ public class ShipCargoUI : MonoBehaviour
     private void OpenLoadSoldierModal()
     {
         if (currentShip == null || subModalRoot == null) return;
+        subModalShowingMaterials = false;
         ClearSubModal();
+        soldierRows.Clear();
         subModalTitle.text = "SOLDATEN AN BORD NEHMEN";
 
         SoldierType[] types = { SoldierType.Spear, SoldierType.Shield, SoldierType.Sword, SoldierType.Bow };
         foreach (SoldierType t in types)
         {
             SoldierType captured = t;
-            Button btn = UITheme.CreateButton(subModalContent, "LoadSol_" + t, $"+1 {Soldier.GetGermanTypeName(t)} laden", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 14f, () =>
+            Button btn = UITheme.CreateButton(subModalContent, "LoadSol_" + t, "", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 13.5f, () =>
             {
                 if (currentShip != null && currentShip.TryLoadSoldier(captured))
                 {
                     RefreshAll();
+                    UpdateSoldierRowsInPlace();
+                }
+                else
+                {
+                    AudioManager.Instance?.PlayErrorSound();
+                }
+            });
+            btn.gameObject.AddComponent<LayoutElement>().preferredHeight = 48f;
+            HorizontalLayoutGroup hlg = btn.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.padding = new RectOffset(12, 12, 6, 6);
+            hlg.spacing = 12f;
+            hlg.childAlignment = TextAnchor.MiddleLeft;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = false;
+
+            UITheme.CreateIcon(btn.transform, "Icon", UITheme.GetSoldierIcon(t), 30f);
+            TextMeshProUGUI lbl = UITheme.CreateText(btn.transform, "Lbl", "", 13.5f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            lbl.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+            soldierRows[t] = (btn, lbl);
+        }
+
+        UpdateSoldierRowsInPlace();
+        subModalAnimator.ShowAnimated();
+    }
+
+    private void UpdateSoldierRowsInPlace()
+    {
+        if (currentShip == null) return;
+        bool hasSlot = currentShip.GetFreeSlotCount() > 0;
+        foreach (var kvp in soldierRows)
+        {
+            int near = currentShip.CountNearbySoldiers(kvp.Key, 35f);
+            bool ok = hasSlot && near > 0;
+            kvp.Value.btn.interactable = ok;
+            UITheme.SetButtonBaseColor(kvp.Value.btn, ok ? UITheme.ButtonPrimary : UITheme.ButtonDisabled);
+            kvp.Value.lbl.text = $"+1 {Soldier.GetGermanTypeName(kvp.Key)}   <color=#CBD5E1>({near} in Nähe)</color>";
+        }
+    }
+
+    private void OpenLoadMaterialModal()
+    {
+        if (currentShip == null || subModalRoot == null || Player_UI.Instance == null) return;
+        subModalShowingMaterials = true;
+        ClearSubModal();
+        materialRows.Clear();
+        subModalTitle.text = "ROHSTOFFE VERLADEN (bis 16 / Slot)";
+
+        string[] resources = { "holz", "stein", "eisen", "gold", "weizen", "fleisch", "wüstenfrucht" };
+        foreach (string resId in resources)
+        {
+            string captured = resId;
+            Button btn = UITheme.CreateButton(subModalContent, "LoadMat_" + resId, "", UITheme.ButtonGold, UITheme.BorderGoldSoft, 13.5f, () =>
+            {
+                if (currentShip == null || ResourceManager.Instance == null || Player_UI.Instance == null) return;
+                if (!currentShip.IsNearFriendlyCoastOrPier())
+                {
+                    NotificationManager.Instance?.Notify("load_coast", "Schiff muss an einer eigenen Küste oder einem Steg liegen!", 3f, NotificationType.Warning);
+                    AudioManager.Instance?.PlayErrorSound();
+                    return;
+                }
+                int curStock = Player_UI.Instance.GetResource(captured);
+                int toLoad = Mathf.Min(curStock, Mathf.Min(16, currentShip.GetFreeCargoSpaceFor(captured)));
+                int loaded = currentShip.LoadMaterialUpTo(captured, toLoad);
+                if (loaded > 0)
+                {
+                    ResourceManager.Instance.SpendResource(captured, loaded);
+                    UpdateMaterialRowsInPlace();
                 }
                 else
                 {
@@ -523,72 +724,57 @@ public class ShipCargoUI : MonoBehaviour
                 }
             });
             btn.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+            HorizontalLayoutGroup hlg = btn.gameObject.AddComponent<HorizontalLayoutGroup>();
+            hlg.padding = new RectOffset(12, 12, 6, 6);
+            hlg.spacing = 12f;
+            hlg.childAlignment = TextAnchor.MiddleLeft;
+            hlg.childControlWidth = true;
+            hlg.childControlHeight = true;
+            hlg.childForceExpandWidth = false;
+
+            UITheme.CreateIcon(btn.transform, "Icon", UITheme.GetResourceIcon(resId), 26f);
+            TextMeshProUGUI lbl = UITheme.CreateText(btn.transform, "Lbl", "", 13.5f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            lbl.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+            materialRows[resId] = (btn, lbl);
         }
 
-        subModalRoot.SetActive(true);
+        UpdateMaterialRowsInPlace();
+        subModalAnimator.ShowAnimated();
     }
 
-    private void OpenLoadMaterialModal()
+    // Updates in-place so ScrollRect position NEVER jumps back to the top!
+    private void UpdateMaterialRowsInPlace()
     {
-        if (currentShip == null || subModalRoot == null || Player_UI.Instance == null) return;
-        ClearSubModal();
-        subModalTitle.text = "ROHSTOFFE VERLADEN (bis 16 pro Slot)";
-
-        (string id, string name)[] resources =
+        if (currentShip == null || Player_UI.Instance == null) return;
+        foreach (var kvp in materialRows)
         {
-            ("holz", "Holz"),
-            ("stein", "Stein"),
-            ("eisen", "Eisen"),
-            ("gold", "Gold"),
-            ("weizen", "Weizen"),
-            ("fleisch", "Fleisch"),
-            ("wüstenfrucht", "Wüstenfrucht")
-        };
-
-        foreach (var res in resources)
-        {
-            string resId = res.id;
+            string resId = kvp.Key;
             int stock = Player_UI.Instance.GetResource(resId);
             int maxLoadable = Mathf.Min(stock, Mathf.Min(16, currentShip.GetFreeCargoSpaceFor(resId)));
-
-            Button btn = UITheme.CreateButton(subModalContent, "LoadMat_" + resId,
-                $"{res.name}  (Vorrat: {stock})   ->   +{Mathf.Max(0, maxLoadable)} laden",
-                maxLoadable > 0 ? UITheme.ButtonGold : UITheme.ButtonDisabled,
-                UITheme.BorderGoldSoft, 14f, () =>
-                {
-                    if (currentShip == null || ResourceManager.Instance == null) return;
-                    int curStock = Player_UI.Instance.GetResource(resId);
-                    int toLoad = Mathf.Min(curStock, Mathf.Min(16, currentShip.GetFreeCargoSpaceFor(resId)));
-                    int loaded = currentShip.LoadMaterialUpTo(resId, toLoad);
-                    if (loaded > 0)
-                    {
-                        ResourceManager.Instance.SpendResource(resId, loaded);
-                        OpenLoadMaterialModal();
-                    }
-                    else
-                    {
-                        AudioManager.Instance?.PlayErrorSound();
-                    }
-                });
-            btn.interactable = maxLoadable > 0;
-            btn.gameObject.AddComponent<LayoutElement>().preferredHeight = 42f;
+            kvp.Value.btn.interactable = maxLoadable > 0;
+            UITheme.SetButtonBaseColor(kvp.Value.btn, maxLoadable > 0 ? UITheme.ButtonGold : UITheme.ButtonDisabled);
+            kvp.Value.lbl.text = $"{UITheme.GetResourceDisplayName(resId)}  <color=#CBD5E1>(Vorrat: {stock})</color>   ·   +{Mathf.Max(0, maxLoadable)} laden";
         }
-
-        subModalRoot.SetActive(true);
     }
 
     private void ClearSubModal()
     {
         for (int i = subModalContent.childCount - 1; i >= 0; i--)
-        {
             Destroy(subModalContent.GetChild(i).gameObject);
-        }
     }
 
     private void OnSailClicked()
     {
         if (currentShip == null || ShipSailingMode.Instance == null) return;
-        ShipSailingMode.Instance.EnableSailingMode(currentShip);
+        if (!currentShip.IsConstructed() || !currentShip.HasCrew())
+        {
+            NotificationManager.Instance?.Notify("sail_no_crew", "Schiff benötigt eine fertige Hülle und Besatzung zum Segeln!", 3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return;
+        }
+        Ship target = currentShip;
+        HideShipUI();
+        ShipSailingMode.Instance.EnableSailingMode(target);
     }
 
     private void OnUnloadAllClicked()

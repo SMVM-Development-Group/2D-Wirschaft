@@ -84,7 +84,7 @@ public class TestModeBootstrap : MonoBehaviour
         rt.anchorMin = new Vector2(0f, 0f);
         rt.anchorMax = new Vector2(0f, 0f);
         rt.pivot = new Vector2(0f, 0f);
-        rt.anchoredPosition = new Vector2(16f, 66f);
+        rt.anchoredPosition = new Vector2(16f, 348f);
         rt.sizeDelta = new Vector2(310f, 78f);
 
         Image bg = UITheme.ApplyPanelStyle(overlayGO, UITheme.PanelBg, UITheme.BorderGoldSoft, true);

@@ -49,14 +49,15 @@ public class DefenseTower : MonoBehaviour
         Transform best = null;
         float bestDist = float.MaxValue;
 
-        // 1. Hostile Soldiers (highest priority)
+        // 1. Hostile Soldiers (highest priority, respects Fog of War & embarked state!)
         for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
             Soldier s = Soldier.ActiveSoldiers[i];
-            if (s == null || !s.gameObject.activeInHierarchy || s.IsDead) continue;
+            if (s == null || !s.gameObject.activeInHierarchy || s.IsDead || s.isEmbarked) continue;
             if (s.ownerActorNumber == building.ownerActorNumber) continue;
+            if (!FogProjector.IsVisible(s.Position2D)) continue;
 
-            float d = Vector2.Distance(transform.position, s.Position2D);
+            float d = building.DistanceToFootprint(s.Position2D);
             if (d <= range && d < bestDist)
             {
                 bestDist = d;
@@ -65,14 +66,15 @@ public class DefenseTower : MonoBehaviour
         }
         if (best != null) return best;
 
-        // 2. Hostile Ships (uses static Ship.ActiveShips — zero FindObjectsByType!)
+        // 2. Hostile Ships (respects Fog of War & living HP!)
         for (int i = 0; i < Ship.ActiveShips.Count; i++)
         {
             Ship ship = Ship.ActiveShips[i];
-            if (ship == null || !ship.gameObject.activeInHierarchy) continue;
+            if (ship == null || !ship.gameObject.activeInHierarchy || ship.currentHP <= 0) continue;
             if (ship.ownerActorNumber == building.ownerActorNumber) continue;
+            if (!FogProjector.IsVisible(ship.transform.position)) continue;
 
-            float d = Vector2.Distance(transform.position, ship.transform.position);
+            float d = building.DistanceToFootprint(ship.transform.position);
             if (d <= range && d < bestDist)
             {
                 bestDist = d;
@@ -105,6 +107,8 @@ public class DefenseTower : MonoBehaviour
             }
         }, isCannon: false, isFireBolt: true);
 
+        CombatVFX.SpawnTowerMuzzleFlash(start, end);
+        building.PlayPlacementBounce();
         AudioManager.Instance?.PlayBowSound(transform.position);
 
         if (PhotonNetwork.InRoom)
@@ -132,7 +136,7 @@ public class DefenseTower : MonoBehaviour
         circleObject.transform.localPosition = new Vector3(0f, 0f, -0.08f);
 
         rangeCircle = circleObject.AddComponent<LineRenderer>();
-        rangeCircleMat = new Material(Shader.Find("Sprites/Default"));
+        rangeCircleMat = new Material(UITheme.FindSafeShader("Sprites/Default", "Unlit/Color"));
         rangeCircle.material = rangeCircleMat;
         rangeCircle.useWorldSpace = true;
         rangeCircle.loop = true;

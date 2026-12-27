@@ -1,5 +1,9 @@
 using UnityEngine;
 
+/// <summary>
+/// Spatial RTS Audio Manager with multi-voice cue pooling, proper zoom attenuation,
+/// full clip variety, and clean Voyage loading silence (eliminates double surf/birds!).
+/// </summary>
 public class AudioManager : MonoBehaviour
 {
     public static AudioManager Instance { get; private set; }
@@ -7,30 +11,30 @@ public class AudioManager : MonoBehaviour
     public float AmbientVolume { get; private set; } = 0.65f;
     public float SfxVolume { get; private set; } = 0.90f;
 
-    // One independent voice per family. Repeated events never stack or retune an active clip.
     private enum Cue { Work, Place, Complete, Production, Cargo, Demolition, Melee, Bow, Cannon, Recruit, Count }
     private sealed class Voice
     {
         public AudioSource source;
         public Vector2 position;
-        public float radius, gain, nextTime;
+        public float radius, gain;
     }
-    private readonly Voice[] voices = new Voice[(int)Cue.Count];
+
+    private const int VoicesPerCue = 3;
+    private readonly Voice[,] voicePool = new Voice[(int)Cue.Count, VoicesPerCue];
+    private readonly float[] cueNextTime = new float[(int)Cue.Count];
     private readonly System.Random variation = new System.Random();
+
     private Camera mainCam;
     private AudioSource birds, people, sea, click, message, error;
-    private AudioClip hammerA, hammerB, timber, steel, rubble, bow, cannon, coins, notification;
+    private AudioClip hammerA, hammerB, multiHammer, timber, woodHit, steel, rubble, demolishFall, bow, cannon, coins, notification, selectClip;
     private float nextCheck, water, crowd, nextClick, nextMessage, nextError;
     private int clickFrame = -1, feedbackFrame = -1;
+    private bool initialized;
     private float Effects => MasterVolume * SfxVolume;
 
     private void Awake()
     {
-        if (Instance != null && Instance != this)
-        {
-            Destroy(gameObject);
-            return;
-        }
+        if (Instance != null && Instance != this) { Destroy(gameObject); return; }
         Instance = this;
         MasterVolume = PlayerPrefs.GetFloat("Audio_Master", 0.85f);
         AmbientVolume = PlayerPrefs.GetFloat("Audio_Ambient", 0.65f);
@@ -66,23 +70,32 @@ public class AudioManager : MonoBehaviour
         mainCam = Camera.main;
         hammerA = Load("hammerA");
         hammerB = Load("hammerB");
+        multiHammer = Load("multiplehammerhit") ?? hammerA;
         timber = Load("timber");
+        woodHit = Load("woodhit") ?? timber;
         steel = Load("stealhammer");
         rubble = Load("rubble");
+        demolishFall = Load("abrissbotablegen") ?? rubble;
         bow = Load("bow");
         cannon = Load("cannon");
         coins = Load("coins");
         notification = Load("notification");
+        selectClip = Load("select") ?? Load("click");
+
         birds = Source("Birds", Load("outsideandbird"));
         people = Source("People", Load("nearpeople"));
         sea = Source("Sea", Load("surf"));
         click = Source("Click");
-        click.clip = Load("click");
+        click.clip = selectClip;
         error = Source("Error");
-        error.clip = timber;
+        error.clip = woodHit;
         message = Source("Message");
-        for (int i = 0; i < voices.Length; i++)
-            voices[i] = new Voice { source = Source(((Cue)i).ToString()) };
+
+        for (int c = 0; c < (int)Cue.Count; c++)
+            for (int k = 0; k < VoicesPerCue; k++)
+                voicePool[c, k] = new Voice { source = Source($"{(Cue)c}_{k}") };
+
+        initialized = true;
     }
 
     public void SetVolumes(float master, float ambient, float sfx)
@@ -93,6 +106,7 @@ public class AudioManager : MonoBehaviour
         PlayerPrefs.SetFloat("Audio_Master", MasterVolume);
         PlayerPrefs.SetFloat("Audio_Ambient", AmbientVolume);
         PlayerPrefs.SetFloat("Audio_SFX", SfxVolume);
+        PlayerPrefs.Save();
     }
 
     public void PlaySelectSound() => clickFrame = Time.frameCount;
@@ -100,110 +114,133 @@ public class AudioManager : MonoBehaviour
     public void PlayErrorSound()
     {
         feedbackFrame = Time.frameCount;
-        if (error == null || Time.unscaledTime < nextError || Effects <= 0f) return;
-        nextError = Time.unscaledTime + 0.55f;
-        error.pitch = 0.74f;
+        if (!initialized || error == null || Time.unscaledTime < nextError || Effects <= 0f) return;
+        nextError = Time.unscaledTime + 0.45f;
+        error.pitch = 0.76f;
         error.Play();
     }
 
     public void PlayNotificationSound(string key, NotificationType type)
     {
-        if (type == NotificationType.Warning)
-        {
-            PlayErrorSound();
-            return;
-        }
+        if (!initialized) return;
+        if (type == NotificationType.Warning) { PlayErrorSound(); return; }
         feedbackFrame = Time.frameCount;
         if (message == null || Effects <= 0f) return;
         bool trade = key == "trade_bought" || key == "trade_sold" || key == "trade_created";
         if (!trade && Time.unscaledTime < nextMessage) return;
         if (trade && message.clip == coins && message.isPlaying) return;
-        nextMessage = Time.unscaledTime + 1.4f;
+        nextMessage = Time.unscaledTime + 1.2f;
         message.clip = trade ? coins : notification;
-        message.pitch = type == NotificationType.Combat ? 0.82f : type == NotificationType.Success ? 1.08f : 1f;
+        message.pitch = type == NotificationType.Combat ? 0.84f : type == NotificationType.Success ? 1.10f : 1f;
         message.Play();
     }
 
+    // Generous audible radii so default zoom (20–40) hears the living world clearly!
     public void PlayConstructionSound(Vector3 p) =>
-        Play(Cue.Work, variation.Next(2) == 0 ? hammerA : hammerB, p, 12f, 0.14f, 2.8f);
-    public void PlayPlacementSound(Vector3 p) => Play(Cue.Place, timber, p, 17f, 0.41f, 0.32f, 1.16f);
-    public void PlayCompleteSound(Vector3 p) => Play(Cue.Complete, steel, p, 15f, 0.22f, 1.6f, 1.25f);
-    public void PlayCargoSound(Vector3 p) => Play(Cue.Cargo, timber, p, 14f, 0.38f, 0.9f, 0.87f);
-    public void PlayRecruitSound(Vector3 p) => Play(Cue.Recruit, steel, p, 13f, 0.2f, 2f, 0.81f);
-    public void PlayDemolishSound(Vector3 p) => Play(Cue.Demolition, rubble, p, 23f, 0.16f, 0.9f);
-    public void PlayMeleeSound(Vector3 p) => Play(Cue.Melee, steel, p, 17f, 0.23f, 0.24f);
-    public void PlayBowSound(Vector3 p) => Play(Cue.Bow, bow, p, 16f, 0.25f, 0.2f);
-    public void PlayCannonSound(Vector3 p) => Play(Cue.Cannon, cannon, p, 34f, 0.48f, 0.65f);
+        Play(Cue.Work, variation.Next(3) == 0 ? multiHammer : (variation.Next(2) == 0 ? hammerA : hammerB), p, 24f, 0.18f, 1.8f);
+    public void PlayPlacementSound(Vector3 p) => Play(Cue.Place, timber, p, 34f, 0.44f, 0.18f, 1.14f);
+    public void PlayCompleteSound(Vector3 p) => Play(Cue.Complete, steel, p, 32f, 0.28f, 0.9f, 1.26f);
+    public void PlayCargoSound(Vector3 p) => Play(Cue.Cargo, woodHit, p, 28f, 0.36f, 0.45f, 0.92f);
+    public void PlayRecruitSound(Vector3 p) => Play(Cue.Recruit, steel, p, 28f, 0.24f, 0.9f, 0.86f);
+    public void PlayDemolishSound(Vector3 p) => Play(Cue.Demolition, variation.Next(2) == 0 ? rubble : demolishFall, p, 38f, 0.26f, 0.45f);
+    public void PlayMeleeSound(Vector3 p) => Play(Cue.Melee, steel, p, 30f, 0.26f, 0.10f);
+    public void PlayBowSound(Vector3 p) => Play(Cue.Bow, bow, p, 32f, 0.28f, 0.09f);
+    public void PlayCannonSound(Vector3 p) => Play(Cue.Cannon, cannon, p, 52f, 0.52f, 0.18f);
 
     public void PlayProductionSound(Vector3 p, string resource)
     {
         bool metal = resource == "eisen" || resource == "gold" || resource == "stein";
-        Play(Cue.Production, metal ? steel : timber, p, 9f, metal ? 0.1f : 0.19f, 4f, 0.94f);
+        Play(Cue.Production, metal ? steel : woodHit, p, 20f, metal ? 0.12f : 0.18f, 3.2f, 0.96f);
     }
 
     private void Play(Cue cue, AudioClip clip, Vector2 position, float radius, float gain, float interval, float pitch = 1f)
     {
-        Voice v = voices[(int)cue];
-        if (v == null || mainCam == null || clip == null || Effects <= 0f ||
-            Time.unscaledTime < v.nextTime || v.source.isPlaying) return;
+        if (!initialized || mainCam == null || clip == null || Effects <= 0f || Voyage.Loading) return;
+        int cIdx = (int)cue;
+        if (Time.unscaledTime < cueNextTime[cIdx]) return;
 
-        v.position = position;
-        v.radius = radius;
-        v.gain = gain;
-        if (!Mix(v)) return;
-        v.nextTime = Time.unscaledTime + interval;
-        v.source.clip = clip;
-        v.source.pitch = pitch * (0.93f + 0.14f * (float)variation.NextDouble());
-        v.source.Play();
+        // Pick first idle voice in the pool for this cue family
+        Voice freeVoice = null;
+        for (int k = 0; k < VoicesPerCue; k++)
+        {
+            Voice candidate = voicePool[cIdx, k];
+            if (candidate != null && candidate.source != null && !candidate.source.isPlaying)
+            {
+                freeVoice = candidate;
+                break;
+            }
+        }
+        if (freeVoice == null) return;
+
+        freeVoice.position = position;
+        freeVoice.radius = radius;
+        freeVoice.gain = gain;
+        if (!Mix(freeVoice)) return;
+
+        cueNextTime[cIdx] = Time.unscaledTime + interval;
+        freeVoice.source.clip = clip;
+        freeVoice.source.pitch = pitch * (0.93f + 0.14f * (float)variation.NextDouble());
+        freeVoice.source.Play();
     }
 
-    // Orthographic XY camera: fade at both the viewport edge and the physical hearing limit.
+    // Smooth RTS orthographic spatial mixing that stays crisp and audible at normal strategy zoom (15–48)!
     private bool Mix(Voice v)
     {
         Vector2 delta = v.position - (Vector2)mainCam.transform.position;
         float zoom = Mathf.Max(0.01f, mainCam.orthographicSize);
         float x = delta.x / (zoom * mainCam.aspect);
         float edge = Mathf.Max(Mathf.Abs(x), Mathf.Abs(delta.y) / zoom);
-        float distance = Mathf.Max(delta.magnitude / v.radius, edge);
-        float proximity = 1f - Mathf.SmoothStep(0f, 1f, distance);
-        float detail = 1f - Mathf.InverseLerp(v.radius * 0.65f, v.radius * 2f, zoom);
-        v.source.panStereo = Mathf.Clamp(x * 0.65f, -0.65f, 0.65f);
+        float distance = Mathf.Max(delta.magnitude / Mathf.Max(v.radius, zoom * 1.15f), edge * 0.88f);
+        float proximity = 1f - Mathf.SmoothStep(0f, 1.15f, distance);
+        float detail = Mathf.Lerp(1f, 0.32f, Mathf.InverseLerp(22f, 88f, zoom));
+        v.source.panStereo = Mathf.Clamp(x * 0.62f, -0.62f, 0.62f);
         v.source.volume = v.gain * Effects * proximity * detail;
-        return v.source.volume > 0.0001f;
+        return v.source.volume > 0.001f;
     }
 
     private void LateUpdate()
     {
+        if (!initialized) return;
         if (mainCam == null) mainCam = Camera.main;
-        click.volume = 0.32f * Effects;
-        error.volume = 0.48f * Effects;
-        message.volume = (message.clip == coins ? 0.36f : 0.57f) * Effects;
-        // A button and its action can both request a click in the same frame.
+
+        click.volume = 0.30f * Effects;
+        error.volume = 0.44f * Effects;
+        message.volume = (message.clip == coins ? 0.36f : 0.54f) * Effects;
+
         if (clickFrame == Time.frameCount && feedbackFrame != clickFrame && Time.unscaledTime >= nextClick && Effects > 0f)
         {
-            nextClick = Time.unscaledTime + 0.09f;
+            nextClick = Time.unscaledTime + 0.08f;
             click.pitch = 0.97f + 0.06f * (float)variation.NextDouble();
             click.Play();
         }
-        foreach (var v in voices)
-            if (v.source.isPlaying && (mainCam == null || !Mix(v))) v.source.Stop();
+
+        for (int c = 0; c < (int)Cue.Count; c++)
+            for (int k = 0; k < VoicesPerCue; k++)
+            {
+                Voice v = voicePool[c, k];
+                if (v != null && v.source.isPlaying && (mainCam == null || !Mix(v)))
+                    v.source.Stop();
+            }
 
         if (Time.unscaledTime >= nextCheck)
         {
             nextCheck = Time.unscaledTime + 0.25f;
             SampleEnvironment();
         }
-        float ambient = mainCam == null ? 0f : MasterVolume * AmbientVolume;
+
+        // Mute GameScene ambience while Voyage's own harbor surf/birds are still playing!
+        float ambient = (mainCam == null || Voyage.Loading) ? 0f : MasterVolume * AmbientVolume;
         bool night = DayNightManager.Instance != null && DayNightManager.Instance.IsNight();
-        Fade(birds, ambient * (night ? 0.07f : 0.75f) * (1f - water));
-        Fade(sea, ambient * 0.105f * water);
+        Fade(birds, ambient * (night ? 0.07f : 0.72f) * (1f - water));
+        Fade(sea, ambient * 0.11f * water);
         Fade(people, ambient * 0.38f * crowd);
     }
 
     private void Fade(AudioSource source, float target)
     {
+        if (source == null) return;
         source.volume = Mathf.Lerp(source.volume, target, 1f - Mathf.Exp(-3f * Time.unscaledDeltaTime));
-        if (Mathf.Abs(source.volume - target) < 0.0005f || MasterVolume * AmbientVolume == 0f)
+        if (Mathf.Abs(source.volume - target) < 0.0005f || target == 0f && source.volume < 0.002f)
             source.volume = target;
     }
 
@@ -217,11 +254,14 @@ public class AudioManager : MonoBehaviour
         {
             for (int x = -1; x <= 1; x++)
                 for (int y = -1; y <= 1; y++)
-                    if (!IslandManager.IsLand(center + new Vector2(x * mainCam.aspect, y) * zoom * 0.55f))
+                {
+                    Vector2 sample = center + new Vector2(x * mainCam.aspect, y) * zoom * 0.55f;
+                    if (!IslandManager.IsLand(sample) || IslandManager.IsLake(sample))
                         water += 1f / 9f;
+                }
         }
-        if (zoom >= 18f) return;
-        float radius = Mathf.Min(10f, zoom);
+        if (zoom >= 38f) return;
+        float radius = Mathf.Min(16f, zoom);
         int count = 0;
         var list = VillagerManager.Instance?.ActiveVillagers;
         if (list != null)
@@ -234,9 +274,9 @@ public class AudioManager : MonoBehaviour
         for (int i = 0; i < Soldier.ActiveSoldiers.Count && count < 5; i++)
         {
             var soldier = Soldier.ActiveSoldiers[i];
-            if (soldier != null && soldier.IsOwnedByLocalPlayer && !soldier.IsDead &&
+            if (soldier != null && soldier.IsOwnedByLocalPlayer && !soldier.IsDead && !soldier.isEmbarked &&
                 soldier.gameObject.activeInHierarchy && (soldier.Position2D - center).sqrMagnitude < radius * radius) count++;
         }
-        crowd = count * 0.2f * (1f - Mathf.InverseLerp(8f, 18f, zoom));
+        crowd = count * 0.2f * (1f - Mathf.InverseLerp(12f, 38f, zoom));
     }
 }

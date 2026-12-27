@@ -130,7 +130,7 @@ GameObject:
   - component: {fileID: 281465909}
   - component: {fileID: 281465908}
   m_Layer: 0
-  m_Name: 'FogProjector '
+  m_Name: FogProjector
   m_TagString: Untagged
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -258,7 +258,6 @@ GameObject:
   - component: {fileID: 788347633}
   - component: {fileID: 788347637}
   - component: {fileID: 788347636}
-  - component: {fileID: 788347638}
   - component: {fileID: 820119593}
   m_Layer: 0
   m_Name: Main Camera
@@ -403,18 +402,6 @@ MonoBehaviour:
     m_VarianceClampScale: 0.9
     m_ContrastAdaptiveSharpening: 0
   m_Version: 2
---- !u!114 &788347638
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 788347632}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 0}
-  m_Name: 
-  m_EditorClassIdentifier: 
 --- !u!1 &820119592
 GameObject:
   m_ObjectHideFlags: 0
@@ -424,9 +411,7 @@ GameObject:
   serializedVersion: 6
   m_Component:
   - component: {fileID: 820119594}
-  - component: {fileID: 820119595}
   - component: {fileID: 820119596}
-  - component: {fileID: 978000678}
   m_Layer: 0
   m_Name: BuildingManager
   m_TagString: Untagged
@@ -538,7 +523,7 @@ MonoBehaviour:
   - id: viehhof
     displayName: Viehhof
     icon: {fileID: 21300000, guid: 675e0c2c7979526428efe84cc66b9ab1, type: 3}
-    categoryId: andere
+    categoryId: ressourcen
     buildingData: {fileID: 11400000, guid: 30a353ecb34d81845b728455398c5d02, type: 2}
   - id: steg
     displayName: Steg
@@ -549,17 +534,17 @@ MonoBehaviour:
     displayName: Kleines Schiff
     icon: {fileID: 21300000, guid: 257286d46bd3cbf4ebfcb0e67f88cf9f, type: 3}
     categoryId: andere
-    buildingData: {fileID: 11400000, guid: dd34b25176cae674b807c3635edd0555, type: 2}
+    buildingData: {fileID: 11400000, guid: 154590902b52484191d7317ff98b3733, type: 2}
   - id: mediumtradeship
-    displayName: Medium Schiff
+    displayName: Mittleres Schiff
     icon: {fileID: 21300000, guid: 257286d46bd3cbf4ebfcb0e67f88cf9f, type: 3}
     categoryId: andere
-    buildingData: {fileID: 11400000, guid: dad1f2dba5c9a8841920402f41fc8001, type: 2}
+    buildingData: {fileID: 11400000, guid: 78e6db5003d54a40851bd8aef8eb8d29, type: 2}
   - id: bigship
-    displayName: "Gro\xDFes Schiff"
+    displayName: Kriegsschiff
     icon: {fileID: 21300000, guid: 257286d46bd3cbf4ebfcb0e67f88cf9f, type: 3}
     categoryId: andere
-    buildingData: {fileID: 11400000, guid: 8b9e70050828aba48b2e12fcc00f4d8e, type: 2}
+    buildingData: {fileID: 11400000, guid: e32551e51c92404d836dbdc455b02636, type: 2}
   barColor: {r: 0.18, g: 0.1, b: 0.03, a: 0.96}
   slotColor: {r: 0.42, g: 0.27, b: 0.09, a: 0.92}
   borderColor: {r: 0.72, g: 0.52, b: 0.18, a: 1}
@@ -585,18 +570,6 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!114 &820119595
-MonoBehaviour:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 820119592}
-  m_Enabled: 1
-  m_EditorHideFlags: 0
-  m_Script: {fileID: 0}
-  m_Name: 
-  m_EditorClassIdentifier: 
 --- !u!114 &820119596
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -663,52 +636,6 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!61 &978000678
-BoxCollider2D:
-  m_ObjectHideFlags: 0
-  m_CorrespondingSourceObject: {fileID: 0}
-  m_PrefabInstance: {fileID: 0}
-  m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 820119592}
-  m_Enabled: 1
-  serializedVersion: 3
-  m_Density: 1
-  m_Material: {fileID: 0}
-  m_IncludeLayers:
-    serializedVersion: 2
-    m_Bits: 0
-  m_ExcludeLayers:
-    serializedVersion: 2
-    m_Bits: 0
-  m_LayerOverridePriority: 0
-  m_ForceSendLayers:
-    serializedVersion: 2
-    m_Bits: 4294967295
-  m_ForceReceiveLayers:
-    serializedVersion: 2
-    m_Bits: 4294967295
-  m_ContactCaptureLayers:
-    serializedVersion: 2
-    m_Bits: 4294967295
-  m_CallbackLayers:
-    serializedVersion: 2
-    m_Bits: 4294967295
-  m_IsTrigger: 0
-  m_UsedByEffector: 0
-  m_CompositeOperation: 0
-  m_CompositeOrder: 0
-  m_Offset: {x: 0, y: 0}
-  m_SpriteTilingProperty:
-    border: {x: 0, y: 0, z: 0, w: 0}
-    pivot: {x: 0, y: 0}
-    oldSize: {x: 0, y: 0}
-    newSize: {x: 0, y: 0}
-    adaptiveTilingThreshold: 0
-    drawMode: 0
-    adaptiveTiling: 0
-  m_AutoTiling: 0
-  m_Size: {x: 1, y: 1}
-  m_EdgeRadius: 0
 --- !u!1 &983598780
 GameObject:
   m_ObjectHideFlags: 0

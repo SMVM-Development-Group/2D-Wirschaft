@@ -34,4 +34,5 @@ MonoBehaviour:
   producesVillagers: 1
   workersNeeded: 1
   sleepCapacity: 2
+  maxHP: 150
   ghostColor: {r: 0, g: 1, b: 0, a: 0.5}

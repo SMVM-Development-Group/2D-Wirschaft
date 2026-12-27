@@ -15,11 +15,14 @@ public static class PlayerColorUtility
         new Color(0.76f, 0.44f, 0.98f), // Royal Violet
         new Color(1.00f, 0.52f, 0.76f), // Rose Pink
         new Color(0.34f, 0.90f, 0.88f), // Turquoise
-        new Color(0.94f, 0.92f, 0.34f)  // Sun Yellow
+        new Color(1.00f, 0.56f, 0.24f)  // Coral Orange (distinct from Gold selection ring!)
     };
 
     public static Color GetColorForActor(int actorNumber, bool isLocalTeam)
     {
+        // Solo dummy / bot sentinel actor 99 always displays as Crimson Red
+        if (actorNumber == 99) return Palette[1];
+
         if (actorNumber > 0)
         {
             return Palette[(actorNumber - 1) % Palette.Length];

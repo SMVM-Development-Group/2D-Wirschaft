@@ -7,11 +7,12 @@ using UnityEngine.UI;
 public enum NotificationType { Info, Success, Warning, Combat, Chat }
 
 /// <summary>
-/// Non-blocking, animated toast notification manager with severity accents and unscaled timing.
-/// Fixes:
-/// - raycastTarget = false on panel and cards (never blocks world clicks or camera pan!)
-/// - Unscaled timing so animations aren't distorted by GameSpeed
-/// - Severity accent strip + max visible cap (4)
+/// Non-blocking, animated toast notification manager docked Top-Center (zero overlap with IslandGuide/Clock!).
+/// Fixes & Upgrades:
+/// - Auto-sizing cards (VerticalLayoutGroup + ContentSizeFitter -> ZERO multi-line text clipping!)
+/// - Crisp severity icon badges + bottom countdown progress bar + slide-in animation
+/// - Optional click-to-focus world position on combat/event alerts (NotifyAt)
+/// - Periodic cooldown dictionary cleanup
 /// </summary>
 public class NotificationManager : MonoBehaviour
 {
@@ -20,6 +21,7 @@ public class NotificationManager : MonoBehaviour
         public string key;
         public string message;
         public NotificationType type;
+        public Vector2? focusWorldPos;
     }
 
     public static NotificationManager Instance { get; private set; }
@@ -31,18 +33,12 @@ public class NotificationManager : MonoBehaviour
 
     private RectTransform panel;
     private bool isShowing;
+    private float nextPruneTime;
 
     private void Awake()
     {
-        if (Instance == null)
-        {
-            Instance = this;
-        }
-        else
-        {
-            Destroy(gameObject);
-            return;
-        }
+        if (Instance == null) Instance = this;
+        else { Destroy(gameObject); return; }
     }
 
     private void OnDestroy()
@@ -57,21 +53,40 @@ public class NotificationManager : MonoBehaviour
 
     public void Notify(string key, string message, float cooldownSeconds = 8f, NotificationType type = NotificationType.Info)
     {
+        NotifyInternal(key, message, cooldownSeconds, type, null);
+    }
+
+    public void NotifyAt(string key, string message, Vector2 worldPos, float cooldownSeconds = 8f, NotificationType type = NotificationType.Combat)
+    {
+        NotifyInternal(key, message, cooldownSeconds, type, worldPos);
+    }
+
+    private void NotifyInternal(string key, string message, float cooldownSeconds, NotificationType type, Vector2? focusPos)
+    {
         if (string.IsNullOrEmpty(message)) return;
+
+        float now = Time.unscaledTime;
+        if (now >= nextPruneTime && cooldowns.Count > 32)
+        {
+            nextPruneTime = now + 20f;
+            List<string> expired = new List<string>();
+            foreach (var kv in cooldowns) if (kv.Value <= now) expired.Add(kv.Key);
+            for (int i = 0; i < expired.Count; i++) cooldowns.Remove(expired[i]);
+        }
 
         if (!string.IsNullOrEmpty(key) &&
             cooldowns.TryGetValue(key, out float nextAllowed) &&
-            Time.unscaledTime < nextAllowed)
+            now < nextAllowed)
         {
             return;
         }
 
         if (!string.IsNullOrEmpty(key))
         {
-            cooldowns[key] = Time.unscaledTime + cooldownSeconds;
+            cooldowns[key] = now + cooldownSeconds;
         }
 
-        queue.Enqueue(new NotificationEntry { key = key, message = message, type = type });
+        queue.Enqueue(new NotificationEntry { key = key, message = message, type = type, focusWorldPos = focusPos });
         if (!isShowing)
         {
             StartCoroutine(ShowQueueRoutine());
@@ -90,18 +105,18 @@ public class NotificationManager : MonoBehaviour
             parent = canvas.transform;
         }
 
+        // Top-Center below TopResourceBar — NEVER collides with IslandGuide (top-left) or ClockPanel (top-right)!
         panel = UITheme.CreateRect("NotifierPanel", parent);
-        panel.anchorMin = new Vector2(0f, 1f);
-        panel.anchorMax = new Vector2(0f, 1f);
-        panel.pivot = new Vector2(0f, 1f);
-        panel.anchoredPosition = new Vector2(16f, -76f);
-        panel.sizeDelta = new Vector2(340f, 340f);
+        panel.anchorMin = new Vector2(0.5f, 1f);
+        panel.anchorMax = new Vector2(0.5f, 1f);
+        panel.pivot = new Vector2(0.5f, 1f);
+        panel.anchoredPosition = new Vector2(0f, -74f);
+        panel.sizeDelta = new Vector2(400f, 340f);
 
-        // NO Image / raycastTarget on container -> 100% click-through!
         VerticalLayoutGroup layout = panel.gameObject.AddComponent<VerticalLayoutGroup>();
         layout.padding = new RectOffset(0, 0, 0, 0);
-        layout.spacing = 8f;
-        layout.childAlignment = TextAnchor.UpperLeft;
+        layout.spacing = 7f;
+        layout.childAlignment = TextAnchor.UpperCenter;
         layout.childControlWidth = true;
         layout.childControlHeight = true;
         layout.childForceExpandWidth = true;
@@ -114,14 +129,14 @@ public class NotificationManager : MonoBehaviour
         while (queue.Count > 0)
         {
             NotificationEntry entry = queue.Dequeue();
-            SpawnNotification(entry.message, entry.type);
+            SpawnNotification(entry);
             AudioManager.Instance?.PlayNotificationSound(entry.key, entry.type);
-            yield return new WaitForSecondsRealtime(0.28f);
+            yield return new WaitForSecondsRealtime(0.24f);
         }
         isShowing = false;
     }
 
-    private void SpawnNotification(string message, NotificationType type)
+    private void SpawnNotification(NotificationEntry entry)
     {
         EnsureUi();
         if (panel == null) return;
@@ -134,71 +149,140 @@ public class NotificationManager : MonoBehaviour
             if (oldest != null) Destroy(oldest);
         }
 
-        Color accent = GetAccentColor(type);
+        Color accent = GetAccentColor(entry.type);
+        bool clickable = entry.focusWorldPos.HasValue;
 
         RectTransform cardRT = UITheme.CreateRect("ToastCard", panel);
-        Image bg = UITheme.ApplyPanelStyle(cardRT.gameObject, UITheme.PanelBg, new Color(accent.r, accent.g, accent.b, 0.7f), true);
-        bg.raycastTarget = false;
-
-        LayoutElement le = cardRT.gameObject.AddComponent<LayoutElement>();
-        le.minHeight = 46f;
-        le.preferredWidth = 340f;
+        Image bg = UITheme.ApplyPanelStyle(cardRT.gameObject, UITheme.PanelBg, new Color(accent.r, accent.g, accent.b, 0.78f), true);
+        bg.raycastTarget = clickable;
 
         CanvasGroup cg = cardRT.gameObject.AddComponent<CanvasGroup>();
-        cg.blocksRaycasts = false;
-        cg.interactable = false;
+        cg.blocksRaycasts = clickable;
+        cg.interactable = clickable;
 
-        // Left colored accent bar
-        RectTransform barRT = UITheme.CreateRect("AccentBar", cardRT);
+        // Auto-sizing layout so multi-line messages NEVER bleed outside the card!
+        HorizontalLayoutGroup hlg = cardRT.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.padding = new RectOffset(10, 12, 9, 11);
+        hlg.spacing = 10f;
+        hlg.childAlignment = TextAnchor.MiddleLeft;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
+        hlg.childForceExpandHeight = false;
+
+        ContentSizeFitter csf = cardRT.gameObject.AddComponent<ContentSizeFitter>();
+        csf.horizontalFit = ContentSizeFitter.FitMode.Unconstrained;
+        csf.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+
+        LayoutElement cardLE = cardRT.gameObject.AddComponent<LayoutElement>();
+        cardLE.minHeight = 44f;
+        cardLE.preferredWidth = 400f;
+
+        // Crisp severity icon badge
+        Sprite badgeSpr = GetBadgeSprite(entry.type);
+        if (badgeSpr != null)
+        {
+            UITheme.CreateIcon(cardRT, "BadgeIcon", badgeSpr, 24f);
+        }
+
+        string display = clickable
+            ? $"{entry.message}  <size=11><color=#FFE08A>[Klick = Fokus]</color></size>"
+            : entry.message;
+
+        TextMeshProUGUI tmp = UITheme.CreateText(cardRT, "Text", display, 13.5f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, false);
+        LayoutElement txtLE = tmp.gameObject.AddComponent<LayoutElement>();
+        txtLE.flexibleWidth = 1f;
+
+        // Bottom thin timer progress bar (ignoreLayout so it sits flush along bottom edge!)
+        RectTransform barRT = UITheme.CreateRect("TimerBar", cardRT);
         barRT.anchorMin = new Vector2(0f, 0f);
-        barRT.anchorMax = new Vector2(0f, 1f);
-        barRT.pivot = new Vector2(0f, 0.5f);
-        barRT.offsetMin = new Vector2(2f, 4f);
-        barRT.offsetMax = new Vector2(7f, -4f);
+        barRT.anchorMax = new Vector2(1f, 0f);
+        barRT.pivot = new Vector2(0f, 0f);
+        barRT.offsetMin = new Vector2(4f, 1f);
+        barRT.offsetMax = new Vector2(-4f, 4f);
+        LayoutElement barLE = barRT.gameObject.AddComponent<LayoutElement>();
+        barLE.ignoreLayout = true;
         Image barImg = barRT.gameObject.AddComponent<Image>();
+        barImg.sprite = UITheme.GlossyBarSprite;
+        barImg.type = Image.Type.Filled;
+        barImg.fillMethod = Image.FillMethod.Horizontal;
         barImg.color = accent;
         barImg.raycastTarget = false;
 
-        TextMeshProUGUI tmp = UITheme.CreateText(cardRT, "Text", message, 14f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, false);
-        tmp.rectTransform.anchorMin = Vector2.zero;
-        tmp.rectTransform.anchorMax = Vector2.one;
-        tmp.rectTransform.offsetMin = new Vector2(16f, 8f);
-        tmp.rectTransform.offsetMax = new Vector2(-12f, -8f);
-
-        activeCards.Add(cardRT.gameObject);
-        StartCoroutine(AnimateToastRoutine(cardRT.gameObject, cg));
-    }
-
-    private IEnumerator AnimateToastRoutine(GameObject cardGO, CanvasGroup cg)
-    {
-        if (cg != null)
+        if (clickable)
         {
-            cg.alpha = 0f;
-            float t = 0f;
-            while (t < 0.2f && cardGO != null)
+            Vector2 focusPos = entry.focusWorldPos.Value;
+            Button btn = cardRT.gameObject.AddComponent<Button>();
+            btn.targetGraphic = bg;
+            btn.transition = Selectable.Transition.None;
+            btn.onClick.AddListener(() =>
             {
-                t += Time.unscaledDeltaTime;
-                cg.alpha = Mathf.Clamp01(t / 0.2f);
-                yield return null;
-            }
-            if (cg != null) cg.alpha = 1f;
+                CameraController.Instance?.FocusOnWorldPosition(focusPos);
+                AudioManager.Instance?.PlaySelectSound();
+            });
         }
 
-        yield return new WaitForSecondsRealtime(4.6f);
+        activeCards.Add(cardRT.gameObject);
+        StartCoroutine(AnimateToastRoutine(cardRT.gameObject, cg, barImg));
+    }
+
+    private IEnumerator AnimateToastRoutine(GameObject cardGO, CanvasGroup cg, Image timerBar)
+    {
+        const float holdDuration = 4.6f;
+
+        if (cg != null && cardGO != null)
+        {
+            cg.alpha = 0f;
+            cardGO.transform.localScale = new Vector3(0.95f, 0.95f, 1f);
+            float t = 0f;
+            while (t < 0.18f && cardGO != null)
+            {
+                t += Time.unscaledDeltaTime;
+                float u = Mathf.Clamp01(t / 0.18f);
+                cg.alpha = u;
+                cardGO.transform.localScale = Vector3.Lerp(new Vector3(0.95f, 0.95f, 1f), Vector3.one, u);
+                yield return null;
+            }
+            if (cardGO != null)
+            {
+                cg.alpha = 1f;
+                cardGO.transform.localScale = Vector3.one;
+            }
+        }
+
+        float elapsedHold = 0f;
+        while (elapsedHold < holdDuration && cardGO != null)
+        {
+            elapsedHold += Time.unscaledDeltaTime;
+            if (timerBar != null) timerBar.fillAmount = 1f - Mathf.Clamp01(elapsedHold / holdDuration);
+            yield return null;
+        }
 
         if (cg != null)
         {
             float t = 0f;
-            while (t < 0.55f && cardGO != null)
+            while (t < 0.45f && cardGO != null)
             {
                 t += Time.unscaledDeltaTime;
-                cg.alpha = Mathf.Lerp(1f, 0f, t / 0.55f);
+                cg.alpha = Mathf.Lerp(1f, 0f, t / 0.45f);
                 yield return null;
             }
         }
 
         activeCards.Remove(cardGO);
         if (cardGO != null) Destroy(cardGO);
+    }
+
+    private static Sprite GetBadgeSprite(NotificationType type)
+    {
+        switch (type)
+        {
+            case NotificationType.Success: return UITheme.GetUiIcon("badge_success");
+            case NotificationType.Warning: return UITheme.GetUiIcon("badge_warning");
+            case NotificationType.Combat:  return UITheme.GetUiIcon("badge_combat");
+            case NotificationType.Chat:    return UITheme.GetUiIcon("icon_chat");
+            default:                       return UITheme.GetUiIcon("badge_info");
+        }
     }
 
     private static Color GetAccentColor(NotificationType type)
