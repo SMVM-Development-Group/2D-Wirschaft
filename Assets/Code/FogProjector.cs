@@ -46,7 +46,9 @@ public class FogProjector : MonoBehaviour
     /// Distance inside the nearest active local FogRevealer's vision circle (>0 visible, <0 outside).
     /// Used by FogMemory to freeze/unfreeze and purge enemy last-seen ghosts cleanly!
     /// </summary>
-    public static float VisibilityDepth(Vector2 pos)
+    public static float VisibilityDepth(Vector2 pos) => QueryDepth(pos, false);
+
+    private static float QueryDepth(Vector2 pos, bool stopWhenVisible)
     {
         float best = float.NegativeInfinity;
         for (int i = revealers.Count - 1; i >= 0; i--)
@@ -57,16 +59,17 @@ public class FogProjector : MonoBehaviour
                 revealers.RemoveAt(i);
                 continue;
             }
-            if (!r.isLocalPlayer || !r.enabled || !r.gameObject.activeInHierarchy) continue;
+            if (!r.isLocalPlayer || !r.isActiveAndEnabled) continue;
 
             float rad = r.radius;
             float depth = rad - Vector2.Distance(pos, r.transform.position);
+            if (stopWhenVisible && depth >= 0f) return depth;
             if (depth > best) best = depth;
         }
         return best;
     }
 
-    public static bool IsVisible(Vector2 pos) => VisibilityDepth(pos) >= 0f;
+    public static bool IsVisible(Vector2 pos) => QueryDepth(pos, true) >= 0f;
 
     public static void RegisterSingleCell(Vector2Int cell)
     {

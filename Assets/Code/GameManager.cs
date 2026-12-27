@@ -495,6 +495,17 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 }
                 break;
 
+            case NetEvents.VillagerState:
+                if (photonEvent.CustomData is int[] states)
+                    VillagerManager.Instance?.ReceiveVillagers(photonEvent.Sender, states);
+                break;
+
+            case NetEvents.VillagerDamage:
+                if (photonEvent.CustomData is object[] hit && hit.Length == 2 &&
+                    hit[0] is int victim && hit[1] is float amount)
+                    VillagerManager.Instance?.FindByNetId(victim)?.ApplyHit(amount, photonEvent.Sender);
+                break;
+
             case NetEvents.VillagerSpawn:
                 if (photonEvent.CustomData is object[] vData) ReceiveVillagerSpawn(vData);
                 break;
@@ -633,7 +644,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (VillagerManager.Instance == null || data.Length < 1) return;
         int netId = System.Convert.ToInt32(data[0]);
         Villager v = VillagerManager.Instance.FindByNetId(netId);
-        if (v != null && !v.isLocal) Destroy(v.gameObject);
+        if (v == null || v.isLocal) return;
+        if (data.Length >= 6) v.ApplyNetworkDeath(data);
+        else Destroy(v.gameObject); // Conversion or transport removal.
     }
 
     private void ReceiveVillagerRoleChange(object[] data)
@@ -717,7 +730,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         Soldier s = Soldier.FindByNetId(netId);
         if (s != null)
         {
-            s.ApplyNetworkDeath();
+            s.ApplyNetworkDeath(data);
         }
     }
 
@@ -1332,14 +1345,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         chatPanelRoot.gameObject.SetActive(false);
 
         // Toggle pill button
-        Button toggleBtn = UITheme.CreateButton(hudParent, "ChatToggleBtn", "CHAT [T]", UITheme.PanelBg, UITheme.BorderGoldSoft, 13f, ToggleChatPanel);
+        Button toggleBtn = UITheme.CreateButton(hudParent, "ChatToggleBtn", PointerInput.Mobile ? "CHAT" : "CHAT [T]", UITheme.PanelBg, UITheme.BorderGoldSoft, 13f, ToggleChatPanel);
         chatToggleButtonGO = toggleBtn.gameObject;
         RectTransform tRT = toggleBtn.GetComponent<RectTransform>();
         tRT.anchorMin = new Vector2(0f, 0f);
         tRT.anchorMax = new Vector2(0f, 0f);
         tRT.pivot = new Vector2(0f, 0f);
         tRT.anchoredPosition = new Vector2(16f, 16f);
-        tRT.sizeDelta = new Vector2(110f, 40f);
+        tRT.sizeDelta = PointerInput.Mobile ? new Vector2(110, 58) : new Vector2(110f, 40f);
 
         // Unread badge
         RectTransform badgeRT = UITheme.CreateRect("UnreadBadge", tRT);

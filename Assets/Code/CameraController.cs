@@ -37,8 +37,10 @@ public class CameraController : MonoBehaviour
     private Vector2 lastMousePos;
     private bool isTouchPanning;
     private bool touchPanStartedOnUI;
+    private bool touchPanMoved;
     private int touchPanId = -1;
     private Vector2 lastTouchPanPos;
+    private int pinchId0, pinchId1;
     private bool isPinching;
     private bool pinchStartedOnUI;
     private float lastPinchDistance;
@@ -141,7 +143,7 @@ public class CameraController : MonoBehaviour
         {
             HandleKeyboardPanAndShortcuts(dt);
             bool touchHandled = HandleTouchPanAndZoom(overUI);
-            if (!touchHandled)
+            if (!touchHandled && !PointerInput.Mobile)
             {
                 HandleMouseDragPan(overUI);
                 if (!overUI) HandleScrollZoom();
@@ -165,7 +167,8 @@ public class CameraController : MonoBehaviour
                 ? cam.ScreenToWorldPoint(new Vector3(zoomAnchorScreenPos.x, zoomAnchorScreenPos.y, 0f))
                 : Vector3.zero;
 
-            float zoomT = 1f - Mathf.Exp(-Mathf.Max(9f, zoomSmoothing) * dt);
+            // Finger distance already supplies continuous zoom. Extra smoothing causes drift on release.
+            float zoomT = isPinching && !pinchStartedOnUI ? 1f : 1f - Mathf.Exp(-Mathf.Max(9f, zoomSmoothing) * dt);
             float nextSize = Mathf.Lerp(cam.orthographicSize, targetZoom, zoomT);
             if (Mathf.Abs(nextSize - targetZoom) < 0.002f)
             {
@@ -267,6 +270,7 @@ public class CameraController : MonoBehaviour
 
         if (activeCount == 0)
         {
+            pinchStartedOnUI = touchPanStartedOnUI = false;
             isTouchPanning = false;
             touchPanId = -1;
             isPinching = false;
@@ -284,10 +288,19 @@ public class CameraController : MonoBehaviour
             Vector2 center = (p0 + p1) * 0.5f;
             float dist = Vector2.Distance(p0, p1);
 
-            if (!isPinching)
+            // Rebase when a third finger replaces either tracked contact.
+            int first = t0.touchId.ReadValue();
+            int second = t1.touchId.ReadValue();
+            if (!isPinching || pinchId0 != first || pinchId1 != second)
             {
+                pinchId0 = first;
+                pinchId1 = second;
                 isPinching = true;
-                pinchStartedOnUI = overUI;
+                pinchStartedOnUI = touchPanStartedOnUI || overUI ||
+                    PointerInput.IsOverUI(t0.startPosition.ReadValue(), first) ||
+                    PointerInput.IsOverUI(t1.startPosition.ReadValue(), second);
+                if (pinchStartedOnUI) return true;
+                targetZoom = cam.orthographicSize;
                 lastPinchDistance = dist;
                 lastPinchCenter = center;
                 isJumpingToTarget = false;
@@ -323,7 +336,7 @@ public class CameraController : MonoBehaviour
         isPinching = false;
 
         bool draggingPier = PlacementManager.Instance != null && PlacementManager.Instance.IsDraggingPier;
-        if (draggingPier)
+        if (draggingPier || (SelectionManager.Instance != null && SelectionManager.Instance.TouchBox))
         {
             isTouchPanning = false;
             touchPanId = -1;
@@ -339,7 +352,10 @@ public class CameraController : MonoBehaviour
             {
                 isTouchPanning = true;
                 touchPanId = id;
-                touchPanStartedOnUI = PointerInput.IsTouchOverUI(id);
+                // A UI drag stays captured after a second finger lifts.
+                touchPanStartedOnUI = pinchStartedOnUI || PointerInput.IsOverUI(t0.startPosition.ReadValue(), id);
+                pinchStartedOnUI = false;
+                touchPanMoved = false;
                 lastTouchPanPos = pos;
                 return true;
             }
@@ -347,6 +363,8 @@ public class CameraController : MonoBehaviour
             if (!touchPanStartedOnUI)
             {
                 Vector2 delta = pos - lastTouchPanPos;
+                if (!touchPanMoved && delta.magnitude < PointerInput.TapMoveThresholdPx) return true;
+                touchPanMoved = true;
                 if (delta.sqrMagnitude > 0.01f)
                 {
                     isJumpingToTarget = false;

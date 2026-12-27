@@ -498,7 +498,7 @@ public class ShipCargoUI : MonoBehaviour
 
         txtCrewStatus.text = !built
             ? "Status: Schiff wird noch am Steg gebaut …"
-            : (currentShip.HasCrew() ? "Besatzung: An Bord (Segelbereit · Rechtsklick auf Wasser)" : "Besatzung: Fehlt! (Benötigt 1 freien Bewohner)");
+            : (currentShip.HasCrew() ? PointerInput.Mobile ? "Besatzung an Bord. Segeln wählen und Wasser antippen." : "Besatzung: An Bord (Segelbereit · Rechtsklick auf Wasser)" : "Besatzung: Fehlt! (Benötigt 1 freien Bewohner)");
         txtCrewStatus.color = !built ? UITheme.TextWarning : (currentShip.HasCrew() ? UITheme.TextPositive : UITheme.TextNegative);
 
         txtCapacity.gameObject.SetActive(built);

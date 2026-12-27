@@ -609,7 +609,7 @@ public static class UITheme
 
         if (!string.IsNullOrEmpty(label))
         {
-            TextMeshProUGUI txt = CreateText(rt, "Label", label, fontSize, TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold, false);
+            TextMeshProUGUI txt = CreateText(rt, "Label", label, PointerInput.Mobile ? Mathf.Max(14f, fontSize) : fontSize, TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold, false);
             txt.rectTransform.anchorMin = Vector2.zero;
             txt.rectTransform.anchorMax = Vector2.one;
             txt.rectTransform.offsetMin = new Vector2(8f, 2f);

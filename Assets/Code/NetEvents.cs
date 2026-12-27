@@ -38,6 +38,8 @@ public static class NetEvents
     public const byte SoldierHeal         = 35;
     public const byte MeleeSlashVfx       = 36;
     public const byte ConstructionPhase   = 37;
+    public const byte VillagerDamage      = 38;
+    public const byte VillagerState       = 39;
     public const byte TradeActionRequest  = 97;
     public const byte TradeActionResult   = 98;
     public const byte GoldTransfer        = 99;
@@ -68,6 +70,19 @@ public static class NetEvents
     {
         int actor = LocalActorNumber;
         return actor * 100000 + (localSequence++);
+    }
+
+    public static void RaiseUnitDeath(byte code, int id, string facing, Vector3 position, int role = -1)
+    {
+        RaiseReliable(code, new object[] { id, facing ?? "Down", PhotonNetwork.ServerTimestamp,
+            position.x, position.y, role });
+    }
+
+    public static float ApplyDeathPose(object[] data, Transform unit)
+    {
+        unit.position = new Vector3((float)data[3], (float)data[4], unit.position.z);
+        int ageMs = unchecked(PhotonNetwork.ServerTimestamp - (int)data[2]);
+        return Mathf.Max(0, ageMs) * 0.001f;
     }
 
     public static void RaiseReliable(byte code, object payload, ReceiverGroup receivers = ReceiverGroup.Others)

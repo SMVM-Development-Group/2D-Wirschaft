@@ -131,7 +131,13 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         if (width <= 0f) return;
         bool narrow = width <= 1080f;
         float w = narrow ? width * .62f : Mathf.Min(532f, width * .34f);
-        main.style.left = width * (narrow ? .34f : .195f);
+        if (PointerInput.Mobile)
+        {
+            float inset = Screen.safeArea.xMin * width / Mathf.Max(Screen.width, 1);
+            w = Mathf.Min(554, width * .84f);
+            main.style.left = Mathf.Min(width * .5f, inset + w * .5f + 32);
+        }
+        else main.style.left = width * (narrow ? .34f : .195f);
         main.style.width = w;
         if (title != null && title.image != null && title.image.width > 0)
             title.style.height = w * title.image.height / title.image.width;
@@ -317,7 +323,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 actions.Add(homeSubRow);
                 Link("Einstellungen", "prefs", "small", homeSubRow);
                 Link("Mitwirkende", "credits", "small", homeSubRow);
-                Link("Beenden", "quit", "small danger");
+                if (!PointerInput.Mobile) Link("Beenden", "quit", "small danger");
                 return;
 
             case "create":
@@ -383,12 +389,12 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 toggleRow1.AddToClassList("action-row");
                 actions.Add(toggleRow1);
                 ActionButton("Parallax: " + (parallax ? "An" : "Aus"), () => { parallax = !parallax; Page("prefs", false); }, "small", toggleRow1);
-                ActionButton("Vollbild: " + (Screen.fullScreen ? "An" : "Aus"), () => { Screen.fullScreen = !Screen.fullScreen; Page("prefs", false); }, "small", toggleRow1);
+                if (!PointerInput.Mobile) ActionButton("Vollbild: " + (Screen.fullScreen ? "An" : "Aus"), () => { Screen.fullScreen = !Screen.fullScreen; Page("prefs", false); }, "small", toggleRow1);
 
                 var toggleRow2 = new VisualElement();
                 toggleRow2.AddToClassList("action-row");
                 actions.Add(toggleRow2);
-                ActionButton("Schulmodus: " + (schoolOn ? "An" : "Aus"), () =>
+                if (!PointerInput.Mobile) ActionButton("Schulmodus: " + (schoolOn ? "An" : "Aus"), () =>
                 {
                     PlayerPrefs.SetInt("SchoolMode.Enabled", schoolOn ? 0 : 1);
                     PlayerPrefs.Save();
@@ -523,7 +529,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                     ParallelGameWindow.CopyRoomCode(code);
                     SetNoticeText($"Beitrittscode „{code}“");
                 }, "small", roomTools);
-                if (ParallelGameWindow.IsSupported)
+                if (!PointerInput.Mobile && ParallelGameWindow.IsSupported)
                 {
                     ActionButton("Neues Spielfenster", () =>
                     {

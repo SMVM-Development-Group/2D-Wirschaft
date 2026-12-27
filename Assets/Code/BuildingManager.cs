@@ -17,7 +17,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     public static BuildingManager Instance;
 
     private static readonly HashSet<Vector2Int> occupiedBuildingCells = new HashSet<Vector2Int>();
-    private static readonly Dictionary<Vector2Int, BuildingInstance> walls = new Dictionary<Vector2Int, BuildingInstance>();
     private static readonly HashSet<Steg> stegs = new HashSet<Steg>();
     private static readonly Dictionary<Vector2Int, Steg> stegByGrid = new Dictionary<Vector2Int, Steg>();
 
@@ -51,7 +50,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
 
         occupiedBuildingCells.Clear();
-        walls.Clear();
         stegs.Clear();
         stegByGrid.Clear();
     }
@@ -71,7 +69,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (Instance == this)
         {
             occupiedBuildingCells.Clear();
-            walls.Clear();
             stegs.Clear();
             stegByGrid.Clear();
             Instance = null;
@@ -113,61 +110,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     public static bool IsWalkable(Vector2 pos)
     {
         Vector2Int grid = ToGrid(pos);
-        return !walls.ContainsKey(grid) && ((IslandManager.IsLand(grid) && !IslandManager.IsTerrainBlocked(grid)) || stegByGrid.ContainsKey(grid));
-    }
-
-    internal static void RegisterWall(BuildingInstance wall)
-    {
-        walls[ToGrid(wall.transform.position)] = wall;
-    }
-
-    internal static void UnregisterWall(BuildingInstance wall)
-    {
-        Vector2Int cell = ToGrid(wall.transform.position);
-        if (walls.TryGetValue(cell, out var current) && current == wall) walls.Remove(cell);
-    }
-
-    // Visit every grid cell touched by the segment, including both sides of a corner.
-    public static bool IsBlockedByWall(Vector2 from, Vector2 to, BuildingInstance targetWall = null)
-    {
-        if (walls.Count == 0) return false;
-        Vector2Int cell = ToGrid(from);
-        Vector2Int end = ToGrid(to);
-        Vector2 delta = to - from;
-        int stepX = System.Math.Sign(delta.x);
-        int stepY = System.Math.Sign(delta.y);
-        float strideX = stepX == 0 ? float.PositiveInfinity : 1f / Mathf.Abs(delta.x);
-        float strideY = stepY == 0 ? float.PositiveInfinity : 1f / Mathf.Abs(delta.y);
-        float crossingX = stepX == 0 ? float.PositiveInfinity : (cell.x + stepX * .5f - from.x) / delta.x;
-        float crossingY = stepY == 0 ? float.PositiveInfinity : (cell.y + stepY * .5f - from.y) / delta.y;
-
-        while (cell != end)
-        {
-            if (cell.x != end.x && cell.y != end.y && Mathf.Abs(crossingX - crossingY) < 0.00001f)
-            {
-                if (Blocks(cell + new Vector2Int(stepX, 0)) || Blocks(cell + new Vector2Int(0, stepY))) return true;
-                cell += new Vector2Int(stepX, stepY);
-                crossingX += strideX;
-                crossingY += strideY;
-            }
-            else if (cell.y == end.y || (cell.x != end.x && crossingX < crossingY))
-            {
-                cell.x += stepX;
-                crossingX += strideX;
-            }
-            else
-            {
-                cell.y += stepY;
-                crossingY += strideY;
-            }
-
-            if (Blocks(cell)) return true;
-        }
-
-        return false;
-
-        bool Blocks(Vector2Int candidate) =>
-            walls.TryGetValue(candidate, out var wall) && wall != targetWall;
+        return (IslandManager.IsLand(grid) && !IslandManager.IsTerrainBlocked(grid)) || stegByGrid.ContainsKey(grid);
     }
 
     public static bool CanPlacePierAt(Vector2Int grid)
@@ -490,28 +433,15 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         bool startConstructed = false)
     {
         if (data == null) return null;
-        if (data.prefab == null && !data.isWarehouseType && data.fortificationType == FortificationType.None) return null;
+        if (data.prefab == null && !data.isWarehouseType) return null;
 
         int resolvedOwner = ownerActor > 0 ? ownerActor : (isLocal ? NetEvents.LocalActorNumber : 99);
         bool resolvedLocal = resolvedOwner == NetEvents.LocalActorNumber;
         int resolvedNetId = netIdOverride > 0 ? netIdOverride : NetEvents.AllocateNetId();
 
-        Vector3 worldPosition = new Vector3(position.x, position.y, -0.25f);
-        GameObject building;
-        if (data.prefab != null)
-        {
-            building = Instantiate(data.prefab, worldPosition, Quaternion.identity);
-        }
-        else if (data.fortificationType != FortificationType.None)
-        {
-            building = new GameObject();
-            building.transform.position = worldPosition;
-            building.AddComponent<SpriteRenderer>();
-        }
-        else
-        {
-            building = CreateWarehouseSpriteObject(position, occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width, occupiedHeightOverride > 0 ? occupiedHeightOverride : data.height);
-        }
+        GameObject building = data.prefab != null
+            ? Instantiate(data.prefab, new Vector3(position.x, position.y, -0.25f), Quaternion.identity)
+            : CreateWarehouseSpriteObject(position, occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width, occupiedHeightOverride > 0 ? occupiedHeightOverride : data.height);
 
         building.name = $"{data.buildingName}_{resolvedNetId}";
         int occupiedWidth = occupiedWidthOverride > 0 ? occupiedWidthOverride : data.width;
@@ -658,7 +588,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             CombatVFX.SpawnPlacementBurst(position, data.placementRule == PlacementRule.Ship || data.placementRule == PlacementRule.WaterOnly);
         }
         RegisterOccupancy(position, occupiedWidth, occupiedHeight);
-        if (startConstructed && data.fortificationType == FortificationType.Wall) RegisterWall(instance);
         return instance;
     }
 
@@ -755,39 +684,34 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
     // ── Fast Binary-Heap A* Pathfinding (Land & 8-Dir Diagonal Water!) ───────
 
-    public static List<Vector2> FindPath(Vector2 start, Vector2 destination, int maxIterations = 8000) =>
-        FindLandPath(start, destination, maxIterations, null, null);
-
-    internal static List<Vector2> FindSiegePath(Vector2 start, Vector2 destination, int ownerActor,
-        out BuildingInstance breach, int maxIterations = 8000, BuildingInstance targetWall = null)
+    public static List<Vector2> FindPath(Vector2 start, Vector2 destination, int maxIterations = 8000)
     {
-        breach = null;
-        var path = FindLandPath(start, destination, maxIterations, null, targetWall);
-        if (path.Count > 0 || walls.Count == 0) return path;
-
-        path = FindLandPath(start, destination, maxIterations, ownerActor, targetWall);
-        for (int i = 0; i < path.Count; i++)
-        {
-            if (!walls.TryGetValue(ToGrid(path[i]), out breach)) continue;
-            path.RemoveRange(i, path.Count - i);
-            break;
-        }
-        return path;
+        Vector2Int destGrid = ToGrid(destination);
+        if (!IsWalkable(destGrid)) destGrid = FindNearestWalkableCell(destGrid, 2);
+        if (!IsWalkable(destGrid)) return new List<Vector2>();
+        return FindLandPath(start, destGrid, destGrid, 0, maxIterations);
     }
 
-    private static List<Vector2> FindLandPath(Vector2 start, Vector2 destination, int maxIterations,
-        int? breachingActor, BuildingInstance targetWall)
+    public static List<Vector2> FindShipBuildPath(Vector2 start, BuildingInstance ship)
     {
+        Vector2Int span = new Vector2Int(ship.FootprintWidth - 1, ship.FootprintHeight - 1);
+        Vector2Int min = ToGrid((Vector2)ship.transform.position - (Vector2)span * 0.5f);
+        // Search all four sides together. A nearby shore may belong to a different island.
+        return FindLandPath(start, min, min + span, 1, int.MaxValue);
+    }
+
+    private static List<Vector2> FindLandPath(Vector2 start, Vector2Int min, Vector2Int max,
+        int reach, int maxIterations)
+    {
+        int DistanceToTarget(Vector2Int p) =>
+            Mathf.Abs(p.x - Mathf.Clamp(p.x, min.x, max.x)) +
+            Mathf.Abs(p.y - Mathf.Clamp(p.y, min.y, max.y));
+
         List<Vector2> empty = new List<Vector2>();
         Vector2Int startGrid = ToGrid(start);
-        Vector2Int destGrid = ToGrid(destination);
-
-        // A unit can leave the tile it stood on when a wall finished building.
-        if (!IsWalkable(startGrid) && !walls.ContainsKey(startGrid)) startGrid = FindNearestWalkableCell(startGrid, 2);
-        if (targetWall == null && !IsWalkable(destGrid)) destGrid = FindNearestWalkableCell(destGrid, 2);
-
-        if ((!IsWalkable(startGrid) && !walls.ContainsKey(startGrid)) || (targetWall == null && !IsWalkable(destGrid))) return empty;
-        if (IsGoal(startGrid)) { empty.Add(startGrid); return empty; }
+        if (!IsWalkable(startGrid)) startGrid = FindNearestWalkableCell(startGrid, 2);
+        if (!IsWalkable(startGrid)) return empty;
+        if (DistanceToTarget(startGrid) == reach) return new List<Vector2> { startGrid };
 
         MinHeap frontier = new MinHeap();
         frontier.Push(startGrid, 0f);
@@ -801,31 +725,25 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         while (frontier.Count > 0 && iterations++ < maxIterations)
         {
             Vector2Int current = frontier.Pop();
-            if (IsGoal(current)) return ReconstructPath(cameFrom, current);
+            if (DistanceToTarget(current) == reach) return ReconstructPath(cameFrom, current);
             if (!closed.Add(current)) continue;
 
             float currentCost = costSoFar[current];
             for (int i = 0; i < 4; i++)
             {
                 Vector2Int next = current + dirs[i];
+                if (!IsWalkable(next)) continue;
+
                 float newCost = currentCost + 1f;
-                if (!IsWalkable(next))
-                {
-                    if (!breachingActor.HasValue || !walls.TryGetValue(next, out var wall) ||
-                        wall.ownerActorNumber == breachingActor.Value) continue;
-                    newCost += 25f;
-                }
                 if (costSoFar.TryGetValue(next, out float existing) && newCost >= existing) continue;
 
                 costSoFar[next] = newCost;
                 cameFrom[next] = current;
-                frontier.Push(next, newCost + Manhattan(next, destGrid) * 1.001f);
+                frontier.Push(next, newCost + DistanceToTarget(next) * 1.001f);
             }
         }
 
         return empty;
-
-        bool IsGoal(Vector2Int cell) => targetWall == null ? cell == destGrid : Manhattan(cell, destGrid) <= 1f;
     }
 
     /// <summary>
@@ -976,7 +894,6 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return path;
     }
 
-    private static float Manhattan(Vector2Int a, Vector2Int b) => Mathf.Abs(a.x - b.x) + Mathf.Abs(a.y - b.y);
 
     private static float OctileDistance(Vector2Int a, Vector2Int b)
     {

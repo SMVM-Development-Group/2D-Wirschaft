@@ -718,21 +718,6 @@ public class BuildingInfoPanel : MonoBehaviour
             btnPause.gameObject.SetActive(true);
             btnDemolish.gameObject.SetActive(true);
         }
-        else if (d != null && d.fortificationType != FortificationType.None)
-        {
-            bool wall = d.fortificationType == FortificationType.Wall;
-            txtSubtitle.text = wall ? "Durchgang gesperrt" : "Durchgang offen";
-            txtSubtitle.color = UITheme.TextPositive;
-            txtStatsBody.text = wall
-                ? "Hält Einheiten und Angriffe auf, bis die Mauer zerstört wird."
-                : "Einheiten beider Seiten können hier passieren.";
-            progressRowGO.SetActive(false);
-            houseSectionGO.SetActive(false);
-            productionSectionGO.SetActive(false);
-            barracksSectionGO.SetActive(false);
-            btnPause.gameObject.SetActive(false);
-            btnDemolish.gameObject.SetActive(true);
-        }
         // Production / Defense Tower / Colony Warehouse view
         else
         {

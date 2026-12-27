@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Isles of Wealth</title>
+<link rel="preload" href="Title.webp" as="image">
+<link rel="preload" href="coast.webp" as="image">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#061b29;color:#fff0cc;overflow:hidden}
+canvas,#loading{position:fixed;inset:0;width:100%;height:100%}
+canvas{outline:none;touch-action:none}
+#loading{isolation:isolate;overflow:hidden;background:#082938 url(coast.webp) 50% 50%/cover no-repeat}
+#loading::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,#011523d9,#051a2980 33%,transparent 63%),linear-gradient(0deg,#00131f85,transparent 30%)}
+#vessel{position:absolute;width:min(34vw,59vh);left:66%;bottom:14%;transform:translateX(-50%);pointer-events:none}
+#ship{display:block;width:100%;transform-origin:50% 90%}
+#vessel::before{content:"";position:absolute;inset:0;background:url(brig.webp) center/contain;transform:scaleY(-.48) skewX(9deg);transform-origin:50% 92%;opacity:.42;filter:blur(3px);mask-image:linear-gradient(transparent 35%,black 98%)}
+main{position:absolute;left:8%;top:48%;transform:translateY(-50%);width:min(36vw,79vh,640px);text-align:center}
+#title{width:100%;display:block;filter:drop-shadow(0 5px 12px #031722a6)}
+#status{width:87%;margin:clamp(20px,7vh,80px) auto 0}
+.track{height:8px;position:relative;padding:2px;background:#011921dc;box-shadow:0 0 0 1px #deb570b0,0 2px 6px #00131d;border-radius:6px}
+#fill{height:100%;transform-origin:left;transform:scaleX(0);background:linear-gradient(90deg,#b9772b,#ffc55c,#fff2ac);border-radius:4px;box-shadow:0 0 10px #ffbd51}
+.track::before,.track::after{content:"";position:absolute;top:0;width:8px;height:8px;transform:rotate(45deg);background:#ffd58b;box-shadow:0 0 0 2px #553417}
+.track::before{left:-6px}
+.track::after{right:-6px}
+footer{display:flex;justify-content:space-between;align-items:center;margin-top:14px;color:#ffedc8;font:600 clamp(12px,1.12vw,18px) Georgia,serif;letter-spacing:.045em;text-shadow:0 2px 4px #000,0 0 9px #00121d}
+#percent{color:#ffd17e;font-variant-numeric:tabular-nums;white-space:nowrap}
+button{color:#fff0cc;background:#092b39;border:1px solid #d5ab73;padding:10px 16px;cursor:pointer;margin-top:10px}
+#full{position:fixed;right:env(safe-area-inset-right,0px);bottom:env(safe-area-inset-bottom,0px);opacity:.55;padding:5px 8px; border:0;font-size:20px}
+#full:hover,#full:focus{opacity:1}
+@media(pointer:coarse){#full{display:none}}
+@media(max-aspect-ratio:11/10){
+ #loading{background-position:59% center}
+ #loading::before{background:linear-gradient(#001826bc,transparent 50%,#00182626 66%,#001826fa)}
+ main{inset:0;width:auto;transform:none}
+ #title{width:min(79vw,55vh);margin:max(7vh,env(safe-area-inset-top)) auto 0}
+ #vessel{width:min(66vw,39vh);bottom:19%;left:53%}
+ #status{position:absolute;bottom:max(7vh,env(safe-area-inset-bottom));width:min(78vw,470px);left:50%;transform:translateX(-50%)}
+ footer{font-size:14px}
+}
+@media(prefers-reduced-motion:no-preference){
+ #ship{animation:sail 4.8s ease-in-out infinite alternate}
+ @keyframes sail{from{transform:translate(-1%,.5%) rotate(-1.6deg)}to{transform:translate(1%,-.6%) rotate(1.3deg)}}
+ #fill{transition:transform .16s linear}
+ #loading{transition:opacity .32s ease-out}
+}
+</style>
+</head>
+<body>
+<canvas id="unity-canvas" width="{{{ WIDTH }}}" height="{{{ HEIGHT }}}" tabindex="-1"></canvas>
+<button id="full" aria-label="Vollbild" hidden>&#x26F6;</button>
+<section id="loading">
+<div id="vessel"><img id="ship" src="brig.webp" alt=""></div>
+<main>
+<img id="title" src="Title.webp" alt="Isles of Wealth">
+<div id="status">
+<div class="track" role="progressbar" aria-label="Ladefortschritt" aria-valuenow="0"><div id="fill"></div></div>
+<footer><span id="phase" role="status">Bereite die Reise vor</span><span id="percent">0 %</span></footer>
+<button id="retry" hidden>Erneut versuchen</button>
+</div>
+</main>
+</section>
+<script>
+const byId=id=>document.getElementById(id);
+function fail(reason){
+  console.error(reason);
+  byId("phase").textContent="Spiel konnte nicht geladen werden.";
+  byId("retry").hidden=false;
+}
+byId("retry").onclick=()=>location.reload();
+const loader=document.createElement("script");
+loader.src="Build/{{{ LOADER_FILENAME }}}";
+loader.onerror=()=>fail("Unity Loader fehlt");
+loader.onload=async()=>{
+  try {
+    const game=await createUnityInstance(byId("unity-canvas"),{
+      arguments:[],
+      dataUrl:"Build/{{{ DATA_FILENAME }}}",
+      frameworkUrl:"Build/{{{ FRAMEWORK_FILENAME }}}",
+#if USE_THREADS
+      workerUrl:"Build/{{{ WORKER_FILENAME }}}",
+#endif
+#if USE_WASM
+      codeUrl:"Build/{{{ CODE_FILENAME }}}",
+#endif
+#if SYMBOLS_FILENAME
+      symbolsUrl:"Build/{{{ SYMBOLS_FILENAME }}}",
+#endif
+      streamingAssetsUrl:"StreamingAssets",
+      companyName:{{{ JSON.stringify(COMPANY_NAME) }}},
+      productName:{{{ JSON.stringify(PRODUCT_NAME) }}},
+      productVersion:{{{ JSON.stringify(PRODUCT_VERSION) }}}
+    },p=>{
+      const value=Math.floor(100*p);
+      byId("fill").style.transform="scaleX("+p+")";
+      byId("fill").parentElement.setAttribute("aria-valuenow",value);
+      byId("percent").textContent=value+" %";
+      byId("phase").textContent=p>=.9?"Starte das Spiel":"Lade Spieldaten";
+    });
+    const loading=byId("loading");
+    loading.style.pointerEvents="none";
+    loading.style.opacity="0";
+    setTimeout(()=>loading.remove(),350);
+    byId("full").hidden=false;
+    byId("full").onclick=()=>game.SetFullscreen(1);
+    byId("unity-canvas").focus();
+  } catch(error){fail(error)}
+};
+document.body.appendChild(loader);
+</script>
+</body>
+</html>
+

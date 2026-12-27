@@ -3,8 +3,8 @@ Shader "Isles of Wealth/Unit Team Tint"
     Properties
     {
         [PerRendererData] _MainTex ("Sprite Texture", 2D) = "white" {}
-        [PerRendererData] _TeamMask ("Team Mask", 2D) = "black" {}
-        [PerRendererData] _TeamColor ("Team Color", Color) = (1,1,1,1)
+        _TeamMask ("Team Mask", 2D) = "black" {}
+        _TeamColor ("Team Color", Color) = (1,1,1,1)
     }
 
     SubShader

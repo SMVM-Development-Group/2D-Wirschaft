@@ -24,6 +24,98 @@ public class Villager : MonoBehaviour
 
     public bool isLocal = true;
     public bool isOperatingWorker = false;
+    public const float MaxHealth = 40f;
+    public float Health { get; private set; } = MaxHealth;
+    private Transform healthBar;
+    private Transform healthFill;
+    private bool remoteHidden;
+    private bool hasRemotePosition;
+    private Vector2 remotePosition;
+
+    private bool dead;
+    private bool HasRemoteOwner => !isLocal && PhotonNetwork.InRoom &&
+        PhotonNetwork.CurrentRoom.GetPlayer(ownerActorNumber) != null;
+
+    public bool Exposed => Health > 0 && !remoteHidden && !isSleepingInBed &&
+        assignedShip == null && isActiveAndEnabled;
+
+    public bool CanBeAttackedBy(int actor) => ownerActorNumber != actor && Exposed &&
+        FogProjector.IsVisible(transform.position);
+
+    public void TakeDamage(float amount, int attacker)
+    {
+        if (!CanBeAttackedBy(attacker)) return;
+        if (HasRemoteOwner)
+        {
+            NetEvents.RaiseReliableToActor(NetEvents.VillagerDamage, new object[] { netId, amount }, ownerActorNumber);
+            return;
+        }
+        if (PhotonNetwork.InRoom)
+            NetEvents.RaiseReliable(NetEvents.VillagerDamage, new object[] { netId, amount });
+        ApplyHit(amount, attacker);
+    }
+
+    public void ApplyHit(float amount, int attacker)
+    {
+        if (attacker == ownerActorNumber || !Exposed || !(amount > 0f) || float.IsInfinity(amount)) return;
+        // Only the owner resolves hits for networked residents. Bots have no owner simulation.
+        if (HasRemoteOwner || (!isLocal && PhotonNetwork.InRoom && !PhotonNetwork.IsMasterClient)) return;
+        SetHealth(Health - amount);
+        if (Health <= 0f) Die("Angriff");
+    }
+
+    public void ApplySnapshot(Vector2 pos, float hp)
+    {
+        if (isLocal || Health <= 0f) return;
+        bool hidden = hp < 0f;
+        if (!hasRemotePosition || remoteHidden || Vector2.Distance(transform.position, pos) > 4f)
+            transform.position = new Vector3(pos.x, pos.y, transform.position.z);
+        hasRemotePosition = true;
+        remotePosition = pos;
+        if (remoteHidden != hidden)
+        {
+            remoteHidden = hidden;
+            GetComponent<FogMemory>()?.SetLogicalVisible(!hidden);
+        }
+        SetHealth(Mathf.Abs(hp));
+    }
+
+    private void SetHealth(float value)
+    {
+        if (Health == value) return;
+        Health = Mathf.Clamp(value, 0f, MaxHealth);
+        if (Health <= 0f || Health >= MaxHealth) return;
+        if (healthBar == null)
+        {
+            healthBar = CreateBarPart("HP_BG", transform, Color.black, 35);
+            healthFill = CreateBarPart("HP_Fill", healthBar, isLocal ? Color.green : Color.red, 36);
+        }
+        float fraction = Health / MaxHealth;
+        healthFill.localScale = new Vector3(fraction, 0.75f, 1f);
+        healthFill.localPosition = new Vector3((fraction - 1f) * UITheme.WhiteSprite.bounds.size.x * 0.5f, 0f, -0.01f);
+    }
+
+    private static Transform CreateBarPart(string part, Transform parent, Color color, int order)
+    {
+        var sr = new GameObject(part).AddComponent<SpriteRenderer>();
+        sr.transform.SetParent(parent, false);
+        sr.sprite = UITheme.WhiteSprite;
+        sr.color = color;
+        sr.sortingOrder = order;
+        return sr.transform;
+    }
+
+    private void LateUpdate()
+    {
+        if (healthBar == null) return;
+        bool show = Exposed && Health < MaxHealth && (isLocal || FogProjector.IsVisible(transform.position));
+        healthBar.gameObject.SetActive(show);
+        if (!show) return;
+        Vector3 size = UITheme.WhiteSprite.bounds.size;
+        healthBar.localPosition = new Vector3(0f, 0.58f / baseVisualScale.y, -0.1f);
+        healthBar.localScale = new Vector3(0.82f / (size.x * baseVisualScale.x), 0.09f / (size.y * baseVisualScale.y), 1f);
+    }
+
     public float stamina = 100f;
     public float mood = 65f;
 
@@ -54,7 +146,11 @@ public class Villager : MonoBehaviour
     private bool visualAppliedOnce;
     private static Sprite cachedVillagerSprite;
     private static Sprite cachedWorkerSprite;
-    private Vector2 buildDestinationPoint;
+    private Vector2 workDestination;
+    private bool hasWorkDestination;
+    private bool AtWorkDestination => hasWorkDestination && !isMoving &&
+        Vector2.Distance(transform.position, workDestination) <= 0.08f;
+    public bool IsAtWorkplace => isOperatingWorker && AtWorkDestination && !isSleepingInBed && !dead;
 
     public void SetHomeAnchor(Vector2 pos) => homeAnchor = pos;
 
@@ -76,6 +172,7 @@ public class Villager : MonoBehaviour
 
     private void Start()
     {
+        if (dead) return;
         homeAnchor = transform.position;
         if (netId <= 0) netId = NetEvents.AllocateNetId();
         isLocal = ownerActorNumber == NetEvents.LocalActorNumber;
@@ -96,7 +193,7 @@ public class Villager : MonoBehaviour
         sh.transform.localScale = new Vector3(0.55f * invX, 0.24f * invY, 1f);
         sh.transform.localPosition = new Vector3(0f, -0.34f * invY, 0.02f);
         SpriteRenderer sr = sh.AddComponent<SpriteRenderer>();
-        sr.sprite = UITheme.CircleSprite;
+        UnitSpriteAnimation.SetGroundMarker(sr);
         sr.color = new Color(0.02f, 0.04f, 0.06f, 0.36f);
         sr.sortingOrder = 19;
         shadowTransform = sh.transform;
@@ -104,7 +201,7 @@ public class Villager : MonoBehaviour
 
     private void OnDestroy()
     {
-        CleanupAllAssignments(notifyNetwork: false);
+        if (!dead) CleanupAllAssignments();
     }
 
     public static Sprite GetVillagerSprite()
@@ -128,6 +225,7 @@ public class Villager : MonoBehaviour
 
     public void ApplyRoleVisual()
     {
+        if (dead) return;
         if (spriteRenderer == null) spriteRenderer = GetComponentInChildren<SpriteRenderer>();
         if (spriteRenderer == null) return;
 
@@ -154,8 +252,9 @@ public class Villager : MonoBehaviour
                 ? GetWorkerSprite()
                 : GetVillagerSprite();
             spriteRenderer.sprite = targetSpr;
+            string facing = spriteAnimation?.Facing;
             spriteAnimation = UnitSpriteAnimation.Create(spriteRenderer, visualRole.ToString());
-            spriteAnimation?.Face(spriteRenderer.transform.localRotation * Vector3.up);
+            spriteAnimation?.SetFacing(facing);
             targetSpr = spriteRenderer.sprite;
 
             if (targetSpr != null)
@@ -186,7 +285,29 @@ public class Villager : MonoBehaviour
 
     private void Update()
     {
-        // Remote villagers only do lightweight ambient idling on their own land (never affect local economy/alerts!)
+        if (dead)
+        {
+            if (spriteAnimation == null || spriteAnimation.AdvanceDeath(Time.deltaTime)) Destroy(gameObject);
+            return;
+        }
+        if (Health <= 0f) return;
+        if (!isLocal && hasRemotePosition)
+        {
+            if (remoteHidden) return;
+            Vector2 pos = transform.position;
+            Vector2 delta = remotePosition - pos;
+            isMoving = delta.sqrMagnitude > 0.0004f;
+            if (isMoving)
+            {
+                spriteAnimation?.Face(delta);
+                Vector2 next = Vector2.MoveTowards(pos, remotePosition, moveSpeed * 1.25f * Time.deltaTime);
+                transform.position = new Vector3(next.x, next.y, transform.position.z);
+            }
+            UpdateBodyAnimation(false);
+            return;
+        }
+
+        // Offline opponents and test bots have no simulation on another client.
         if (!isLocal)
         {
             ApplyRoleVisual();
@@ -219,13 +340,7 @@ public class Villager : MonoBehaviour
             else
             {
                 UpdateMovement(moodSpeedFactor);
-                bool isShipBuild = assignedBuilding.data != null && assignedBuilding.data.placementRule == PlacementRule.Ship;
-                float arriveDist = isShipBuild ? 3.2f : 2.4f;
-                bool closeToFootprint = assignedBuilding.DistanceToFootprint(transform.position) <= arriveDist;
-                bool reachedAccessPoint = !isMoving && Vector2.Distance(transform.position, buildDestinationPoint) <= 0.75f &&
-                                          assignedBuilding.DistanceToFootprint(transform.position) <= (arriveDist + 1.2f);
-
-                if (!hasArrivedAtBuildSite && (closeToFootprint || reachedAccessPoint))
+                if (!hasArrivedAtBuildSite && AtWorkDestination)
                 {
                     hasArrivedAtBuildSite = true;
                     isMoving = false;
@@ -234,9 +349,7 @@ public class Villager : MonoBehaviour
                 }
                 else if (!hasArrivedAtBuildSite && !isMoving)
                 {
-                    // Retry path to nearest walkable land/pier access tile
-                    buildDestinationPoint = assignedBuilding.GetNearestWalkableAccessPoint(transform.position);
-                    if (!SetPathTo(buildDestinationPoint))
+                    if (!SetWorkPath(assignedBuilding))
                     {
                         Release();
                     }
@@ -254,6 +367,7 @@ public class Villager : MonoBehaviour
 
         if (isNight && !worksAtNight && assignedShip == null)
         {
+            hasWorkDestination = false;
             HandleNightSleep(moodSpeedFactor);
             UpdateBodyAnimation(working: false);
             return;
@@ -273,21 +387,21 @@ public class Villager : MonoBehaviour
                 return;
             }
 
-            bool isWorkTime = assignedBuilding.IsCurrentlyWorkTime();
-            UpdateMovement(moodSpeedFactor);
-
-            if (isWorkTime)
+            if (assignedBuilding.IsCurrentlyWorkTime())
             {
-                if (assignedBuilding.DistanceToFootprint(transform.position) > 2.2f && !isMoving && Time.time >= nextWorkPathRetryTime)
+                if ((!hasWorkDestination || (!isMoving && !AtWorkDestination)) && Time.time >= nextWorkPathRetryTime)
                 {
-                    nextWorkPathRetryTime = Time.time + 1.5f;
-                    SetPathTo(assignedBuilding.GetNearestWalkableAccessPoint(transform.position));
+                    if (!SetWorkPath(assignedBuilding)) nextWorkPathRetryTime = Time.time + 1.5f;
                 }
-                UpdateBodyAnimation(working: !isMoving && assignedBuilding.DistanceToFootprint(transform.position) <= 2.2f);
-                UpdateMoodAndStamina(working: true, sleeping: false, night: isNight);
+                UpdateMovement(moodSpeedFactor);
+                bool working = IsAtWorkplace;
+                UpdateBodyAnimation(working);
+                UpdateMoodAndStamina(working, sleeping: false, night: isNight);
             }
             else
             {
+                hasWorkDestination = false;
+                UpdateMovement(moodSpeedFactor);
                 // Leisure break: stroll near workplace on valid land
                 if (!isMoving)
                 {
@@ -341,7 +455,6 @@ public class Villager : MonoBehaviour
                     (assignedBuilding.data?.productionResourceId == "wüstenfrucht" ? "Gather" : "Idle");
             }
             spriteAnimation.Update(clip);
-            spriteRenderer.transform.localRotation = spriteAnimation.Rotation;
             return;
         }
 
@@ -546,14 +659,38 @@ public class Villager : MonoBehaviour
         }
     }
 
-    private void Die(string cause)
+    public void ApplyNetworkDeath(object[] data)
     {
-        NotificationManager.Instance?.Notify("villager_died", $"Ein Bewohner ist gestorben ({cause}).", 8f, NotificationType.Warning);
-        CleanupAllAssignments(notifyNetwork: true);
-        Destroy(gameObject);
+        if (dead || isLocal) return;
+        // A production worker can still have the logical role Villager.
+        role = (Role)(int)data[5];
+        ApplyRoleVisual();
+        Die(null, data[1] as string, NetEvents.ApplyDeathPose(data, transform));
     }
 
-    private void CleanupAllAssignments(bool notifyNetwork)
+    private void Die(string cause, string facing = null, float elapsed = 0f)
+    {
+        if (dead) return;
+        dead = true;
+        Health = 0f;
+        isMoving = false;
+        if (isLocal)
+            NotificationManager.Instance?.Notify("villager_died", $"Ein Bewohner ist gestorben ({cause}).", 8f, NotificationType.Warning);
+        if (cause != null && PhotonNetwork.InRoom)
+            NetEvents.RaiseUnitDeath(NetEvents.VillagerDestroy, netId, spriteAnimation?.Facing,
+                transform.position, (int)lastAppliedVisualRole);
+
+        VillagerManager.Instance?.NotifyVillagerConverted(this);
+        CleanupAllAssignments();
+        UnitSpriteAnimation.DisableInteraction(gameObject);
+        if (healthBar != null) healthBar.gameObject.SetActive(false);
+        if (shadowTransform != null) shadowTransform.gameObject.SetActive(false);
+        if (!isLocal) GetComponent<FogMemory>()?.SetLogicalVisible(true);
+        if (!gameObject.activeInHierarchy || spriteAnimation == null || !spriteAnimation.BeginDeath(facing, elapsed))
+            Destroy(gameObject);
+    }
+
+    private void CleanupAllAssignments()
     {
         LeaveBedIfSleeping();
 
@@ -561,6 +698,7 @@ public class Villager : MonoBehaviour
         {
             if (isOperatingWorker) assignedBuilding.RemoveOperatingWorker(this);
             else assignedBuilding.UnregisterWorker(this);
+            hasWorkDestination = false;
             assignedBuilding = null;
         }
         isOperatingWorker = false;
@@ -571,17 +709,12 @@ public class Villager : MonoBehaviour
             assignedShip = null;
             if (s.assignedCrew == this) s.ReleaseCrew();
         }
-
-        if (notifyNetwork && isLocal && PhotonNetwork.InRoom)
-        {
-            NetEvents.RaiseReliable(NetEvents.VillagerDestroy, new object[] { netId });
-        }
     }
 
     public MoodRateSnapshot GetMoodRateSnapshot()
     {
         bool night = DayNightManager.Instance != null && DayNightManager.Instance.IsNight();
-        bool working = isOperatingWorker && assignedBuilding != null && assignedBuilding.IsCurrentlyWorkTime();
+        bool working = IsAtWorkplace && assignedBuilding != null && assignedBuilding.IsCurrentlyWorkTime();
         return ComputeMoodRates(working, isSleepingInBed, night);
     }
 
@@ -616,9 +749,55 @@ public class Villager : MonoBehaviour
 
     // ── Safe Land-Only Movement & Pathfinding ────────────────────────────────
 
+    private bool SetWorkPath(BuildingInstance building)
+    {
+        Vector2 from = transform.position;
+        if (building.data.placementRule == PlacementRule.Ship)
+        {
+            var path = BuildingManager.FindShipBuildPath(from, building);
+            if (path.Count == 0) return false;
+            workDestination = path[path.Count - 1];
+            hasWorkDestination = FollowPath(path);
+            return hasWorkDestination;
+        }
+        hasWorkDestination = false;
+        isMoving = false;
+        currentPath.Clear();
+        if (building.data.placementRule == PlacementRule.LandOnly)
+        {
+            // Even-sized buildings are centered between tiles. Aim for an actual cell center.
+            Vector2 first = (Vector2)building.transform.position -
+                new Vector2(building.FootprintWidth - 1, building.FootprintHeight - 1) * 0.5f;
+            float best = float.PositiveInfinity;
+            for (int x = 0; x < building.FootprintWidth; x++)
+            for (int y = 0; y < building.FootprintHeight; y++)
+            {
+                Vector2 cell = first + new Vector2(x, y);
+                float distance = (cell - from).sqrMagnitude;
+                if (distance >= best || !BuildingManager.IsWalkable(cell)) continue;
+                best = distance;
+                workDestination = cell;
+            }
+            if (float.IsInfinity(best)) return false;
+        }
+        else
+        {
+            // Unfinished piers need a walkable shore or pier access point.
+            workDestination = building.GetNearestWalkableAccessPoint(from);
+            if (!BuildingManager.IsWalkable(workDestination)) return false;
+        }
+
+        hasWorkDestination = SetPathTo(workDestination);
+        return hasWorkDestination;
+    }
+
     private bool SetPathTo(Vector2 destination)
     {
-        List<Vector2> path = BuildingManager.FindPath(transform.position, destination, 12000);
+        return FollowPath(BuildingManager.FindPath(transform.position, destination, 12000));
+    }
+
+    private bool FollowPath(List<Vector2> path)
+    {
         if (path == null || path.Count == 0)
         {
             isMoving = false;
@@ -643,11 +822,6 @@ public class Villager : MonoBehaviour
 
         Vector2 target = currentPath[currentWaypointIndex];
         Vector2 pos = transform.position;
-        if (BuildingManager.IsBlockedByWall(pos, target))
-        {
-            SetPathTo(currentPath[currentPath.Count - 1]);
-            return;
-        }
         Vector2 nextPos = Vector2.MoveTowards(pos, target, moveSpeed * speedMultiplier * Time.deltaTime);
 
         if (spriteAnimation != null)
@@ -701,23 +875,15 @@ public class Villager : MonoBehaviour
 
     public bool IsBusy()
     {
-        return assignedBuilding != null || isOperatingWorker || assignedShip != null || !gameObject.activeSelf;
+        return dead || assignedBuilding != null || isOperatingWorker || assignedShip != null || !gameObject.activeSelf;
     }
 
     public bool AssignToBuild(BuildingInstance building)
     {
         if (building == null || IsBusy()) return false;
+        if (!SetWorkPath(building)) return false;
+
         LeaveBedIfSleeping();
-
-        bool isShipBuild = building.data != null && building.data.placementRule == PlacementRule.Ship;
-        float arriveDist = isShipBuild ? 3.2f : 2.4f;
-        buildDestinationPoint = building.GetNearestWalkableAccessPoint(transform.position);
-
-        if (building.DistanceToFootprint(transform.position) > arriveDist && !SetPathTo(buildDestinationPoint))
-        {
-            return false;
-        }
-
         assignedBuilding = building;
         isOperatingWorker = false;
         hasArrivedAtBuildSite = false;
@@ -731,7 +897,8 @@ public class Villager : MonoBehaviour
         LeaveBedIfSleeping();
         assignedBuilding = building;
         isOperatingWorker = true;
-        SetPathTo(building.GetNearestWalkableAccessPoint(transform.position));
+        nextWorkPathRetryTime = 0f;
+        SetWorkPath(building);
     }
 
     public void Release()
@@ -741,6 +908,7 @@ public class Villager : MonoBehaviour
             if (isOperatingWorker) assignedBuilding.RemoveOperatingWorker(this);
             else assignedBuilding.UnregisterWorker(this);
         }
+        hasWorkDestination = false;
         assignedBuilding = null;
         isOperatingWorker = false;
         hasArrivedAtBuildSite = false;

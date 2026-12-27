@@ -70,12 +70,13 @@ public class ShipSailingMode : MonoBehaviour
         if (indicatorObj != null) indicatorObj.SetActive(true);
         if (previewRouteLine != null) previewRouteLine.enabled = true;
 
-        NotificationManager.Instance?.Notify("sail_mode", "Segel-Modus: Linksklick auf Wasser zum Losfahren (Rechtsklick = Abbrechen).", 3f, NotificationType.Info);
+        NotificationManager.Instance?.Notify("sail_mode", PointerInput.Mobile ? "Tippe zum Segeln auf Wasser." : "Segel-Modus: Linksklick auf Wasser zum Losfahren (Rechtsklick = Abbrechen).", 3f, NotificationType.Info);
     }
 
     public void DisableSailingMode()
     {
         isActive = false;
+        isTouchDown = false;
         isRightMouseDown = false;
         targetShip = null;
         if (indicatorObj != null) indicatorObj.SetActive(false);
@@ -124,7 +125,11 @@ public class ShipSailingMode : MonoBehaviour
 
     private void Update()
     {
-        if (Voyage.Loading) return;
+        if (Voyage.Loading || (Player_UI.Instance != null && Player_UI.Instance.IsBlockingModalOpen))
+        {
+            isTouchDown = false;
+            return;
+        }
         if (!isActive) return;
 
         if (targetShip == null || !targetShip.gameObject.activeInHierarchy)
@@ -164,7 +169,7 @@ public class ShipSailingMode : MonoBehaviour
         }
 
         if (HandleTouchSailing()) return;
-        if (Mouse.current == null) return;
+        if (PointerInput.Mobile || Mouse.current == null) return;
 
         bool overUI = UITheme.IsPointerOverUI();
         if (indicatorObj != null) indicatorObj.SetActive(!overUI);
@@ -222,11 +227,33 @@ public class ShipSailingMode : MonoBehaviour
         }
     }
 
+    public void TryTouchDestination(Vector2 world)
+    {
+        if (!isActive || targetShip == null) return;
+        Vector2Int grid = BuildingManager.ToGrid(world);
+        if (!BuildingManager.IsNavigableWater(grid))
+            grid = BuildingManager.FindNearestWaterCell(grid, 25);
+
+        bool validWater = BuildingManager.IsNavigableWater(grid) &&
+                          Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
+
+        if (validWater)
+        {
+            targetShip.MoveTo(new Vector3(grid.x, grid.y, targetShip.transform.position.z));
+            AudioManager.Instance?.PlaySelectSound();
+            DisableSailingMode();
+        }
+        else
+        {
+            AudioManager.Instance?.PlayErrorSound();
+        }
+    }
+
     private bool HandleTouchSailing()
     {
         if (Touchscreen.current == null) return false;
 
-        if (PointerInput.GetActiveTouchCount() >= 2)
+        if (PointerInput.MultiTouchThisFrame())
         {
             isTouchDown = false;
             touchMoved = true;
@@ -244,7 +271,7 @@ public class ShipSailingMode : MonoBehaviour
             return false;
         }
 
-        bool overUI = PointerInput.IsTouchOverUI(touchId);
+        bool overUI = PointerInput.TouchBlockedByUI(touchPos, touchId, began);
 
         if (began)
         {
@@ -252,8 +279,8 @@ public class ShipSailingMode : MonoBehaviour
             activeTouchId = touchId;
             touchStartedOnUI = overUI;
             touchMoved = overUI;
-            touchDownScreen = touchPos;
-            return true;
+            touchDownScreen = Touchscreen.current.primaryTouch.startPosition.ReadValue();
+            if (!ended && !canceled) return true;
         }
 
         if (isTouchDown && touchId == activeTouchId)
@@ -270,24 +297,7 @@ public class ShipSailingMode : MonoBehaviour
                 if (validTap)
                 {
                     Vector3 world = Camera.main.ScreenToWorldPoint(touchPos);
-                    world.z = -0.3f;
-                    Vector2Int grid = BuildingManager.ToGrid(world);
-                    if (!BuildingManager.IsNavigableWater(grid))
-                        grid = BuildingManager.FindNearestWaterCell(grid, 25);
-
-                    bool validWater = BuildingManager.IsNavigableWater(grid) &&
-                                      Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
-
-                    if (validWater)
-                    {
-                        targetShip.MoveTo(new Vector3(grid.x, grid.y, targetShip.transform.position.z));
-                        AudioManager.Instance?.PlaySelectSound();
-                        DisableSailingMode();
-                    }
-                    else
-                    {
-                        AudioManager.Instance?.PlayErrorSound();
-                    }
+                    TryTouchDestination(world);
                 }
             }
         }

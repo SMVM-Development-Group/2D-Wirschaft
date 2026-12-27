@@ -70,6 +70,7 @@ public class VillagerManager : MonoBehaviour
         {
             hudRefreshTimer = 0f;
             UpdateHUD();
+            BroadcastVillagers();
         }
 
         alertTimer += Time.deltaTime;
@@ -78,6 +79,52 @@ public class VillagerManager : MonoBehaviour
             alertTimer = 0f;
             CheckAlerts();
         }
+    }
+
+    public Villager FindEnemyNear(Vector2 center, float radius, int attacker)
+    {
+        Villager best = null;
+        float limit = radius * radius;
+        foreach (var v in activeVillagers)
+        {
+            if (v == null || v.ownerActorNumber == attacker) continue;
+            float distance = ((Vector2)v.transform.position - center).sqrMagnitude;
+            if (distance > limit || !v.CanBeAttackedBy(attacker)) continue;
+            best = v;
+            limit = distance;
+        }
+        return best;
+    }
+
+    private readonly List<int> snapshot = new List<int>();
+    private readonly Dictionary<int, Villager> remoteById = new Dictionary<int, Villager>();
+
+    private void BroadcastVillagers()
+    {
+        if (!PhotonNetwork.InRoom || PhotonNetwork.CurrentRoom.PlayerCount < 2) return;
+        snapshot.Clear();
+        foreach (var v in activeVillagers)
+        {
+            if (v == null || !v.isLocal || v.Health <= 0f) continue;
+            Vector2 pos = v.transform.position;
+            snapshot.Add(v.netId);
+            snapshot.Add(Mathf.RoundToInt(pos.x * 100f));
+            snapshot.Add(Mathf.RoundToInt(pos.y * 100f));
+            // Negative HP marks sleeping residents and passengers as hidden.
+            snapshot.Add(Mathf.RoundToInt(v.Exposed ? v.Health : -v.Health));
+        }
+        if (snapshot.Count > 0) NetEvents.RaiseUnreliable(NetEvents.VillagerState, snapshot.ToArray());
+    }
+
+    public void ReceiveVillagers(int sender, int[] data)
+    {
+        remoteById.Clear();
+        foreach (var v in activeVillagers)
+            if (v != null && !v.isLocal && v.ownerActorNumber == sender) remoteById[v.netId] = v;
+
+        for (int i = 0; i + 3 < data.Length; i += 4)
+            if (remoteById.TryGetValue(data[i], out Villager v))
+                v.ApplySnapshot(new Vector2(data[i + 1], data[i + 2]) * 0.01f, data[i + 3]);
     }
 
     public Villager FindByNetId(int netId)
@@ -165,7 +212,7 @@ public class VillagerManager : MonoBehaviour
                 return c;
             }
         }
-        // Deterministic concentric ring fallback (never spawns villagers in lakes/mountains/water!)
+        // Deterministic concentric ring fallback (never spawns villagers in lakes or water!)
         Vector2Int origin = BuildingManager.ToGrid(center);
         for (int r = 1; r <= 12; r++)
         {
@@ -235,9 +282,10 @@ public class VillagerManager : MonoBehaviour
 
             if (!b.NeedsMoreWorkers()) continue;
 
-            // Resolve true island ID (including Ships docked at a pier connected to an island!)
-            int targetIsland = ResolveBuildingIslandId(b);
-            Vector2 accessPos = b.GetNearestWalkableAccessPoint(b.transform.position);
+            // A ship can touch several pier networks. Let the actual path decide eligibility.
+            bool ship = b.data.placementRule == PlacementRule.Ship;
+            int targetIsland = ship ? -1 : ResolveBuildingIslandId(b);
+            Vector2 accessPos = ship ? (Vector2)b.transform.position : b.GetNearestWalkableAccessPoint(b.transform.position);
 
             // Gather all free local workers on the same island (including workers standing on piers!)
             workerCandidatesScratch.Clear();
@@ -308,7 +356,7 @@ public class VillagerManager : MonoBehaviour
 
     public Villager GetAvailableWorker() => GetAvailableWorker(Vector2.zero, false);
 
-    public Villager GetAvailableWorker(Vector2 nearPos, bool preferSameIsland = true, bool requireClearApproach = false)
+    public Villager GetAvailableWorker(Vector2 nearPos, bool preferSameIsland = true)
     {
         int targetIsland = preferSameIsland ? ResolveEntityIslandId(nearPos) : -1;
         bool useDist = nearPos != Vector2.zero;
@@ -320,7 +368,6 @@ public class VillagerManager : MonoBehaviour
             Villager v = activeVillagers[i];
             if (v == null || !v.isLocal || v.role != Villager.Role.Worker || v.IsBusy()) continue;
             if (targetIsland >= 0 && ResolveEntityIslandId(v.transform.position) != targetIsland) continue;
-            if (requireClearApproach && BuildingManager.IsBlockedByWall(nearPos, v.transform.position)) continue;
 
             float d = useDist ? Vector2.Distance(v.transform.position, nearPos) : 0f;
             if (d < bestDist)

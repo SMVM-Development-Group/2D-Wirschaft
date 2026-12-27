@@ -7,185 +7,1134 @@
     0.5,
     0.5
   ],
-  "direction": "north",
+  "directions": [
+    "Down",
+    "Up",
+    "Left",
+    "Right"
+  ],
   "origin": "top-left",
   "order": "row-major",
   "clips": [
     {
       "unit": "Villager",
+      "direction": "Down",
       "clip": "Idle",
-      "file": "Sheets/Villager/Villager_Idle.png",
+      "file": "Sheets/Villager/Villager_Down_Idle.png",
       "fps": 8,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Villager",
+      "direction": "Down",
       "clip": "Walk",
-      "file": "Sheets/Villager/Villager_Walk.png",
+      "file": "Sheets/Villager/Villager_Down_Walk.png",
       "fps": 20,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Villager",
+      "direction": "Down",
       "clip": "Gather",
-      "file": "Sheets/Villager/Villager_Gather.png",
+      "file": "Sheets/Villager/Villager_Down_Gather.png",
       "fps": 12,
       "loop": true,
+      "holdLast": false,
       "eventFrame": 8
     },
     {
+      "unit": "Villager",
+      "direction": "Down",
+      "clip": "Death",
+      "file": "Sheets/Villager/Villager_Down_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
       "unit": "Worker",
+      "direction": "Down",
       "clip": "Idle",
-      "file": "Sheets/Worker/Worker_Idle.png",
+      "file": "Sheets/Worker/Worker_Down_Idle.png",
       "fps": 8,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Worker",
+      "direction": "Down",
       "clip": "Walk",
-      "file": "Sheets/Worker/Worker_Walk.png",
+      "file": "Sheets/Worker/Worker_Down_Walk.png",
       "fps": 20,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Worker",
+      "direction": "Down",
       "clip": "Build",
-      "file": "Sheets/Worker/Worker_Build.png",
+      "file": "Sheets/Worker/Worker_Down_Build.png",
       "fps": 20,
       "loop": true,
+      "holdLast": false,
       "eventFrame": 8
     },
     {
       "unit": "Worker",
+      "direction": "Down",
       "clip": "Chop",
-      "file": "Sheets/Worker/Worker_Chop.png",
+      "file": "Sheets/Worker/Worker_Down_Chop.png",
       "fps": 16,
       "loop": true,
+      "holdLast": false,
       "eventFrame": 8
     },
     {
       "unit": "Worker",
+      "direction": "Down",
       "clip": "Mine",
-      "file": "Sheets/Worker/Worker_Mine.png",
+      "file": "Sheets/Worker/Worker_Down_Mine.png",
       "fps": 16,
       "loop": true,
+      "holdLast": false,
       "eventFrame": 8
     },
     {
       "unit": "Worker",
+      "direction": "Down",
       "clip": "Harvest",
-      "file": "Sheets/Worker/Worker_Harvest.png",
+      "file": "Sheets/Worker/Worker_Down_Harvest.png",
       "fps": 16,
       "loop": true,
+      "holdLast": false,
       "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Down",
+      "clip": "Death",
+      "file": "Sheets/Worker/Worker_Down_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
     },
     {
       "unit": "Spearman",
+      "direction": "Down",
       "clip": "Idle",
-      "file": "Sheets/Spearman/Spearman_Idle.png",
+      "file": "Sheets/Spearman/Spearman_Down_Idle.png",
       "fps": 8,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Spearman",
+      "direction": "Down",
       "clip": "Walk",
-      "file": "Sheets/Spearman/Spearman_Walk.png",
+      "file": "Sheets/Spearman/Spearman_Down_Walk.png",
       "fps": 20,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Spearman",
+      "direction": "Down",
       "clip": "Thrust",
-      "file": "Sheets/Spearman/Spearman_Thrust.png",
+      "file": "Sheets/Spearman/Spearman_Down_Thrust.png",
       "fps": 20,
       "loop": false,
+      "holdLast": false,
       "eventFrame": 8
     },
     {
+      "unit": "Spearman",
+      "direction": "Down",
+      "clip": "Death",
+      "file": "Sheets/Spearman/Spearman_Down_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
       "unit": "Shieldbearer",
+      "direction": "Down",
       "clip": "Idle",
-      "file": "Sheets/Shieldbearer/Shieldbearer_Idle.png",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Down_Idle.png",
       "fps": 8,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Shieldbearer",
+      "direction": "Down",
       "clip": "Walk",
-      "file": "Sheets/Shieldbearer/Shieldbearer_Walk.png",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Down_Walk.png",
       "fps": 20,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Shieldbearer",
+      "direction": "Down",
       "clip": "Bash",
-      "file": "Sheets/Shieldbearer/Shieldbearer_Bash.png",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Down_Bash.png",
       "fps": 18,
       "loop": false,
+      "holdLast": false,
       "eventFrame": 8
     },
     {
       "unit": "Shieldbearer",
+      "direction": "Down",
       "clip": "Guard",
-      "file": "Sheets/Shieldbearer/Shieldbearer_Guard.png",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Down_Guard.png",
       "fps": 12,
       "loop": false,
+      "holdLast": false,
       "eventFrame": 6
     },
     {
+      "unit": "Shieldbearer",
+      "direction": "Down",
+      "clip": "Death",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Down_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
       "unit": "Swordsman",
+      "direction": "Down",
       "clip": "Idle",
-      "file": "Sheets/Swordsman/Swordsman_Idle.png",
+      "file": "Sheets/Swordsman/Swordsman_Down_Idle.png",
       "fps": 8,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Swordsman",
+      "direction": "Down",
       "clip": "Walk",
-      "file": "Sheets/Swordsman/Swordsman_Walk.png",
+      "file": "Sheets/Swordsman/Swordsman_Down_Walk.png",
       "fps": 20,
       "loop": true,
+      "holdLast": false,
       "eventFrame": null
     },
     {
       "unit": "Swordsman",
+      "direction": "Down",
       "clip": "Slash",
-      "file": "Sheets/Swordsman/Swordsman_Slash.png",
+      "file": "Sheets/Swordsman/Swordsman_Down_Slash.png",
       "fps": 20,
       "loop": false,
+      "holdLast": false,
       "eventFrame": 8
     },
     {
-      "unit": "Archer",
-      "clip": "Idle",
-      "file": "Sheets/Archer/Archer_Idle.png",
-      "fps": 8,
-      "loop": true,
-      "eventFrame": null
-    },
-    {
-      "unit": "Archer",
-      "clip": "Walk",
-      "file": "Sheets/Archer/Archer_Walk.png",
-      "fps": 20,
-      "loop": true,
-      "eventFrame": null
-    },
-    {
-      "unit": "Archer",
-      "clip": "Shoot",
-      "file": "Sheets/Archer/Archer_Shoot.png",
+      "unit": "Swordsman",
+      "direction": "Down",
+      "clip": "Death",
+      "file": "Sheets/Swordsman/Swordsman_Down_Death.png",
       "fps": 16,
       "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Down",
+      "clip": "Idle",
+      "file": "Sheets/Archer/Archer_Down_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Down",
+      "clip": "Walk",
+      "file": "Sheets/Archer/Archer_Down_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Down",
+      "clip": "Shoot",
+      "file": "Sheets/Archer/Archer_Down_Shoot.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": false,
       "eventFrame": 10
+    },
+    {
+      "unit": "Archer",
+      "direction": "Down",
+      "clip": "Death",
+      "file": "Sheets/Archer/Archer_Down_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Up",
+      "clip": "Idle",
+      "file": "Sheets/Villager/Villager_Up_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Up",
+      "clip": "Walk",
+      "file": "Sheets/Villager/Villager_Up_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Up",
+      "clip": "Gather",
+      "file": "Sheets/Villager/Villager_Up_Gather.png",
+      "fps": 12,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Villager",
+      "direction": "Up",
+      "clip": "Death",
+      "file": "Sheets/Villager/Villager_Up_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Up",
+      "clip": "Idle",
+      "file": "Sheets/Worker/Worker_Up_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Up",
+      "clip": "Walk",
+      "file": "Sheets/Worker/Worker_Up_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Up",
+      "clip": "Build",
+      "file": "Sheets/Worker/Worker_Up_Build.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Up",
+      "clip": "Chop",
+      "file": "Sheets/Worker/Worker_Up_Chop.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Up",
+      "clip": "Mine",
+      "file": "Sheets/Worker/Worker_Up_Mine.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Up",
+      "clip": "Harvest",
+      "file": "Sheets/Worker/Worker_Up_Harvest.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Up",
+      "clip": "Death",
+      "file": "Sheets/Worker/Worker_Up_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Up",
+      "clip": "Idle",
+      "file": "Sheets/Spearman/Spearman_Up_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Up",
+      "clip": "Walk",
+      "file": "Sheets/Spearman/Spearman_Up_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Up",
+      "clip": "Thrust",
+      "file": "Sheets/Spearman/Spearman_Up_Thrust.png",
+      "fps": 20,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Up",
+      "clip": "Death",
+      "file": "Sheets/Spearman/Spearman_Up_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Up",
+      "clip": "Idle",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Up_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Up",
+      "clip": "Walk",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Up_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Up",
+      "clip": "Bash",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Up_Bash.png",
+      "fps": 18,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Up",
+      "clip": "Guard",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Up_Guard.png",
+      "fps": 12,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 6
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Up",
+      "clip": "Death",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Up_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Up",
+      "clip": "Idle",
+      "file": "Sheets/Swordsman/Swordsman_Up_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Up",
+      "clip": "Walk",
+      "file": "Sheets/Swordsman/Swordsman_Up_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Up",
+      "clip": "Slash",
+      "file": "Sheets/Swordsman/Swordsman_Up_Slash.png",
+      "fps": 20,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Up",
+      "clip": "Death",
+      "file": "Sheets/Swordsman/Swordsman_Up_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Up",
+      "clip": "Idle",
+      "file": "Sheets/Archer/Archer_Up_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Up",
+      "clip": "Walk",
+      "file": "Sheets/Archer/Archer_Up_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Up",
+      "clip": "Shoot",
+      "file": "Sheets/Archer/Archer_Up_Shoot.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 10
+    },
+    {
+      "unit": "Archer",
+      "direction": "Up",
+      "clip": "Death",
+      "file": "Sheets/Archer/Archer_Up_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Left",
+      "clip": "Idle",
+      "file": "Sheets/Villager/Villager_Left_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Left",
+      "clip": "Walk",
+      "file": "Sheets/Villager/Villager_Left_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Left",
+      "clip": "Gather",
+      "file": "Sheets/Villager/Villager_Left_Gather.png",
+      "fps": 12,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Villager",
+      "direction": "Left",
+      "clip": "Death",
+      "file": "Sheets/Villager/Villager_Left_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Left",
+      "clip": "Idle",
+      "file": "Sheets/Worker/Worker_Left_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Left",
+      "clip": "Walk",
+      "file": "Sheets/Worker/Worker_Left_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Left",
+      "clip": "Build",
+      "file": "Sheets/Worker/Worker_Left_Build.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Left",
+      "clip": "Chop",
+      "file": "Sheets/Worker/Worker_Left_Chop.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Left",
+      "clip": "Mine",
+      "file": "Sheets/Worker/Worker_Left_Mine.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Left",
+      "clip": "Harvest",
+      "file": "Sheets/Worker/Worker_Left_Harvest.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Left",
+      "clip": "Death",
+      "file": "Sheets/Worker/Worker_Left_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Left",
+      "clip": "Idle",
+      "file": "Sheets/Spearman/Spearman_Left_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Left",
+      "clip": "Walk",
+      "file": "Sheets/Spearman/Spearman_Left_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Left",
+      "clip": "Thrust",
+      "file": "Sheets/Spearman/Spearman_Left_Thrust.png",
+      "fps": 20,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Left",
+      "clip": "Death",
+      "file": "Sheets/Spearman/Spearman_Left_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Left",
+      "clip": "Idle",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Left_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Left",
+      "clip": "Walk",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Left_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Left",
+      "clip": "Bash",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Left_Bash.png",
+      "fps": 18,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Left",
+      "clip": "Guard",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Left_Guard.png",
+      "fps": 12,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 6
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Left",
+      "clip": "Death",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Left_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Left",
+      "clip": "Idle",
+      "file": "Sheets/Swordsman/Swordsman_Left_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Left",
+      "clip": "Walk",
+      "file": "Sheets/Swordsman/Swordsman_Left_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Left",
+      "clip": "Slash",
+      "file": "Sheets/Swordsman/Swordsman_Left_Slash.png",
+      "fps": 20,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Left",
+      "clip": "Death",
+      "file": "Sheets/Swordsman/Swordsman_Left_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Left",
+      "clip": "Idle",
+      "file": "Sheets/Archer/Archer_Left_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Left",
+      "clip": "Walk",
+      "file": "Sheets/Archer/Archer_Left_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Left",
+      "clip": "Shoot",
+      "file": "Sheets/Archer/Archer_Left_Shoot.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 10
+    },
+    {
+      "unit": "Archer",
+      "direction": "Left",
+      "clip": "Death",
+      "file": "Sheets/Archer/Archer_Left_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Right",
+      "clip": "Idle",
+      "file": "Sheets/Villager/Villager_Right_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Right",
+      "clip": "Walk",
+      "file": "Sheets/Villager/Villager_Right_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "direction": "Right",
+      "clip": "Gather",
+      "file": "Sheets/Villager/Villager_Right_Gather.png",
+      "fps": 12,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Villager",
+      "direction": "Right",
+      "clip": "Death",
+      "file": "Sheets/Villager/Villager_Right_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Right",
+      "clip": "Idle",
+      "file": "Sheets/Worker/Worker_Right_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Right",
+      "clip": "Walk",
+      "file": "Sheets/Worker/Worker_Right_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "direction": "Right",
+      "clip": "Build",
+      "file": "Sheets/Worker/Worker_Right_Build.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Right",
+      "clip": "Chop",
+      "file": "Sheets/Worker/Worker_Right_Chop.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Right",
+      "clip": "Mine",
+      "file": "Sheets/Worker/Worker_Right_Mine.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Right",
+      "clip": "Harvest",
+      "file": "Sheets/Worker/Worker_Right_Harvest.png",
+      "fps": 16,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "direction": "Right",
+      "clip": "Death",
+      "file": "Sheets/Worker/Worker_Right_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Right",
+      "clip": "Idle",
+      "file": "Sheets/Spearman/Spearman_Right_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Right",
+      "clip": "Walk",
+      "file": "Sheets/Spearman/Spearman_Right_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Right",
+      "clip": "Thrust",
+      "file": "Sheets/Spearman/Spearman_Right_Thrust.png",
+      "fps": 20,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Spearman",
+      "direction": "Right",
+      "clip": "Death",
+      "file": "Sheets/Spearman/Spearman_Right_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Right",
+      "clip": "Idle",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Right_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Right",
+      "clip": "Walk",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Right_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Right",
+      "clip": "Bash",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Right_Bash.png",
+      "fps": 18,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Right",
+      "clip": "Guard",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Right_Guard.png",
+      "fps": 12,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 6
+    },
+    {
+      "unit": "Shieldbearer",
+      "direction": "Right",
+      "clip": "Death",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Right_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Right",
+      "clip": "Idle",
+      "file": "Sheets/Swordsman/Swordsman_Right_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Right",
+      "clip": "Walk",
+      "file": "Sheets/Swordsman/Swordsman_Right_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Right",
+      "clip": "Slash",
+      "file": "Sheets/Swordsman/Swordsman_Right_Slash.png",
+      "fps": 20,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Swordsman",
+      "direction": "Right",
+      "clip": "Death",
+      "file": "Sheets/Swordsman/Swordsman_Right_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Right",
+      "clip": "Idle",
+      "file": "Sheets/Archer/Archer_Right_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Right",
+      "clip": "Walk",
+      "file": "Sheets/Archer/Archer_Right_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "holdLast": false,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "direction": "Right",
+      "clip": "Shoot",
+      "file": "Sheets/Archer/Archer_Right_Shoot.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": false,
+      "eventFrame": 10
+    },
+    {
+      "unit": "Archer",
+      "direction": "Right",
+      "clip": "Death",
+      "file": "Sheets/Archer/Archer_Right_Death.png",
+      "fps": 16,
+      "loop": false,
+      "holdLast": true,
+      "eventFrame": null
     }
   ]
 }

@@ -141,6 +141,7 @@ public class SelectionManager : MonoBehaviour
         {
             if (hoverQuad != null) hoverQuad.SetActive(false);
             isMouseDownLeft = false;
+            TouchBox = TouchAdd = false;
             isDraggingSelection = false;
             isTouchDown = false;
             touchCanceledByDragOrPinch = true;
@@ -155,7 +156,7 @@ public class SelectionManager : MonoBehaviour
             return;
         }
 
-        if (Mouse.current == null)
+        if (PointerInput.Mobile || Mouse.current == null)
         {
             if (hoverQuad != null) hoverQuad.SetActive(false);
             return;
@@ -166,7 +167,7 @@ public class SelectionManager : MonoBehaviour
         Vector3 mouseWorld3 = mainCam.ScreenToWorldPoint(mouseScreen);
         Vector2 mouseWorld = new Vector2(mouseWorld3.x, mouseWorld3.y);
 
-        // Update tile hover highlight cleanly (skip impassable lakes/mountains, tint by active command!)
+        // Update tile hover highlight cleanly (skip impassable lakes, tint by active command!)
         if (hoverQuad != null)
         {
             Vector2Int g = BuildingManager.ToGrid(mouseWorld);
@@ -202,14 +203,37 @@ public class SelectionManager : MonoBehaviour
         HandleRightMouse(mouseScreen, mouseWorld, overUI);
     }
 
+    public bool TouchBox { get; private set; }
+    public bool TouchAdd { get; set; }
+
+    public void ToggleTouchBox()
+    {
+        CancelTouchCommand();
+        TouchBox = !TouchBox;
+    }
+
+    public void CancelTouchCommand()
+    {
+        pendingCommandMode = ArmyCommandMode.None;
+        waitingForObserveSecondPoint = false;
+        if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+        UpdateCommandHUD();
+    }
+
+    public void ResetTouchSelection()
+    {
+        TouchBox = TouchAdd = isDraggingSelection = isTouchDown = false;
+        ClearSoldierSelection();
+    }
+
     private bool HandleTouchInput()
     {
         if (Touchscreen.current == null) return false;
 
-        int activeCount = PointerInput.GetActiveTouchCount();
-        if (activeCount >= 2)
+        if (PointerInput.MultiTouchThisFrame())
         {
             // Multi-touch (pinch/zoom): cancel any pending tap or long-press
+            isDraggingSelection = false;
             isTouchDown = false;
             touchCanceledByDragOrPinch = true;
             return true;
@@ -226,7 +250,7 @@ public class SelectionManager : MonoBehaviour
             return false;
         }
 
-        bool overUI = PointerInput.IsTouchOverUI(touchId);
+        bool overUI = PointerInput.TouchBlockedByUI(touchPos, touchId, began);
 
         if (began)
         {
@@ -235,20 +259,34 @@ public class SelectionManager : MonoBehaviour
             touchStartedOnUI = overUI;
             touchCanceledByDragOrPinch = overUI;
             touchLongPressTriggered = false;
-            touchDownScreen = touchPos;
+            touchDownScreen = Touchscreen.current.primaryTouch.startPosition.ReadValue();
             touchDownTime = Time.unscaledTime;
-            return true;
+            if (TouchBox && !overUI) dragStartScreen = dragCurrentScreen = touchPos;
+            if (!ended && !canceled) return true;
         }
 
         if (isTouchDown && touchId == activeTouchId)
         {
+            if (TouchBox && !touchStartedOnUI)
+            {
+                dragCurrentScreen = touchPos;
+                isDraggingSelection |= Vector2.Distance(dragStartScreen, touchPos) >= PointerInput.TapMoveThresholdPx;
+                if (ended || canceled)
+                {
+                    if (ended && isDraggingSelection && !overUI)
+                        SelectSoldiersInBox(dragStartScreen, touchPos, TouchAdd);
+                    TouchBox = isDraggingSelection = isTouchDown = false;
+                }
+                return true;
+            }
+
             if (Vector2.Distance(touchDownScreen, touchPos) >= PointerInput.TapMoveThresholdPx)
             {
                 // User is dragging to pan the camera
                 touchCanceledByDragOrPinch = true;
             }
 
-            if (held && !touchCanceledByDragOrPinch && !touchLongPressTriggered &&
+            if (held && !overUI && pendingCommandMode == ArmyCommandMode.None && !touchCanceledByDragOrPinch && !touchLongPressTriggered &&
                 selectedSoldiers.Count > 0 &&
                 Time.unscaledTime - touchDownTime >= PointerInput.LongPressDurationSec)
             {
@@ -278,7 +316,7 @@ public class SelectionManager : MonoBehaviour
                     }
                     else
                     {
-                        HandleSingleLeftClick(worldPos, additive: false);
+                        HandleSingleLeftClick(worldPos, TouchAdd);
                     }
                 }
             }
@@ -304,7 +342,7 @@ public class SelectionManager : MonoBehaviour
             BuildingInstance bld = hits[i].GetComponentInParent<BuildingInstance>();
             if (bld != null && bld.ownerActorNumber != localActor && FogProjector.IsVisible(bld.transform.position)) return true;
         }
-        return false;
+        return VillagerManager.Instance?.FindEnemyNear(worldPos, 0.48f, localActor) != null;
     }
 
     private void HandleHotkeys()
@@ -639,6 +677,17 @@ public class SelectionManager : MonoBehaviour
                 }
             }
 
+            // Residents can overlap a workplace and may have no collider.
+            Villager resident = VillagerManager.Instance?.FindEnemyNear(worldPos, 0.48f, localActor);
+            if (resident != null)
+            {
+                if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+                foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackVillager(resident);
+                FloatingCombatText.Spawn(resident.transform.position + Vector3.up * 0.6f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
+                AudioManager.Instance?.PlaySelectSound();
+                return;
+            }
+
             // Check enemy building
             for (int i = 0; i < hits.Length; i++)
             {
@@ -706,6 +755,11 @@ public class SelectionManager : MonoBehaviour
 
     public void IssueMinimapOrder(Vector2 worldPos)
     {
+        if (PointerInput.Mobile && pendingCommandMode != ArmyCommandMode.None && selectedSoldiers.Count > 0)
+        {
+            ExecutePendingCommandAt(worldPos);
+            return;
+        }
         if (selectedSoldiers.Count == 0) return;
         if (observeLineRenderer != null) observeLineRenderer.enabled = false;
         Vector2 snapped = SnapToNearestWalkable(worldPos, 8);
@@ -799,6 +853,7 @@ public class SelectionManager : MonoBehaviour
 
     public void BeginMoveCommand()
     {
+        TouchBox = false;
         if (selectedSoldiers.Count == 0) return;
         pendingCommandMode = ArmyCommandMode.Move;
         waitingForObserveSecondPoint = false;
@@ -807,6 +862,7 @@ public class SelectionManager : MonoBehaviour
 
     public void BeginAttackCommand()
     {
+        TouchBox = false;
         if (selectedSoldiers.Count == 0) return;
         pendingCommandMode = ArmyCommandMode.AttackMove;
         waitingForObserveSecondPoint = false;
@@ -815,6 +871,7 @@ public class SelectionManager : MonoBehaviour
 
     public void BeginObserveCommand()
     {
+        TouchBox = false;
         if (selectedSoldiers.Count == 0) return;
         pendingCommandMode = ArmyCommandMode.Observe;
         waitingForObserveSecondPoint = false;
@@ -850,17 +907,17 @@ public class SelectionManager : MonoBehaviour
         }
     }
 
-    private void SaveControlGroup(int groupIdx)
+    public void SaveControlGroup(int groupIdx)
     {
         if (selectedSoldiers.Count == 0) return;
         controlGroups[groupIdx] = new List<Soldier>(selectedSoldiers);
         NotificationManager.Instance?.Notify($"cg_{groupIdx}", $"Gruppe {groupIdx} gespeichert ({selectedSoldiers.Count} Soldaten).", 2f, NotificationType.Info);
     }
 
-    private void RecallControlGroup(int groupIdx)
+    public void RecallControlGroup(int groupIdx)
     {
         if (!controlGroups.TryGetValue(groupIdx, out List<Soldier> list) || list == null) return;
-        list.RemoveAll(s => s == null || s.IsDead);
+        list.RemoveAll(s => s == null || s.IsDead || s.isEmbarked || !s.isActiveAndEnabled);
         if (list.Count == 0) return;
 
         bool doubleTap = lastRecalledGroup == groupIdx && (Time.unscaledTime - lastGroupRecallTime) < 0.42f;
@@ -920,6 +977,14 @@ public class SelectionManager : MonoBehaviour
         else if (pendingCommandMode == ArmyCommandMode.Observe) hint = waitingForObserveSecondPoint ? "Linksklick für 2. Patrouillenpunkt" : "Linksklick für 1. Patrouillenpunkt";
         else if (selectedSoldiers.Count > 0) hint = $"{selectedSoldiers.Count} Einheiten gewählt  |  Rechtsklick / Gedrückt halten: Befehl";
 
+        if (PointerInput.Mobile)
+            hint = pendingCommandMode switch
+            {
+                ArmyCommandMode.Move => "Ziel antippen",
+                ArmyCommandMode.AttackMove => "Angriffsziel antippen",
+                ArmyCommandMode.Observe => waitingForObserveSecondPoint ? "Zweiten Punkt antippen" : "Ersten Punkt antippen",
+                _ => "Ziel halten für Befehl"
+            };
         Player_UI.Instance.SetSoldierCommandState(selectedSoldiers.Count > 0, pendingCommandMode, waitingForObserveSecondPoint, hint);
     }
 

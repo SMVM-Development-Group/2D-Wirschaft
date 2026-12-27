@@ -29,7 +29,9 @@ public sealed partial class Voyage
         public bool leaving;
     }
 
-    // Snappier ~2.6s chart unroll (down from 4.0s) and ~7.5s total seamless launch!
+    // Keep shader, audio cues and the host's scene trigger on the same timeline.
+    const float LaunchSpeed = 1.65f;
+    int displayedPercent = -1;
     internal static bool ChartVisible => !current || current.elapsed >= 2.6f;
     internal static bool Loading => current && current.launching;
 
@@ -95,6 +97,7 @@ public sealed partial class Voyage
         fadingHud.Clear();
         painting.style.opacity = 1;
         progress.text = "";
+        displayedPercent = -1;
         foreach (var actor in cast) actor.tag?.RemoveFromHierarchy();
         cast.Clear();
     }
@@ -291,7 +294,7 @@ public sealed partial class Voyage
         if (float.IsNaN(drift.x) || float.IsNaN(drift.y)) drift = Vector2.zero;
         drift = Vector2.Lerp(drift, targetDrift, 1 - Exp(-2.76f * dt));
 
-        if (launching && travel >= 1) Advance(dt);
+        if (launching && travel >= 1) Advance(dt * LaunchSpeed);
         MixHarbor();
         AnimateCrew(pointer * new Vector2(1600, 900));
         stage.SetFloat("clockTime", clock);
@@ -315,7 +318,12 @@ public sealed partial class Voyage
         if (second != previousSecond && second <= 3)
             NotifyCrew(second == 3 ? Signal.Depart : Signal.Tick);
         if (elapsed >= 2.6f) load = Max(load, .55f * PhotonNetwork.LevelLoadingProgress);
-        progress.text = elapsed > 2.4f && zoomTime < 1.2f ? $"Kartiere Inseln   {FloorToInt(load * 100)}%" : "";
+        int percent = elapsed > 2.4f && zoomTime < 1.2f ? FloorToInt(load * 100) : -1;
+        if (percent != displayedPercent)
+        {
+            displayedPercent = percent;
+            progress.text = percent < 0 ? "" : $"Kartiere Inseln   {percent}%";
+        }
         progress.style.opacity = 1 - Ease(zoomTime / 1.2f);
         if (!spawned || !Camera.main || !GameManager.Instance) return;
         chartAge += dt;

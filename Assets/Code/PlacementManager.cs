@@ -56,6 +56,7 @@ public class PlacementManager : MonoBehaviour
 
     private Camera mainCamera;
 
+    public bool RepeatPlacement { get; set; }
     public bool IsPlacing => isPlacing;
     public bool IsDraggingPier => isDraggingPier;
     public BuildingData CurrentBuilding => currentBuilding;
@@ -137,6 +138,7 @@ public class PlacementManager : MonoBehaviour
         if (data.placementRule != PlacementRule.Pier)
         {
             CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+            if (PointerInput.Mobile && !hasTouchPreview && ghostParent != null) ghostParent.SetActive(false);
         }
 
         Player_UI.Instance?.ShowPlacementBanner(data);
@@ -146,6 +148,7 @@ public class PlacementManager : MonoBehaviour
     public void CancelPlacement(bool silent = false)
     {
         isPlacing = false;
+        RepeatPlacement = false;
         currentBuilding = null;
         isDraggingPier = false;
         isRightMouseDown = false;
@@ -185,6 +188,7 @@ public class PlacementManager : MonoBehaviour
             currentOccupiedWidth = currentOccupiedHeight;
             currentOccupiedHeight = tmp;
             CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+            if (PointerInput.Mobile && !hasTouchPreview && ghostParent != null) ghostParent.SetActive(false);
             if (hasTouchPreview)
             {
                 touchPreviewCenter = SnapCenter(touchPreviewCenter, currentOccupiedWidth, currentOccupiedHeight);
@@ -199,6 +203,11 @@ public class PlacementManager : MonoBehaviour
     public void ConfirmCurrentPlacement()
     {
         if (!isPlacing || currentBuilding == null || currentBuilding.placementRule == PlacementRule.Pier) return;
+        if (!hasTouchPreview && PointerInput.Mobile)
+        {
+            NotificationManager.Instance?.Notify("place_first", "Tippe zuerst einen Bauplatz an.", 2f, NotificationType.Info);
+            return;
+        }
         if (!hasTouchPreview && mainCamera != null)
         {
             Vector3 centerWorld = mainCamera.transform.position;
@@ -233,7 +242,12 @@ public class PlacementManager : MonoBehaviour
 
     private void Update()
     {
-        if (Voyage.Loading) return;
+        if (Voyage.Loading || (Player_UI.Instance != null && Player_UI.Instance.IsBlockingModalOpen))
+        {
+            isTouchDown = false;
+            if (isDraggingPier) { isDraggingPier = false; HidePierPreview(); }
+            return;
+        }
         if (!isPlacing || currentBuilding == null) return;
         if (Mouse.current == null && Touchscreen.current == null) return;
         if (mainCamera == null) mainCamera = Camera.main;
@@ -248,7 +262,7 @@ public class PlacementManager : MonoBehaviour
         }
 
         // Right-click cancels placement ONLY on a clean click (<= 8px drag) so right-drag camera pan works!
-        if (Mouse.current != null)
+        if (Mouse.current != null && !PointerInput.Mobile)
         {
             if (Mouse.current.rightButton.wasPressedThisFrame)
             {
@@ -281,7 +295,7 @@ public class PlacementManager : MonoBehaviour
         }
 
         if (HandleTouchPlacement()) return;
-        if (Mouse.current == null) return;
+        if (PointerInput.Mobile || Mouse.current == null) return;
 
         // Hide ghost & skip world clicks while pointer is over UI!
         bool overUI = UITheme.IsPointerOverUI();
@@ -331,8 +345,7 @@ public class PlacementManager : MonoBehaviour
     {
         if (Touchscreen.current == null) return false;
 
-        int activeCount = PointerInput.GetActiveTouchCount();
-        if (activeCount >= 2)
+        if (PointerInput.MultiTouchThisFrame())
         {
             // Multi-touch pinch: cancel active pier drag or pending tap
             isDraggingPier = false;
@@ -353,7 +366,7 @@ public class PlacementManager : MonoBehaviour
             return hasTouchPreview;
         }
 
-        bool overUI = PointerInput.IsTouchOverUI(touchId);
+        bool overUI = PointerInput.TouchBlockedByUI(touchPos, touchId, began);
         Vector3 touchWorld = mainCamera.ScreenToWorldPoint(touchPos);
         touchWorld.z = 0f;
 
@@ -366,7 +379,7 @@ public class PlacementManager : MonoBehaviour
                 isDraggingPier = true;
                 pierDragStart = hovered;
                 pierDragEnd = hovered;
-                return true;
+                if (!ended && !canceled) return true;
             }
 
             if (isDraggingPier)
@@ -393,8 +406,8 @@ public class PlacementManager : MonoBehaviour
             activeTouchId = touchId;
             touchStartedOnUI = overUI;
             touchMovedBeyondTap = overUI;
-            touchDownScreen = touchPos;
-            return true;
+            touchDownScreen = Touchscreen.current.primaryTouch.startPosition.ReadValue();
+            if (!ended && !canceled) return true;
         }
 
         if (isTouchDown && touchId == activeTouchId)
@@ -478,6 +491,7 @@ public class PlacementManager : MonoBehaviour
             currentOccupiedHeight = bestH;
             currentRotationDegrees = bestRot;
             CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+            if (PointerInput.Mobile && !hasTouchPreview && ghostParent != null) ghostParent.SetActive(false);
         }
 
         if (ghostParent != null)
@@ -527,7 +541,7 @@ public class PlacementManager : MonoBehaviour
 
                 if (IslandManager.IsTerrainBlocked(grid))
                 {
-                    reason = "Auf Bergen und Seen kann nicht gebaut werden.";
+                    reason = "Auf Seen kann nicht gebaut werden.";
                     return false;
                 }
                 if (BuildingManager.IsOccupied(grid))
@@ -641,12 +655,16 @@ public class PlacementManager : MonoBehaviour
 
         AudioManager.Instance?.PlayPlacementSound(center);
 
-        // Wall segments can be placed consecutively with mouse or touch.
+        // Keep placing if Shift is held and player can still afford it; otherwise exit cleanly
         bool shiftHeld = Keyboard.current != null && (Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed);
-        bool continuePlacing = shiftHeld || currentBuilding.fortificationType == FortificationType.Wall;
-        if (!continuePlacing || !ResourceManager.Instance.CanAfford(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost))
+        if ((!shiftHeld && !RepeatPlacement) || !ResourceManager.Instance.CanAfford(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost))
         {
             CancelPlacement(silent: true);
+        }
+        else if (hasTouchPreview)
+        {
+            hasTouchPreview = false;
+            if (ghostParent != null) ghostParent.SetActive(false);
         }
     }
 
@@ -858,6 +876,7 @@ public class PlacementManager : MonoBehaviour
             currentOccupiedHeight = bestH;
             currentRotationDegrees = bestRot;
             CreateGhostVisual(currentOccupiedWidth, currentOccupiedHeight);
+            if (PointerInput.Mobile && !hasTouchPreview && ghostParent != null) ghostParent.SetActive(false);
         }
 
         if (ghostParent != null)

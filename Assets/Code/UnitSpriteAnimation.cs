@@ -7,9 +7,20 @@ internal sealed class UnitSpriteAnimation
     private const string ResourceRoot = "UnitAnimations/";
     private static readonly int TeamMask = Shader.PropertyToID("_TeamMask");
     private static readonly int TeamColor = Shader.PropertyToID("_TeamColor");
-    private static readonly MaterialPropertyBlock Properties = new MaterialPropertyBlock();
     private static Manifest manifest;
-    private static Material teamMaterial;
+    private static Shader teamShader;
+    private static Material markerMaterial;
+
+    public static void SetGroundMarker(SpriteRenderer marker)
+    {
+        marker.sprite = UITheme.CircleSprite;
+        // Keep ground markers bound to the circle even on the first frame of a sheet change.
+        if (markerMaterial == null)
+        {
+            markerMaterial = new Material(marker.sharedMaterial) { mainTexture = marker.sprite.texture };
+        }
+        marker.sharedMaterial = markerMaterial;
+    }
 
     [Serializable]
     private sealed class Manifest
@@ -21,25 +32,29 @@ internal sealed class UnitSpriteAnimation
     [Serializable]
     private sealed class Clip
     {
-        public string unit, clip, file;
+        public string unit, direction, clip, file;
         public int fps;
         public bool loop;
         [NonSerialized] public Sprite[] sprites;
         [NonSerialized] public Texture2D mask;
+        [NonSerialized] public Dictionary<Color, Material> materials;
     }
 
     private readonly SpriteRenderer renderer;
     private readonly Dictionary<string, Clip> clips;
     private Clip current;
     private float frame;
-    private float facing;
+    public string Facing { get; private set; } = "Down";
+    private bool dying;
+    private float deathTime;
+    private Color deathColor;
     private Color teamColor;
 
     private static readonly Dictionary<string, Dictionary<string, Clip>> Units = new();
 
-    public bool UsesTeamMask => current?.mask != null && teamMaterial != null;
+    public bool UsesTeamMask => current?.mask != null && teamShader != null;
     public bool IsPlayingAction => current != null && !current.loop;
-    public Quaternion Rotation => Quaternion.Euler(0f, 0f, facing);
+
 
     public static UnitSpriteAnimation Create(SpriteRenderer renderer, string unit)
     {
@@ -52,7 +67,7 @@ internal sealed class UnitSpriteAnimation
             {
                 if (!Units.TryGetValue(clip.unit, out var clips))
                     Units.Add(clip.unit, clips = new Dictionary<string, Clip>());
-                clips.Add(clip.clip, clip);
+                clips.Add(clip.direction + clip.clip, clip);
             }
         }
 
@@ -76,19 +91,31 @@ internal sealed class UnitSpriteAnimation
 
     public void Face(Vector2 direction)
     {
-        if (direction.sqrMagnitude < 0.0004f) return;
-        facing = Mathf.Atan2(-direction.x, direction.y) * Mathf.Rad2Deg;
+        if (dying || direction.sqrMagnitude < 0.0004f) return;
+        SetFacing(Mathf.Abs(direction.x) > Mathf.Abs(direction.y)
+            ? (direction.x > 0 ? "Right" : "Left")
+            : (direction.y > 0 ? "Up" : "Down"));
+    }
+
+    public void SetFacing(string direction)
+    {
+        if (dying || direction == Facing || direction == null) return;
+        string previous = Facing;
+        Facing = direction;
+        if (!Play(current.clip)) Facing = previous;
     }
 
     public bool Play(string name, bool restart = false)
     {
-        if (!clips.TryGetValue(name, out Clip next)) return false;
-        if (!restart && current == next) return true;
+        if (dying) return false;
+        if (!restart && current?.clip == name && current.direction == Facing) return true;
+        if (!clips.TryGetValue(Facing + name, out Clip next)) return false;
         if (next.sprites == null && !Load(next)) return false;
 
+        if (restart || current?.clip != name) frame = 0f;
         current = next;
-        frame = 0f;
-        renderer.sprite = next.sprites[0];
+        renderer.sprite = next.sprites[(int)frame];
+        renderer.transform.localRotation = Quaternion.identity;
         renderer.flipX = false;
         ApplyTeamMask();
         return true;
@@ -96,6 +123,7 @@ internal sealed class UnitSpriteAnimation
 
     public void Update(string loop)
     {
+        if (dying) return;
         if (!IsPlayingAction && !Play(loop)) Play("Idle");
         if (current == null) return;
 
@@ -110,6 +138,37 @@ internal sealed class UnitSpriteAnimation
             frame %= current.sprites.Length;
         }
         renderer.sprite = current.sprites[(int)frame];
+    }
+
+    public bool BeginDeath(string direction, float elapsed)
+    {
+        if (dying) return true;
+        SetFacing(direction);
+        if (!Play("Death", true)) return false;
+        dying = true;
+        deathColor = renderer.color;
+        deathTime = 0f;
+        return !AdvanceDeath(elapsed);
+    }
+
+    // True once the final pose has been held for three seconds and faded out.
+    public bool AdvanceDeath(float delta)
+    {
+        deathTime += delta;
+        int index = Mathf.Min((int)(deathTime * current.fps), current.sprites.Length - 1);
+        renderer.sprite = current.sprites[index];
+        float fade = (deathTime - current.sprites.Length / (float)current.fps - 3f) / 0.6f;
+        Color color = deathColor;
+        color.a *= 1f - Mathf.SmoothStep(0f, 1f, fade);
+        renderer.color = color;
+        return fade >= 1f;
+    }
+
+    public static void DisableInteraction(GameObject unit)
+    {
+        foreach (var collider in unit.GetComponentsInChildren<Collider2D>(true)) collider.enabled = false;
+        foreach (var body in unit.GetComponentsInChildren<Rigidbody2D>(true)) body.simulated = false;
+        foreach (var revealer in unit.GetComponentsInChildren<FogRevealer>(true)) revealer.enabled = false;
     }
 
     private static bool Load(Clip clip)
@@ -132,10 +191,10 @@ internal sealed class UnitSpriteAnimation
         }
 
         clip.mask = Resources.Load<Texture2D>(ResourceRoot + "Masks/" + path.Substring("Sheets/".Length));
-        if (clip.mask != null && teamMaterial == null)
+        if (clip.mask != null && teamShader == null)
         {
             Shader shader = Resources.Load<Shader>(ResourceRoot + "UnitTeamTint");
-            if (shader != null && shader.isSupported) teamMaterial = new Material(shader);
+            if (shader != null && shader.isSupported) teamShader = shader;
         }
         return true;
     }
@@ -143,18 +202,20 @@ internal sealed class UnitSpriteAnimation
     private void ApplyTeamMask()
     {
         if (!UsesTeamMask) return;
-        renderer.sharedMaterial = teamMaterial;
-        renderer.GetPropertyBlock(Properties);
-        Properties.SetTexture(TeamMask, current.mask);
-        Properties.SetColor(TeamColor, teamColor);
-        renderer.SetPropertyBlock(Properties);
+        current.materials ??= new Dictionary<Color, Material>();
+        if (!current.materials.TryGetValue(teamColor, out Material material) || !material)
+        {
+            material = new Material(teamShader);
+            material.SetTexture(TeamMask, current.mask);
+            material.SetColor(TeamColor, teamColor);
+            current.materials[teamColor] = material;
+        }
+        renderer.sharedMaterial = material;
     }
 
     public static void CopyTeamMask(SpriteRenderer source, SpriteRenderer destination)
     {
-        if (teamMaterial == null || source.sharedMaterial != teamMaterial) return;
-        destination.sharedMaterial = teamMaterial;
-        source.GetPropertyBlock(Properties);
-        destination.SetPropertyBlock(Properties);
+        if (teamShader != null && source.sharedMaterial != null && source.sharedMaterial.shader == teamShader)
+            destination.sharedMaterial = source.sharedMaterial;
     }
 }

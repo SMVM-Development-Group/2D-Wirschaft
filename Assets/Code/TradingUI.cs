@@ -16,6 +16,7 @@ public class TradingUI : MonoBehaviour
     public static TradingUI Instance;
 
     private GameObject panelRoot;
+    private RectTransform windowFrame;
     private UIPanelAnimator panelAnimator;
     private RectTransform offerListContent;
     private TextMeshProUGUI emptyOffersText;
@@ -90,6 +91,18 @@ public class TradingUI : MonoBehaviour
         }
     }
 
+    private void LateUpdate()
+    {
+        if (windowFrame == null || !windowFrame.gameObject.activeInHierarchy) return;
+
+        // Leave room for the opening spring and border, even on narrow or short canvases.
+        Rect available = ((RectTransform)windowFrame.parent).rect;
+        Vector2 size = windowFrame.sizeDelta;
+        float scale = Mathf.Min(1f, 0.96f * Mathf.Min(available.width / size.x, available.height / size.y));
+        Vector3 target = Vector3.one * scale;
+        if (windowFrame.localScale != target) windowFrame.localScale = target;
+    }
+
     public void TogglePanel()
     {
         EnsureUI();
@@ -148,12 +161,13 @@ public class TradingUI : MonoBehaviour
 
         panelAnimator = panelRoot.AddComponent<UIPanelAnimator>();
 
-        // Centered Modal Window (windowTarget scales cleanly while backdrop stays full-bleed!)
-        RectTransform win = UITheme.CreateRect("TradingWindow", rootRT);
-        win.anchorMin = new Vector2(0.5f, 0.5f);
-        win.anchorMax = new Vector2(0.5f, 0.5f);
-        win.pivot = new Vector2(0.5f, 0.5f);
-        win.sizeDelta = new Vector2(1040f, 710f);
+        // Fit the frame independently of the animator, which controls the window's scale.
+        windowFrame = UITheme.CreateRect("TradingWindowFrame", rootRT);
+        windowFrame.sizeDelta = new Vector2(1040f, 710f);
+        RectTransform win = UITheme.CreateRect("TradingWindow", windowFrame);
+        win.anchorMin = Vector2.zero;
+        win.anchorMax = Vector2.one;
+        win.sizeDelta = Vector2.zero;
         Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         winImg.raycastTarget = true;
         panelAnimator.windowTarget = win;

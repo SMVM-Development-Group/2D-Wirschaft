@@ -43,7 +43,7 @@ public sealed class IslandGuide : MonoBehaviour
         ("Handel", "Schließe die Statistik und öffne „Markt“. Dort kannst du Angebote anderer Spieler kaufen oder eigene Waren gegen Gold anbieten."),
         ("Stege und Küsten", "Schließe den Markt. Wähle unter „Schiffe & Steg“ den Steg und ziehe mit gedrückter Maustaste eine Linie vom Ufer ins Wasser."),
         ("In See stechen", "Wähle ein kleines Schiff und platziere es an einem mit deiner Insel verbundenen Steg. Erkunde damit den Nebel des Krieges!"),
-        ("Verteidigung", "Unter „Militär & Lager“ findest du Steinmauern, Stadttore und die Kaserne. Baue Mauern Feld für Feld und lass Platz für einen Eingang. Durch ein Stadttor können auch Gegner passieren. In der Kaserne bildest du Soldaten aus."),
+        ("Verteidigung", "Baue unter „Militär & Lager“ eine Kaserne. Im Gebäudefenster kannst du Soldaten ausbilden. Wähle anschließend einen Soldaten aus."),
         ("Befehle", "Mit Bewegen oder Rechtsklick führst du deine Truppe. Wähle eine Haltung zum Schutz deiner Insel. Tab öffnet die Spielerübersicht.")
     };
 
@@ -153,7 +153,15 @@ public sealed class IslandGuide : MonoBehaviour
         step = index;
         checkAt = Time.unscaledTime + 1.1f;
         title.text = $"{step + 1}/{lessons.Length}  ·  {lessons[step].title}";
-        body.text = lessons[step].task;
+        body.text = PointerInput.Mobile ? step switch
+        {
+            0 => "Ziehe mit einem Finger die Karte. Mit zwei Fingern zoomst du. Heim bringt dich zurück zur Insel.",
+            3 => "Tippe ein freies Vorkommen an. Bei grüner Vorschau bestätigst du mit Bauen. Abbruch beendet die Platzierung.",
+            5 => "Tippe dein fertiges Gebäude an. Prüfe Produktion und Personal. Häuser erhöhen dein Bevölkerungslimit.",
+            8 => "Schließe den Markt. Wähle unter Schiffe & Steg den Steg. Ziehe vom Ufer ins Wasser. Zwei Finger bewegen die Karte.",
+            11 => "Öffne Truppen und wähle Rahmen. Ziehe über deine Soldaten. Wähle Bewegen und tippe ein Ziel an.",
+            _ => lessons[step].task
+        } : lessons[step].task;
         if (progressFill != null) progressFill.fillAmount = (float)(step + 1) / lessons.Length;
         if (prevBtn != null) prevBtn.interactable = step > 0;
         if (nextBtnLabel != null) nextBtnLabel.text = step == lessons.Length - 1 ? "Fertig" : "Weiter";

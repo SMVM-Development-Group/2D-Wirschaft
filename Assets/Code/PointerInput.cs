@@ -11,7 +11,62 @@ using TouchPhase = UnityEngine.InputSystem.TouchPhase;
 /// </summary>
 public static class PointerInput
 {
-    public const float TapMoveThresholdPx = 14f;
+#if UNITY_WEBGL && !UNITY_EDITOR
+    [System.Runtime.InteropServices.DllImport("__Internal")]
+    private static extern int VoyageInitTouch();
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+    private static void ConfigureBrowserTouch() => mobileBrowser = VoyageInitTouch() != 0;
+#endif
+    private static bool mobileBrowser = false;
+    public static bool Mobile => mobileBrowser || Application.isMobilePlatform ||
+        (Application.platform == RuntimePlatform.WebGLPlayer && Touchscreen.current != null && Mouse.current == null);
+    public static float TapMoveThresholdPx => Mathf.Clamp(Screen.height * .018f, 10f, 36f);
+
+    // EventSystem may still hold the previous frame when a finger lands.
+    static readonly System.Collections.Generic.List<RaycastResult> hits = new();
+    static PointerEventData probe;
+    static EventSystem probeSystem;
+
+    public static bool IsOverUI(Vector2 position, int id)
+    {
+        var system = EventSystem.current;
+        if (system == null) return false;
+        if (probeSystem != system)
+        {
+            probeSystem = system;
+            probe = new PointerEventData(system);
+        }
+        probe.Reset();
+        probe.position = position;
+        probe.pointerId = id;
+        system.RaycastAll(probe, hits);
+        bool over = hits.Exists(hit => hit.module is UnityEngine.UI.GraphicRaycaster);
+        hits.Clear();
+        return over;
+    }
+    // Include a second finger that went down and up between rendered frames.
+    public static bool MultiTouchThisFrame()
+    {
+        var screen = Touchscreen.current;
+        if (screen == null) return false;
+        int contacts = 0;
+        foreach (var touch in screen.touches)
+        {
+            if (!touch.press.isPressed && !touch.press.wasPressedThisFrame && !touch.press.wasReleasedThisFrame) continue;
+            if (++contacts >= 2) return true;
+        }
+        return false;
+    }
+
+    public static bool TouchBlockedByUI(Vector2 position, int id, bool began)
+    {
+        if (IsOverUI(position, id)) return true;
+        if (!began) return false;
+        var start = Touchscreen.current.primaryTouch.startPosition.ReadValue();
+        return start != position && IsOverUI(start, id);
+    }
+
     public const float LongPressDurationSec = 0.45f;
 
     /// <summary>True if the current frame has any pressed touch on a Touchscreen.</summary>
@@ -126,7 +181,7 @@ public static class PointerInput
                 if (t.press.isPressed || t.press.wasPressedThisFrame || t.press.wasReleasedThisFrame)
                 {
                     anyTouchEvent = true;
-                    if (EventSystem.current.IsPointerOverGameObject(t.touchId.ReadValue()))
+                    if (IsOverUI(t.position.ReadValue(), t.touchId.ReadValue()))
                         return true;
                 }
             }

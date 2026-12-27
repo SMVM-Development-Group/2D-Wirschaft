@@ -105,9 +105,8 @@ public class IslandManager : MonoBehaviour
     private static readonly HashSet<Vector2> allLandCells = new HashSet<Vector2>();
     private static readonly HashSet<Vector2> shallowWaterCells = new HashSet<Vector2>();
     // Inland features belong to the island for ownership and ship navigation.
-    private static readonly HashSet<Vector2Int> terrainBlocked = new HashSet<Vector2Int>();
     private static readonly HashSet<Vector2Int> lakes = new HashSet<Vector2Int>();
-    public static bool IsTerrainBlocked(Vector2Int cell) => terrainBlocked.Contains(cell);
+    public static bool IsTerrainBlocked(Vector2Int cell) => lakes.Contains(cell);
     public static bool IsLake(Vector2 pos) => lakes.Contains(new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y)));
 
 
@@ -180,7 +179,6 @@ public class IslandManager : MonoBehaviour
         ApplyLobbySettings();
 
         allLandCells.Clear();
-        terrainBlocked.Clear();
         lakes.Clear();
         shallowWaterCells.Clear();
         resourceNodes.Clear();
@@ -229,7 +227,6 @@ public class IslandManager : MonoBehaviour
         if (!Voyage.Loading) GenerateIslands();
     }
 
-    private readonly List<SpriteRenderer> hiddenPeaks = new();
     private readonly Sprite[] depositIcons = new Sprite[(int)ResourceType.None];
     private bool showingIcons;
     private int exploredVersion = -1;
@@ -242,15 +239,6 @@ public class IslandManager : MonoBehaviour
         exploredVersion = FogProjector.ExplorationVersion;
         showingIcons = icons;
         nextFogCheckTime = Time.unscaledTime + 0.25f;
-
-        // Reveal a peak only once the player has explored its summit.
-        for (int i = hiddenPeaks.Count - 1; i >= 0; i--)
-        {
-            var peak = hiddenPeaks[i];
-            if (peak && !FogProjector.IsExplored(peak.transform.position)) continue;
-            if (peak) peak.enabled = true;
-            hiddenPeaks.RemoveAt(i);
-        }
 
         for (int i = 0; i < resourceNodeRenderers.Count; i++)
         {
@@ -405,8 +393,8 @@ public class IslandManager : MonoBehaviour
         Vector2 axis = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
         Vector2 normal = new Vector2(-axis.y, axis.x);
         float offset = Random.Range(20f, 800f);
-        var occupiedCells = new HashSet<Vector2>();
-        var seen = new HashSet<Vector2Int>();
+        var occupiedCells = new HashSet<Vector2>(count);
+        var seen = new HashSet<Vector2Int>(count);
         var frontier = new SortedSet<(float score, int x, int y)>();
 
         void Offer(int x, int y)
@@ -453,7 +441,7 @@ public class IslandManager : MonoBehaviour
             Offer(x, y+1);
         }
 
-        HashSet<Vector2Int> islandGridSet = new HashSet<Vector2Int>();
+        HashSet<Vector2Int> islandGridSet = new HashSet<Vector2Int>(occupiedCells.Count);
         foreach (Vector2 cell in occupiedCells)
         {
             allLandCells.Add(cell);
@@ -464,66 +452,48 @@ public class IslandManager : MonoBehaviour
         }
         islandCellSets.Add(islandGridSet);
 
-        AddLandmarks(Vector2Int.RoundToInt(startPos), type, islandGridSet);
+        TryAddLake(Vector2Int.RoundToInt(startPos), type, islandGridSet);
         DistributeResources(occupiedCells, type, islandIdx);
 
         RenderIsland(startPos, type, islandIdx, islandGridSet);
     }
 
-    private void AddLandmarks(Vector2Int origin, IslandType biome, HashSet<Vector2Int> land)
+    private static void TryAddLake(Vector2Int origin, IslandType biome, HashSet<Vector2Int> land)
     {
         // A separate stream keeps decorative changes out of the multiplayer map RNG.
         var rng = new System.Random(unchecked(origin.x * 73856093 ^ origin.y * 19349663));
         bool home = biome == IslandType.Plains;
-        int peaks = home ? 1 : rng.Next(1, biome == IslandType.Stone ? 5 : 3);
-        bool hasLake = home || rng.Next(100) < (biome == IslandType.Desert ? 25 : 70);
-        if (hasLake) Place(true, home ? 3 : rng.Next(2, 5));
-        for (int i = 0; i < peaks; i++) Place(false, home ? 2 : rng.Next(2, 4));
+        // Preserve the random sequence for lakes on existing map seeds.
+        if (!home) rng.Next();
+        if (!home && rng.Next(100) >= (biome == IslandType.Desert ? 25 : 70)) return;
+        int radius = home ? 3 : rng.Next(2, 5);
 
-        void Place(bool lake, int radius)
+        // A clear ring around the lake preserves a path around it on all sides.
+        int margin = radius + 1;
+        for (int attempt = 0; attempt < 160; attempt++)
         {
-            // A clear ring around each feature preserves a path around it on all sides.
-            int margin = radius + 1;
-            for (int attempt = 0; attempt < 160; attempt++)
+            var center = origin + new Vector2Int(rng.Next(-21, 22), rng.Next(-21, 22));
+            if ((center - origin).sqrMagnitude < (6 + radius)*(6 + radius)) continue;
+            bool clear = true;
+            for (int y = -margin; y <= margin && clear; y++)
+            for (int x = -margin; x <= margin; x++)
             {
-                var center = origin + new Vector2Int(rng.Next(-21, 22), rng.Next(-21, 22));
-                if ((center - origin).sqrMagnitude < (6 + radius)*(6 + radius)) continue;
-                bool clear = true;
-                for (int y = -margin; y <= margin && clear; y++)
-                for (int x = -margin; x <= margin; x++)
-                {
-                    var cell = center + new Vector2Int(x, y);
-                    if (!land.Contains(cell) || terrainBlocked.Contains(cell)) { clear = false; break; }
-                }
-                if (!clear) continue;
-
-                int turns = rng.Next(4);
-                for (int y = -radius; y <= radius; y++)
-                for (int x = -radius; x <= radius; x++)
-                {
-                    float v = lake ? (y + .14f*x*x) * 1.28f : y;
-                    if (x*x + v*v > radius*radius + 1) continue;
-                    var offset = new Vector2Int(x, y);
-                    for (int t = 0; t < turns; t++) offset = new Vector2Int(-offset.y, offset.x);
-                    var cell = center + offset;
-                    terrainBlocked.Add(cell);
-                    if (lake) lakes.Add(cell);
-                }
-                if (lake) return;
-                bool snowy = biome == IslandType.Stone && rng.Next(3) != 0;
-                var tile = snowy ? SettlementArt.Tile.Summit : SettlementArt.Tile.Crag;
-                var peak = new GameObject(tile.ToString());
-                peak.transform.SetParent(transform);
-                peak.transform.position = new Vector3(center.x, center.y, -.12f);
-                peak.transform.localScale = Vector3.one * (radius*2 + 1);
-                var sr = peak.AddComponent<SpriteRenderer>();
-                sr.sprite = SettlementArt.Get(tile);
-                sr.flipX = turns % 2 == 0;
-                sr.sortingOrder = 8;
-                sr.enabled = false;
-                hiddenPeaks.Add(sr);
-                return;
+                var cell = center + new Vector2Int(x, y);
+                if (!land.Contains(cell) || lakes.Contains(cell)) { clear = false; break; }
             }
+            if (!clear) continue;
+
+            int turns = rng.Next(4);
+            for (int y = -radius; y <= radius; y++)
+            for (int x = -radius; x <= radius; x++)
+            {
+                float v = (y + .14f*x*x) * 1.28f;
+                if (x*x + v*v > radius*radius + 1) continue;
+                var offset = new Vector2Int(x, y);
+                for (int t = 0; t < turns; t++) offset = new Vector2Int(-offset.y, offset.x);
+                lakes.Add(center + offset);
+            }
+            return;
         }
     }
 
@@ -553,19 +523,30 @@ public class IslandManager : MonoBehaviour
                 for (int dx = -1; dx <= 1; dx++) pixels[i+dy*w+dx].g = 255;
             }
         }
-        for (int y = 0; y < h; y++)
-        for (int x = 0; x < w; x++)
+        // Four empty padding cells surround the mask. Only opposite cells
+        // within three steps of a shoreline can change the capped distance.
+        for (int i = 0; i < pixels.Length; i++) pixels[i].r = mask[i] ? (byte)240 : (byte)16;
+        var nearest = new byte[w*h];
+        for (int y = 3; y < h - 3; y++)
+        for (int x = 3; x < w - 3; x++)
         {
             int i = y*w+x;
-            int nearest = 16;
+            bool inside = mask[i];
+            if (mask[i-1] == inside && mask[i+1] == inside &&
+                mask[i-w] == inside && mask[i+w] == inside) continue;
             for (int dy = -3; dy <= 3; dy++)
             for (int dx = -3; dx <= 3; dx++)
             {
                 int d = dx*dx + dy*dy;
-                if (d >= nearest || x+dx < 0 || x+dx >= w || y+dy < 0 || y+dy >= h) continue;
-                if (mask[i+dy*w+dx] != mask[i]) nearest = d;
+                int j = i+dy*w+dx;
+                if (d >= 16 || mask[j] == inside) continue;
+                if (nearest[j] == 0 || d < nearest[j]) nearest[j] = (byte)d;
             }
-            float distance = (Mathf.Sqrt(nearest) - .5f) * (mask[i] ? 1 : -1);
+        }
+        for (int i = 0; i < pixels.Length; i++)
+        {
+            if (nearest[i] == 0) continue;
+            float distance = (Mathf.Sqrt(nearest[i]) - .5f) * (mask[i] ? 1 : -1);
             pixels[i].r = (byte)Mathf.RoundToInt(127.5f + 32f * distance);
         }
         var coast = new Texture2D(w, h, TextureFormat.RGBA32, false, true) { wrapMode = TextureWrapMode.Clamp };

@@ -227,13 +227,15 @@ public class Player_UI : MonoBehaviour
         BuildPauseMenuModal();
         BuildScoreboardPanel();
         BuildGameOverModal();
-        SchoolModeUI.Install(LayerHUD);
+        if (PointerInput.Mobile) BuildTouchControls();
+        else SchoolModeUI.Install(LayerHUD);
 
         RefreshAllSlotDisplays();
     }
 
     private void Update()
     {
+        if (touchTools != null) UpdateTouchControls();
         if (!Voyage.Loading) HandleGlobalShortcuts();
 
         // 1Hz rate cache update
@@ -520,8 +522,6 @@ public class Player_UI : MonoBehaviour
         // Ensure critical runtime / Resources buildings exist and are properly categorized
         EnsureBuildingMenuItem("lagerhaus_runtime", "Lagerhaus", "andere", BuildingManager.GetOrCreateColonyWarehouseData(), "warehouse_texture");
         EnsureBuildingMenuItem("turm_runtime", "Wachturm", "andere", Resources.Load<BuildingData>("BuildingData/Turm"), "Textures/turm");
-        EnsureBuildingMenuItem("mauer_runtime", "Steinmauer", "andere", Resources.Load<BuildingData>("BuildingData/Steinmauer"), null);
-        EnsureBuildingMenuItem("stadttor_runtime", "Stadttor", "andere", Resources.Load<BuildingData>("BuildingData/Stadttor"), null);
         EnsureBuildingMenuItem("smallship_runtime", "Kleines Schiff", "wasser", resSmallShip, null);
         EnsureBuildingMenuItem("mediumship_runtime", "Mittleres Schiff", "wasser", resMedShip, null);
         EnsureBuildingMenuItem("largeship_runtime", "Kriegsschiff", "wasser", resLargeShip, null);
@@ -678,11 +678,11 @@ public class Player_UI : MonoBehaviour
         guide.gameObject.AddComponent<LayoutElement>().preferredWidth = 94f;
 
         // Scoreboard button
-        Button sbBtn = UITheme.CreateButton(bar, "ScoreboardBtn", "SPIELER [Tab]", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f, ToggleScoreboard);
+        Button sbBtn = UITheme.CreateButton(bar, "ScoreboardBtn", PointerInput.Mobile ? "SPIELER" : "SPIELER [Tab]", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f, ToggleScoreboard);
         sbBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 114f;
 
         // Pause / Menu button
-        Button menuBtn = UITheme.CreateButton(bar, "MenuBtn", "MENÜ [Esc]", UITheme.ButtonGold, UITheme.BorderGold, 12f, TogglePauseMenu);
+        Button menuBtn = UITheme.CreateButton(bar, "MenuBtn", PointerInput.Mobile ? "MENÜ" : "MENÜ [Esc]", UITheme.ButtonGold, UITheme.BorderGold, 12f, TogglePauseMenu);
         menuBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 104f;
     }
 
@@ -962,6 +962,128 @@ public class Player_UI : MonoBehaviour
     }
 
     // ── Bottom Command Dock & Build SubMenu ──────────────────────────────────
+
+    private Button touchTools, touchRepeat, touchBox, touchAdd, touchSave;
+    private RectTransform touchRow;
+    private bool savingGroup;
+    private Rect lastSafeArea;
+    private Vector2Int lastScreen;
+
+    private void FitTouchHUD()
+    {
+        Rect safe = Screen.safeArea;
+        var screen = new Vector2Int(Screen.width, Screen.height);
+        if (safe.width <= 0 || safe.height <= 0 || (safe == lastSafeArea && screen == lastScreen)) return;
+        lastSafeArea = safe;
+        lastScreen = screen;
+        var scaler = HudCanvas.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
+        scaler.scaleFactor = Mathf.Min(safe.width / 1540f, safe.height / 820f);
+        foreach (RectTransform layer in new[] { LayerHUD, LayerSidePanels, LayerModals, LayerTooltips, LayerToasts })
+        {
+            layer.anchorMin = new Vector2(safe.xMin / screen.x, safe.yMin / screen.y);
+            layer.anchorMax = new Vector2(safe.xMax / screen.x, safe.yMax / screen.y);
+        }
+    }
+
+    private void BuildTouchControls()
+    {
+        FitTouchHUD();
+        touchRow = UITheme.CreateRect("TouchGroups", LayerHUD);
+        touchRow.anchorMin = touchRow.anchorMax = touchRow.pivot = new Vector2(.5f, 0);
+        touchRow.sizeDelta = new Vector2(844, 58);
+        var layout = touchRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        layout.spacing = 6;
+        layout.childControlWidth = layout.childControlHeight = true;
+        layout.childForceExpandWidth = layout.childForceExpandHeight = true;
+        Button Tool(Transform parent, string label, UnityEngine.Events.UnityAction click)
+            => UITheme.CreateButton(parent, label, label, UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 16, click);
+
+        touchBox = Tool(touchRow, "Rahmen", () => SelectionManager.Instance?.ToggleTouchBox());
+        touchAdd = Tool(touchRow, "Erweitern", () =>
+        {
+            var sm = SelectionManager.Instance;
+            if (sm != null) sm.TouchAdd = !sm.TouchAdd;
+        });
+        touchSave = Tool(touchRow, "Speichern", () => savingGroup = !savingGroup);
+        for (int i = 1; i <= 4; i++)
+        {
+            int group = i;
+            Tool(touchRow, i.ToString(), () =>
+            {
+                var sm = SelectionManager.Instance;
+                if (sm == null) return;
+                if (savingGroup) sm.SaveControlGroup(group);
+                else sm.RecallControlGroup(group);
+                savingGroup = false;
+            });
+        }
+        Tool(touchRow, "Abwahl", () => SelectionManager.Instance?.ResetTouchSelection());
+        touchRow.gameObject.SetActive(false);
+
+        touchTools = Tool(LayerHUD, "Truppen", () =>
+        {
+            var sm = SelectionManager.Instance;
+            if (ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive())
+                ShipSailingMode.Instance.DisableSailingMode();
+            else if (sm != null && sm.PendingCommandMode != ArmyCommandMode.None)
+                sm.CancelTouchCommand();
+            else
+            {
+                if (IsSubMenuOpen) CloseSubMenu();
+                touchRow.gameObject.SetActive(!touchRow.gameObject.activeSelf);
+                if (!touchRow.gameObject.activeSelf) CloseTouchTools();
+            }
+        });
+        touchRepeat = Tool(LayerHUD, "Mehrfachbau", () =>
+        {
+            var pm = PlacementManager.Instance;
+            if (pm != null) pm.RepeatPlacement = !pm.RepeatPlacement;
+        });
+        foreach (Button button in new[] { touchTools, touchRepeat })
+        {
+            var rt = (RectTransform)button.transform;
+            rt.anchorMin = rt.anchorMax = rt.pivot = Vector2.zero;
+            rt.sizeDelta = new Vector2(166, 58);
+            rt.anchoredPosition = new Vector2(138, 14);
+        }
+        UpdateTouchControls();
+    }
+
+    private void CloseTouchTools()
+    {
+        touchRow.gameObject.SetActive(false);
+        savingGroup = false;
+        var sm = SelectionManager.Instance;
+        if (sm == null) return;
+        if (sm.TouchBox) sm.ToggleTouchBox();
+        sm.TouchAdd = false;
+    }
+
+    private void UpdateTouchControls()
+    {
+        FitTouchHUD();
+        var sm = SelectionManager.Instance;
+        var pm = PlacementManager.Instance;
+        bool placing = pm != null && pm.IsPlacing;
+        bool sail = ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive();
+        bool order = sm != null && sm.PendingCommandMode != ArmyCommandMode.None;
+        bool selected = sm != null && sm.SelectedSoldiers.Count > 0;
+        if (touchRow.gameObject.activeSelf && (placing || sail || order || IsSubMenuOpen || IsBlockingModalOpen))
+            CloseTouchTools();
+        touchTools.gameObject.SetActive(!placing);
+        touchRepeat.gameObject.SetActive(placing && pm.CurrentBuilding.placementRule != PlacementRule.Pier);
+        touchTools.GetComponentInChildren<TextMeshProUGUI>().text = sail || order ? "Abbruch" :
+            touchRow.gameObject.activeSelf ? "Schließen" : "Truppen";
+        if (placing) UITheme.SetButtonBaseColor(touchRepeat, pm.RepeatPlacement ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        if (!touchRow.gameObject.activeSelf || sm == null) return;
+        touchRow.anchoredPosition = new Vector2(0, selected ? 276 : 86);
+        touchSave.interactable = selected;
+        if (!selected) savingGroup = false;
+        UITheme.SetButtonBaseColor(touchSave, savingGroup ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        UITheme.SetButtonBaseColor(touchBox, sm.TouchBox ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        UITheme.SetButtonBaseColor(touchAdd, sm.TouchAdd ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+    }
 
     private void BuildBottomDock()
     {
@@ -1344,8 +1466,6 @@ public class Player_UI : MonoBehaviour
         if (d.isWarehouseType) return "Insel-Kontrolle + Lager";
         if (d.isBarracks) return "Soldaten ausbilden";
         if (d.isDefenseTower) return $"Turm ({d.towerDamage} Dmg, 24/7)";
-        if (d.fortificationType == FortificationType.Wall) return "Sperrt den Durchgang";
-        if (d.fortificationType == FortificationType.Gate) return "Offener Durchgang";
         if (d.placementRule == PlacementRule.Ship) return d.shipData != null && d.shipData.shipType == ShipType.Military ? "Kriegsschiff (Kanonen)" : "Transport- & Handelsschiff";
         if (d.placementRule == PlacementRule.Pier) return "Ziehen im Wasser (Dock)";
         if (d.sleepCapacity > 0 || d.producesVillagers) return $"+{Mathf.Max(2, d.sleepCapacity)} Betten & Zuwachs";
@@ -1363,7 +1483,7 @@ public class Player_UI : MonoBehaviour
         panel.anchorMax = new Vector2(0.5f, 0f);
         panel.pivot = new Vector2(0.5f, 0f);
         panel.anchoredPosition = new Vector2(0f, 88f);
-        panel.sizeDelta = new Vector2(720f, 138f);
+        panel.sizeDelta = PointerInput.Mobile ? new Vector2(824, 180) : new Vector2(720f, 138f);
         UITheme.ApplyPanelStyle(armyPanelGO, UITheme.PanelBg, UITheme.BorderGold);
 
         VerticalLayoutGroup vlg = armyPanelGO.AddComponent<VerticalLayoutGroup>();
@@ -1413,9 +1533,9 @@ public class Player_UI : MonoBehaviour
         chlg.childForceExpandWidth = true;
 
         btnCmdMove = UITheme.CreateButton(cmdRow, "CmdMove", "BEWEGEN", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginMoveCommand());
-        btnCmdAttack = UITheme.CreateButton(cmdRow, "CmdAttack", "ANGRIFF [F]", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginAttackCommand());
+        btnCmdAttack = UITheme.CreateButton(cmdRow, "CmdAttack", PointerInput.Mobile ? "ANGRIFF" : "ANGRIFF [F]", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginAttackCommand());
         btnCmdObserve = UITheme.CreateButton(cmdRow, "CmdObserve", "PATROUILLE", UITheme.AccentBlue, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginObserveCommand());
-        UITheme.CreateButton(cmdRow, "CmdStop", "STOP [X]", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12f, () => SelectionManager.Instance?.StopSelectedSoldiers());
+        UITheme.CreateButton(cmdRow, "CmdStop", PointerInput.Mobile ? "STOP" : "STOP [X]", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12f, () => SelectionManager.Instance?.StopSelectedSoldiers());
 
         // Stance Row
         RectTransform stRow = UITheme.CreateRect("StanceRow", panel);
@@ -1430,7 +1550,7 @@ public class Player_UI : MonoBehaviour
             .gameObject.AddComponent<LayoutElement>().preferredWidth = 74f;
         btnStanceDef = UITheme.CreateButton(stRow, "StDef", "Defensiv", UITheme.ButtonGold, UITheme.BorderSubtle, 11f, () => SelectionManager.Instance?.SetSelectedSoldiersStance(SoldierStance.Defensive));
         btnStanceAgg = UITheme.CreateButton(stRow, "StAgg", "Aggressiv", UITheme.ButtonNeutral, UITheme.BorderSubtle, 11f, () => SelectionManager.Instance?.SetSelectedSoldiersStance(SoldierStance.Aggressive));
-        btnStanceHold = UITheme.CreateButton(stRow, "StHold", "Position halten [H]", UITheme.ButtonNeutral, UITheme.BorderSubtle, 11f, () => SelectionManager.Instance?.SetSelectedSoldiersStance(SoldierStance.HoldPosition));
+        btnStanceHold = UITheme.CreateButton(stRow, "StHold", PointerInput.Mobile ? "Position halten" : "Position halten [H]", UITheme.ButtonNeutral, UITheme.BorderSubtle, 11f, () => SelectionManager.Instance?.SetSelectedSoldiersStance(SoldierStance.HoldPosition));
 
         armyPanelGO.SetActive(false);
     }
@@ -1520,7 +1640,7 @@ public class Player_UI : MonoBehaviour
         rt.anchorMax = new Vector2(0.5f, 1f);
         rt.pivot = new Vector2(0.5f, 1f);
         rt.anchoredPosition = new Vector2(0f, -72f);
-        rt.sizeDelta = new Vector2(920f, 48f);
+        rt.sizeDelta = PointerInput.Mobile ? new Vector2(1020, 64) : new Vector2(920f, 48f);
         Image bg = UITheme.ApplyPanelStyle(placementBannerGO, UITheme.PanelBg, UITheme.BorderGold, true);
         bg.raycastTarget = true;
 
@@ -1571,11 +1691,11 @@ public class Player_UI : MonoBehaviour
         placementBannerTitle.text = $"BAUEN: {UITheme.GetLocalizedBuildingName(data)}";
         PopulateCostIconRow(placementBannerCostRow, data, null);
         bool isPier = data.placementRule == PlacementRule.Pier;
-        placementBannerHint.text = isPier
+        placementBannerHint.text = PointerInput.Mobile
+            ? (isPier ? "Vom Ufer ins Wasser ziehen" : "Bauplatz antippen, dann Bauen")
+            : isPier
             ? "·  Im Wasser ziehen (Rechtsklick-Ziehen = Kamera)"
             : "·  LMB: Bauen  ·  [R] Drehen  ·  Rechtsklick = Abbruch";
-        if (data.fortificationType == FortificationType.Wall)
-            placementBannerHint.text = "·  Feld für Feld bauen  ·  Rechtsklick = Abbruch";
         if (placementRotateBtnGO != null) placementRotateBtnGO.SetActive(!isPier);
         if (placementConfirmBtnGO != null) placementConfirmBtnGO.SetActive(!isPier);
         placementBannerGO.SetActive(true);
@@ -1705,7 +1825,7 @@ public class Player_UI : MonoBehaviour
         frame.anchorMax = new Vector2(1f, 0f);
         frame.pivot = new Vector2(1f, 0f);
         frame.anchoredPosition = new Vector2(-16f, 16f);
-        frame.sizeDelta = new Vector2(184f, 202f);
+        frame.sizeDelta = PointerInput.Mobile ? new Vector2(224, 266) : new Vector2(184f, 202f);
         UITheme.ApplyPanelStyle(frame.gameObject, UITheme.PanelBg, UITheme.BorderGold, true);
 
         TextMeshProUGUI hdr = UITheme.CreateText(frame, "MiniTitle", "WELTKARTE", 11f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
@@ -1715,7 +1835,7 @@ public class Player_UI : MonoBehaviour
         hdr.rectTransform.anchoredPosition = new Vector2(0f, -3f);
         hdr.rectTransform.sizeDelta = new Vector2(-18f, 18f);
 
-        Button miniHome = UITheme.CreateButton(frame, "MiniHome", "H", UITheme.ButtonGold, UITheme.BorderGold, 10f, () =>
+        Button miniHome = UITheme.CreateButton(frame, "MiniHome", PointerInput.Mobile ? "Heim" : "H", UITheme.ButtonGold, UITheme.BorderGold, 10f, () =>
         {
             if (CameraController.Instance != null && GameManager.Instance != null)
                 CameraController.Instance.FocusOnWorldPosition(GameManager.Instance.LocalHomeIslandPos);
@@ -1724,13 +1844,13 @@ public class Player_UI : MonoBehaviour
         mhRT.anchorMin = new Vector2(1f, 1f); mhRT.anchorMax = new Vector2(1f, 1f);
         mhRT.pivot = new Vector2(1f, 1f);
         mhRT.anchoredPosition = new Vector2(-6f, -3f);
-        mhRT.sizeDelta = new Vector2(20f, 18f);
+        mhRT.sizeDelta = PointerInput.Mobile ? new Vector2(72, 48) : new Vector2(20f, 18f);
 
         minimapRect = UITheme.CreateRect("MinimapSurface", frame);
         minimapRect.anchorMin = new Vector2(0f, 0f);
         minimapRect.anchorMax = new Vector2(1f, 1f);
         minimapRect.offsetMin = new Vector2(8f, 8f);
-        minimapRect.offsetMax = new Vector2(-8f, -22f);
+        minimapRect.offsetMax = new Vector2(-8f, PointerInput.Mobile ? -56f : -22f);
 
         minimapTex = new Texture2D(MinimapRes, MinimapRes, TextureFormat.RGBA32, false);
         minimapTex.filterMode = FilterMode.Point;
@@ -1770,9 +1890,7 @@ public class Player_UI : MonoBehaviour
                 }
                 else if (IslandManager.IsLand(point))
                 {
-                    minimapTerrain[y * MinimapRes + x] = IslandManager.IsTerrainBlocked(Vector2Int.RoundToInt(point))
-                        ? new Color32(118, 120, 126, 255)
-                        : new Color32(78, 126, 72, 255);
+                    minimapTerrain[y * MinimapRes + x] = new Color32(78, 126, 72, 255);
                 }
                 else
                 {
@@ -2085,14 +2203,17 @@ public class Player_UI : MonoBehaviour
 
         scrollSpeedSlider = CreateScrollSpeedSliderRow(win);
 
-        btnSchoolModeToggle = UITheme.CreateButton(win, "SchoolModeToggleBtn", "Schulmodus (Auto-Klick): AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, () =>
+        if (!PointerInput.Mobile)
         {
-            SchoolModeUI.Instance?.Toggle();
+            btnSchoolModeToggle = UITheme.CreateButton(win, "SchoolModeToggleBtn", "Schulmodus (Auto-Klick): AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, () =>
+            {
+                SchoolModeUI.Instance?.Toggle();
+                RefreshSchoolModeButtonLabel();
+            });
+            btnSchoolModeToggle.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+            txtSchoolModeToggle = btnSchoolModeToggle.GetComponentInChildren<TextMeshProUGUI>();
             RefreshSchoolModeButtonLabel();
-        });
-        btnSchoolModeToggle.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
-        txtSchoolModeToggle = btnSchoolModeToggle.GetComponentInChildren<TextMeshProUGUI>();
-        RefreshSchoolModeButtonLabel();
+        }
 
         UITheme.CreateDivider(win);
 
@@ -2100,7 +2221,12 @@ public class Player_UI : MonoBehaviour
         UITheme.ApplyPanelStyle(helpBox.gameObject, UITheme.CardBg, UITheme.BorderSubtle, true);
         VerticalLayoutGroup hvlg = helpBox.gameObject.AddComponent<VerticalLayoutGroup>();
         hvlg.padding = new RectOffset(14, 14, 10, 10);
-        UITheme.CreateText(helpBox, "Controls",
+        UITheme.CreateText(helpBox, "Controls", PointerInput.Mobile ?
+            "<b>TOUCHSTEUERUNG</b>\nZiehen bewegt die Karte. Zwei Finger zoomen. Heim zeigt die Insel.\n" +
+            "Truppen öffnen, Rahmen wählen und ziehen. Erweitern fügt Einheiten hinzu.\n" +
+            "Speichern und Nummer wählen. Nummer antippen zum Laden, zweimal zum Zentrieren.\n" +
+            "Ziel halten für Befehle. Mit Bewegen oder Segeln auch die Minikarte antippen.\n" +
+            "Bauplatz antippen und bestätigen. Mehrfachbau hält das Werkzeug aktiv." :
             "<color=#F7D77F><b>STEUERUNG</b></color>\n" +
             "• <b>WASD / Rechtsklick ziehen:</b> Kamera   ·   <b>Mausrad:</b> Zoom\n" +
             "• <b>[Space]:</b> Heimatinsel   ·   <b>[T]:</b> Chat   ·   <b>[Tab]:</b> Spielerliste\n" +
@@ -2115,7 +2241,7 @@ public class Player_UI : MonoBehaviour
         UITheme.CreateButton(win, "ResumeBtn", "WEITERSPIELEN", UITheme.ButtonPrimary, UITheme.BorderGold, 16f, TogglePauseMenu)
             .gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
 
-        if (ParallelGameWindow.IsSupported)
+        if (!PointerInput.Mobile && ParallelGameWindow.IsSupported)
         {
             const string openWindowLabel = "NEUES SPIELFENSTER";
             Button openWindowButton = null;
@@ -2559,7 +2685,7 @@ public class ResourceSlotHoverTrigger : MonoBehaviour, IPointerEnterHandler, IPo
 /// <summary>
 /// Left-click/drag on Minimap pans camera smoothly; Right-click sends selected soldiers or ship directly!
 /// </summary>
-public class MinimapClickHandler : MonoBehaviour, IPointerDownHandler, IDragHandler
+public class MinimapClickHandler : MonoBehaviour, IPointerDownHandler, IDragHandler, IPointerClickHandler
 {
     public RectTransform minimapRect;
 
@@ -2567,6 +2693,7 @@ public class MinimapClickHandler : MonoBehaviour, IPointerDownHandler, IDragHand
     {
         if (!TryGetWorldPos(eventData, out Vector2 worldPos)) return;
 
+        if (PointerInput.Mobile && HasTouchOrder()) return;
         if (eventData.button == PointerEventData.InputButton.Right)
         {
             if (SelectionManager.Instance != null && SelectionManager.Instance.SelectedSoldiers.Count > 0)
@@ -2595,8 +2722,23 @@ public class MinimapClickHandler : MonoBehaviour, IPointerDownHandler, IDragHand
         CameraController.Instance?.FocusOnWorldPosition(worldPos);
     }
 
+    private static bool HasTouchOrder() =>
+        (ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive()) ||
+        (SelectionManager.Instance != null && SelectionManager.Instance.PendingCommandMode != ArmyCommandMode.None);
+
+    public void OnPointerClick(PointerEventData eventData)
+    {
+        if (!PointerInput.Mobile || !HasTouchOrder() || eventData.dragging ||
+            Vector2.Distance(eventData.pressPosition, eventData.position) >= PointerInput.TapMoveThresholdPx ||
+            !TryGetWorldPos(eventData, out Vector2 world)) return;
+        var sail = ShipSailingMode.Instance;
+        if (sail != null && sail.IsActive()) sail.TryTouchDestination(world);
+        else SelectionManager.Instance?.IssueMinimapOrder(world);
+    }
+
     public void OnDrag(PointerEventData eventData)
     {
+        if (PointerInput.Mobile && HasTouchOrder()) return;
         if (eventData.button == PointerEventData.InputButton.Right) return;
         if (TryGetWorldPos(eventData, out Vector2 worldPos))
             CameraController.Instance?.FocusOnWorldPosition(worldPos);

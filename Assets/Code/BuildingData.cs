@@ -1,7 +1,5 @@
 using UnityEngine;
 
-public enum FortificationType { None, Wall, Gate }
-
 [CreateAssetMenu(fileName = "NewBuildingData", menuName = "Buildings/BuildingData")]
 public class BuildingData : ScriptableObject
 {
@@ -47,7 +45,6 @@ public class BuildingData : ScriptableObject
     public ShipData shipData;
 
     [Header("Defense")]
-    public FortificationType fortificationType;
     public bool isDefenseTower = false;
     public float towerRange = 18f;
     public int towerDamage = 18;
