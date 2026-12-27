@@ -96,13 +96,13 @@ public class TradingManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (ResourceManager.Instance == null) return false;
         if (string.IsNullOrEmpty(resourceType) || amount <= 0 || totalPrice < 0)
         {
-            NotificationManager.Instance?.Notify("trade_invalid", "Ungültige Menge oder ungültiger Preis.", 3f);
+            NotificationManager.Instance?.Notify("trade_invalid", "Ungültige Menge oder ungültiger Preis.", 3f, NotificationType.Warning);
             return false;
         }
 
         if (!ResourceManager.Instance.HasResource(resourceType, amount))
         {
-            NotificationManager.Instance?.Notify("trade_no_res", "Nicht genug Rohstoffe für dieses Angebot.", 3f);
+            NotificationManager.Instance?.Notify("trade_no_res", "Nicht genug Rohstoffe für dieses Angebot.", 3f, NotificationType.Warning);
             return false;
         }
 
@@ -152,20 +152,20 @@ public class TradingManager : MonoBehaviourPunCallbacks, IOnEventCallback
         TradingOffer preview = current.Find(o => o.offerId == offerId);
         if (preview == null)
         {
-            NotificationManager.Instance?.Notify("trade_gone", "Dieses Angebot ist nicht mehr verfügbar.", 3f);
+            NotificationManager.Instance?.Notify("trade_gone", "Dieses Angebot ist nicht mehr verfügbar.", 3f, NotificationType.Warning);
             return;
         }
 
         int actor = NetEvents.LocalActorNumber;
         if (preview.sellerActorNumber == actor)
         {
-            NotificationManager.Instance?.Notify("trade_self", "Du kannst dein eigenes Angebot nicht kaufen.", 3f);
+            NotificationManager.Instance?.Notify("trade_self", "Du kannst dein eigenes Angebot nicht kaufen.", 3f, NotificationType.Warning);
             return;
         }
 
         if (!ResourceManager.Instance.HasResource("gold", preview.totalPrice))
         {
-            NotificationManager.Instance?.Notify("trade_no_gold", $"Nicht genug Gold ({preview.totalPrice} benötigt).", 3f);
+            NotificationManager.Instance?.Notify("trade_no_gold", $"Nicht genug Gold ({preview.totalPrice} benötigt).", 3f, NotificationType.Warning);
             return;
         }
 
@@ -298,7 +298,7 @@ public class TradingManager : MonoBehaviourPunCallbacks, IOnEventCallback
             else
             {
                 if (goldRefund > 0) ResourceManager.Instance.AddResource("gold", goldRefund);
-                NotificationManager.Instance?.Notify("trade_failed", "Angebot war bereits vergriffen. Gold wurde erstattet.", 3f);
+                NotificationManager.Instance?.Notify("trade_failed", "Angebot war bereits vergriffen. Gold wurde erstattet.", 3f, NotificationType.Warning);
             }
         }
         OnOffersUpdated?.Invoke();

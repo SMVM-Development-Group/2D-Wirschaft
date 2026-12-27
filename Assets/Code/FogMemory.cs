@@ -213,7 +213,7 @@ public class FogMemory : MonoBehaviour
 
         foreach (Renderer r in sources)
         {
-            if (r == null || IsExcludedFromGhost(r)) continue;
+            if (r == null || r.forceRenderingOff || IsExcludedFromGhost(r)) continue;
 
             GameObject g;
             Vector3 gPos = r.transform.position + shift;

@@ -327,6 +327,15 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
     public void OnEvent(EventData photonEvent)
     {
+        if (photonEvent.Code == NetEvents.ConstructionPhase &&
+            photonEvent.CustomData is object[] phase && phase.Length == 2 &&
+            phase[0] is int id && phase[1] is bool finished)
+        {
+            var site = BuildingInstance.FindByNetId(id);
+            if (site && site.ownerActorNumber == photonEvent.Sender && !site.isLocal)
+                site.SetConstructionPhase(finished);
+            return;
+        }
         if (photonEvent.Code == NetEvents.BuildingSpawn && photonEvent.CustomData is object[] data && data.Length >= 2)
         {
             string buildingName = (string)data[0];
@@ -343,7 +352,9 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             if (bData != null)
             {
                 bool isLocal = ownerActor == NetEvents.LocalActorNumber;
-                SpawnBuilding(bData, pos, isLocal, rotationDegrees, occupiedWidth, occupiedHeight, ownerActor, netId, false);
+                var building = SpawnBuilding(bData, pos, isLocal, rotationDegrees, occupiedWidth, occupiedHeight, ownerActor, netId, false);
+                if (building && !isLocal && ownerActor == photonEvent.Sender && data.Length > 7 && data[7] is true)
+                    building.WaitForOwner = true;
             }
         }
     }
@@ -491,7 +502,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
         BuildingInstance instance = building.AddComponent<BuildingInstance>();
         instance.data = data;
-        instance.netId = resolvedNetId;
+        instance.AssignNetId(resolvedNetId);
         instance.ownerActorNumber = resolvedOwner;
         instance.isLocal = resolvedLocal;
         instance.footprintWidthOverride = occupiedWidth;

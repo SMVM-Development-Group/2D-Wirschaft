@@ -39,14 +39,22 @@ public sealed partial class Voyage
                                        "Sailor0", "Sailor1", "Sailor2", "Sailor3" })
             art[id == "table" ? "tableTop" : id] = Asset<Texture2D>(id);
 
-        frame = new RenderTexture(1600, 900, 0, RenderTextureFormat.ARGB32);
+        BindStage();
+        int width = Screen.width < 1366 ? 1280 : 1600;
+        frame = new RenderTexture(width, width * 9 / 16, 0, RenderTextureFormat.ARGB32);
         painting.image = frame;
         stage.SetFloat("chartScale", 1);
         SceneManager.sceneLoaded += SceneLoaded;
     }
 
+    void BindStage()
+    {
+        foreach (var layer in art) stage.SetTexture(layer.Key, layer.Value);
+    }
+
     void SceneLoaded(Scene scene, LoadSceneMode mode)
     {
+        BindStage();
         if (scene.name == SceneNames.GameScene)
         {
             if (!launching && !lobby && travel == 0) { Destroy(gameObject); return; }
@@ -67,6 +75,11 @@ public sealed partial class Voyage
 
     void ResetVoyage()
     {
+        if (elapsed >= 4f)
+        {
+            if (waves.clip) waves.Play();
+            if (shoreBirds.clip) shoreBirds.Play();
+        }
         launching = spawned = false;
         elapsed = zoomTime = load = homeZoom = chartAge = 0;
         stage.SetFloat("chartAge", 0);
@@ -242,6 +255,7 @@ public sealed partial class Voyage
         Vector2 pointer = new(mouse.x / Screen.width, 1 - mouse.y / Screen.height);
         drift = Vector2.Lerp(drift, parallax ? (pointer - Vector2.one / 2) * new Vector2(22,14) : Vector2.zero, 1 - Exp(-2.76f * dt));
         if (launching && travel >= 1) Advance(dt);
+        MixHarbor();
         AnimateCrew(pointer * new Vector2(1600, 900));
         stage.SetFloat("clockTime", clock);
         stage.SetFloat("travel", travel);
@@ -250,8 +264,7 @@ public sealed partial class Voyage
         stage.SetFloat("shade", opacity);
         stage.SetFloat("inside", page == "home" ? 0 : 1);
         stage.SetVector("drift", drift);
-        // Material bindings may be released as PUN unloads the previous scene.
-        foreach (var layer in art) stage.SetTexture(layer.Key, layer.Value);
+
         var previous = RenderTexture.active;
         try { Graphics.Blit(null, frame, stage); }
         finally { RenderTexture.active = previous; }
@@ -259,7 +272,12 @@ public sealed partial class Voyage
 
     void Advance(float dt)
     {
+        // Use the animation clock shared by the host and guest transitions.
+        int previousSecond = FloorToInt(elapsed);
         elapsed += dt;
+        int second = FloorToInt(elapsed);
+        if (second != previousSecond && second <= 4)
+            NotifyCrew(second == 4 ? Signal.Depart : Signal.Tick);
         if (elapsed >= 4) load = Max(load, .55f * PhotonNetwork.LevelLoadingProgress);
         progress.text = elapsed > 4 && zoomTime < 1.8f ? $"Charting   {FloorToInt(load * 100)}%" : "";
         progress.style.opacity = 1 - Ease(zoomTime / 1.8f);

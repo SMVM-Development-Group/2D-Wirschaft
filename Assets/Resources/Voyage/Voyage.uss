@@ -49,8 +49,8 @@ Button:disabled { opacity:0.5; }
 #progress { top:70%; left:0; width:100%; color:#412a19; text-shadow:0 0 0 transparent; -unity-font-definition:url("lbg.ttf"); }
 .tag { translate:-50% -100%; -unity-font-definition:url("lbg.ttf"); text-shadow:0 2px 4px #160f17; }
 .small { font-size:17px; color:#e9cea1; height:42px; }
-.list { max-height:350px; }
-.list Button { width:90%; font-size:19px; height:73px; border-bottom-width:1px; border-bottom-color:#dfa96577; }
+.list { height:224px; min-height:86px; flex-shrink:1; }
+.list Button { flex-shrink:0; width:90%; font-size:19px; height:73px; border-bottom-width:1px; border-bottom-color:#dfa96577; }
 
 .table-form .row { height:39px; }
 .row .unity-base-popup-field__arrow { -unity-background-image-tint-color:#ffd88d; width:14px; }

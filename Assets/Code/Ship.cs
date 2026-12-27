@@ -533,7 +533,11 @@ public class Ship : MonoBehaviour
         }
 
         int loaded = amount - remaining;
-        if (loaded > 0) OnCargoChanged?.Invoke();
+        if (loaded > 0)
+        {
+            AudioManager.Instance?.PlayCargoSound(transform.position);
+            OnCargoChanged?.Invoke();
+        }
         return loaded;
     }
 
@@ -562,6 +566,7 @@ public class Ship : MonoBehaviour
         slot.content = ShipSlot.SlotContent.Builder;
         slot.villager = worker;
         slot.amount = 1;
+        AudioManager.Instance?.PlayCargoSound(transform.position);
         OnCargoChanged?.Invoke();
         return true;
     }
@@ -618,6 +623,7 @@ public class Ship : MonoBehaviour
         slot.soldierType = soldier.soldierType;
         slot.loadedSoldierRef = soldier;
         slot.amount = 1;
+        AudioManager.Instance?.PlayCargoSound(transform.position);
         OnCargoChanged?.Invoke();
         return true;
     }
@@ -658,7 +664,6 @@ public class Ship : MonoBehaviour
 
         if (loaded > 0)
         {
-            AudioManager.Instance?.PlaySelectSound();
             FloatingCombatText.Spawn(transform.position + Vector3.up * 0.9f, $"+{loaded} An Bord!", UITheme.TextGold);
             if (!silentIfEmpty)
                 NotificationManager.Instance?.Notify("ship_auto_load", $"{loaded} Soldat(en) eingeschifft!", 2.5f, NotificationType.Success);
@@ -688,7 +693,6 @@ public class Ship : MonoBehaviour
 
         if (loaded > 0)
         {
-            AudioManager.Instance?.PlaySelectSound();
             FloatingCombatText.Spawn(transform.position + Vector3.up * 0.9f, $"+{loaded} An Bord!", UITheme.TextGold);
         }
     }
@@ -762,7 +766,7 @@ public class Ship : MonoBehaviour
         if (unloadedItems > 0)
         {
             NotificationManager.Instance?.Notify("ship_unloaded", $"Ladung sicher an Land gebracht ({unloadedItems} Slots).", 3f, NotificationType.Success);
-            AudioManager.Instance?.PlaySelectSound();
+            AudioManager.Instance?.PlayCargoSound(transform.position);
             OnCargoChanged?.Invoke();
         }
     }
@@ -805,6 +809,7 @@ public class Ship : MonoBehaviour
         }
 
         slot.Clear();
+        AudioManager.Instance?.PlayCargoSound(transform.position);
         OnCargoChanged?.Invoke();
         return true;
     }

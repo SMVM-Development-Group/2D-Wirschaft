@@ -49,33 +49,32 @@ Shader "Custom/CloudFogShader"
                 float visible = tex2D(_MaskTex, i.uv).r;
                 float explored = tex2D(_ExploredTex, i.uv).r;
                 
-                // Calculate scrolling UVs with aspect correction (Fog1/Fog2 are 247x175 = 1.41 aspect)
-                float2 aspectUv = float2(i.uv.x, i.uv.y * 1.41);
-                float2 uvMain = aspectUv * _Scale + float2(_Time.y * _Speed, _Time.y * _Speed * 0.4);
-                float2 uvDetail = aspectUv * _Scale * 1.6 + float2(-_Time.y * _Speed * 0.7, _Time.y * _Speed * 0.5);
-                
-                // Sample both fog textures
-                fixed4 colMain = tex2D(_MainTex, uvMain);
-                fixed4 colDetail = tex2D(_DetailTex, uvDetail);
-                
-                // Combine textures for rich, multi-layered cloud density (multiply and amplify)
-                float density = colMain.r * colDetail.r * 2.0;
-                density = saturate(density);
-                
-                // Unexplored areas must be COMPLETELY opaque (alpha = 1.0) so the player
-                // cannot see terrain, other islands or units through the fog. Even a
-                // tiny 2% leak becomes clearly visible when zoomed in close.
-                // Only the color is modulated by the cloud density.
-                float unexploredAlpha = 1.0;
-                fixed4 unexploredCol = fixed4(_CloudColor.rgb * (0.85 + 0.15 * density), unexploredAlpha);
-                
+                float2 uv = i.uv * float2(1,1.41) * max(4,_Scale);
+                float t = _Time.y * min(.018,_Speed);
+                float2 wind = float2(t,t*.36);
+                float2 warp = tex2D(_DetailTex,uv*.69-wind*.31).rg - .5;
+                float2 q = uv + wind + warp*.26;
+                float body = tex2D(_MainTex,q).r;
+                float wisps = tex2D(_DetailTex,q*2.8 - wind*1.6).r;
+                float backlight = tex2D(_MainTex,q + float2(-.018,.024)).r;
+                // The source cloud textures have a narrow midtone range.
+                #ifdef UNITY_COLORSPACE_GAMMA
+                float density = smoothstep(.49,.73,body*.66+wisps*.34);
+                #else
+                float density = smoothstep(.20,.49,body*.66+wisps*.34);
+                #endif
+                float relief = clamp((body-backlight)*1.25,-.2,.22);
+                half3 shadowColor = _CloudColor.rgb * half3(.62,.72,.84);
+                half3 sunlit = _CloudColor.rgb * half3(1.43,1.38,1.29);
+                fixed4 unexploredCol = fixed4(lerp(shadowColor,sunlit,density)+relief*.38,1);
+
                 // Explored-but-invisible shroud: einmal aufgedeckte Gebiete bleiben
                 // dauerhaft aufgedeckt — KEINE animierten Wolken mehr darueber (die
                 // rollende Wolkendecke sah aus wie frisch zurueckkommender Nebel).
                 // Nur ein leichter, statischer Dunstschleier, damit das Terrain klar
                 // erkennbar ist und sich sichtbar von unexplored unterscheidet.
                 float shroudAlpha = 0.22f;
-                fixed4 shroudCol = fixed4(0.85, 0.9, 0.95, shroudAlpha);
+                fixed4 shroudCol = fixed4(0.53, 0.65, 0.75, shroudAlpha);
                 
                 // Smooth interpolation between unexplored clouds and explored shroud
                 fixed4 baseCloud = lerp(unexploredCol, shroudCol, saturate(explored));

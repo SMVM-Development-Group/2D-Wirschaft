@@ -60,13 +60,17 @@ half4 IslandSurface(float2 p, float2 coastUV, sampler2D shoreline, sampler2D ter
 
     half3 water = lerp(half3(.10,.34,.51),half3(.17,.61,.60),
         smoothstep(-2.4,0,d + .38*(broad-.5)));
-    float ripple = sin(11*d + 3*patch + _Time.y*1.35);
-    float foam = 1-smoothstep(.045,.15+aa,abs(d+.14+.055*ripple));
+    float ripple = sin(8*d + 3*patch - _Time.y*1.35);
+    float runup = .11*sin(_Time.y*1.12 + broad*5);
+    float breakers = smoothstep(.72,1,ripple) * smoothstep(-1.7,-.3,d) * (.2+.8*detail);
+    water += half3(.21,.33,.31)*breakers;
+    float foam = 1-smoothstep(.045,.15+aa,abs(d+.18+runup+.055*ripple));
     water = lerp(water, half3(.87,.98,.91), foam*(.45+.53*detail));
     float opacity = smoothstep(-3.2,-.55,d + .36*(patch-.5));
     float glint = smoothstep(.86,1,noise2d(p*float2(2,13)+_Time.y*.24));
     half3 fresh = lerp(half3(.015,.13,.21),half3(.08,.51,.43),
         smoothstep(-2.6,.15,d+.32*patch));
+    water += glint * .18;
     water = lerp(water,fresh + glint*.13 + foam*.06,lake);
     opacity = max(opacity,lake);
     return half4(lerp(water,land,smoothstep(-aa,aa,d)),opacity);

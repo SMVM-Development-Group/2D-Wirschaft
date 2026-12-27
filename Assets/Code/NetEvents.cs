@@ -37,6 +37,7 @@ public static class NetEvents
     public const byte SoldierEmbarked     = 34;
     public const byte SoldierHeal         = 35;
     public const byte MeleeSlashVfx       = 36;
+    public const byte ConstructionPhase   = 37;
     public const byte TradeActionRequest  = 97;
     public const byte TradeActionResult   = 98;
     public const byte GoldTransfer        = 99;

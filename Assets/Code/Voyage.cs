@@ -14,6 +14,7 @@ using Keys = LobbySettingsKeys;
 public sealed partial class Voyage : MonoBehaviourPunCallbacks
 {
     static Voyage current;
+    readonly HashSet<int> readyCrew = new();
     MainMenu menu;
     LobbyManager lobby;
     PanelSettings panel;
@@ -55,6 +56,10 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         var v = Open();
         v.pendingHome = false;
         v.lobby = owner;
+        v.readyCrew.Clear();
+        foreach (var player in PhotonNetwork.PlayerList)
+            if (player.CustomProperties["Ready"] is true) v.readyCrew.Add(player.ActorNumber);
+        v.NotifyCrew(Signal.Join);
         v.menu = null;
         if (v.travel >= 1) v.Page("room");
         v.SyncCast();
@@ -91,6 +96,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         root.RegisterCallback<GeometryChangedEvent>(e => Resize(e.newRect.width));
         main.RegisterCallback<GeometryChangedEvent>(e => main.style.translate = new Translate(-e.newRect.width / 2, -e.newRect.height / 2));
         SetupStage();
+        SetupSound();
     }
 
     void Resize(float width)
@@ -105,7 +111,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
 
     Button ActionButton(string text, Action run, string style = null, VisualElement parent = null)
     {
-        var button = new Button(run) { text = text, enableRichText = style == "primary" };
+        var button = new Button(() => { Click(); run(); }) { text = text, enableRichText = style == "primary" };
         if (style != null) button.AddToClassList(style);
         (parent ?? actions).Add(button);
         return button;
@@ -140,7 +146,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         var pick = new DropdownField(options, Mathf.Max(0, Array.IndexOf(values, value)));
         pick.RegisterValueChangedCallback(e => {
             int i = options.IndexOf(e.newValue);
-            if (i >= 0) change(values[i]);
+            if (i >= 0) { Click(true); change(values[i]); }
         });
         Row(label, pick, enabled);
     }
@@ -193,9 +199,15 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 browser.AddToClassList("list");
                 fields.Add(browser);
                 RefreshBrowser();
-                var roomId = Entry("Room ID", "", _ => {});
+                var roomId = Entry("Lobby name", "", _ => {});
+                roomId.maxLength = 64;
+                roomId.RegisterCallback<KeyDownEvent>(e => {
+                    if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
+                        menu.JoinRoomFromList(roomId.value.Trim());
+                });
                 ActionButton("Join by name", () => menu.JoinRoomFromList(roomId.value.Trim()), "small");
                 ActionButton("Join random", menu.OnJoinRandomButtonClicked, "small");
+                ActionButton("Refresh lobbies", menu.RefreshPublicRooms, "small");
                 break;
             case "prefs":
                 heading.text = "Settings";
@@ -275,6 +287,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     {
         if (!current || !current.menu || current.browser == null || current.page != "find") return;
         var list = current.browser;
+        var scroll = list.scrollOffset;
         list.Clear();
         foreach (var r in current.menu.cachedRoomList.Values)
         {
@@ -284,7 +297,9 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
             current.ActionButton($"{name}\n{host}  ·  {r.PlayerCount} / {r.MaxPlayers}",
                 () => current.menu.JoinRoomFromList(r.Name), null, list);
         }
-        if (list.contentContainer.childCount == 0) list.Add(new Label("No open lobbies"));
+        if (list.contentContainer.childCount == 0)
+            list.Add(new Label(PhotonNetwork.InLobby ? $"No open lobbies · {PhotonNetwork.CloudRegion}" : "Connecting to lobby…"));
+        else list.scrollOffset = scroll;
     }
 
     void SyncReady()
@@ -304,11 +319,26 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     public override void OnPlayerPropertiesUpdate(Player p, Props changed)
     {
         if (!lobby || Loading) return;
+        if (!p.IsMasterClient && changed["Ready"] is bool isReady)
+        {
+            bool transition = isReady ? readyCrew.Add(p.ActorNumber) : readyCrew.Remove(p.ActorNumber);
+            if (transition) NotifyCrew(isReady ? Signal.Ready : Signal.Unready);
+        }
         SyncReady();
         SyncCast();
     }
-    public override void OnPlayerEnteredRoom(Player p) => RefreshTable();
-    public override void OnPlayerLeftRoom(Player p) => RefreshTable();
+    public override void OnPlayerEnteredRoom(Player p)
+    {
+        if (lobby && !p.IsLocal) NotifyCrew(Signal.Join);
+        RefreshTable();
+    }
+
+    public override void OnPlayerLeftRoom(Player p)
+    {
+        readyCrew.Remove(p.ActorNumber);
+        if (lobby && !p.IsLocal) NotifyCrew(Signal.Leave);
+        RefreshTable();
+    }
     public override void OnMasterClientSwitched(Player p) => RefreshTable();
     public override void OnRoomPropertiesUpdate(Props changed) => RefreshTable();
 }

@@ -59,16 +59,50 @@ public static class PierArt
             if (minY != 0) edge = Mathf.Min(edge, y - minY);
             if (maxX != Size - 1) edge = Mathf.Min(edge, maxX - x);
             if (maxY != Size - 1) edge = Mathf.Min(edge, maxY - y);
+            // Staggered board joints, inset wrought iron nails and raised edge beams.
+            int seam = (x + (y / 12 % 2) * 24) % 48;
+            if (seam == 0) light *= .48f;
+            if (seam == 1 || edge == 4) light *= 1.22f;
+            if ((seam == 4 || seam == 44) && (row == 3 || row == 9))
+            {
+                pixels[y * Size + x] = new Color32(47, 42, 37, 255);
+                continue;
+            }
             if (edge < 4) light *= edge == 0 ? .50f : .76f;
             pixels[y * Size + x] = new Color(.73f * light, .46f * light, .25f * light, 1);
         }
 
-        if (minX != 0) Post(11, 48);
-        if (maxX != Size - 1) Post(Size - 12, 48);
-        if (minY != 0) Post(48, 11);
-        if (maxY != Size - 1) Post(48, Size - 12);
-
+        if (minX != 0) Rail(true, 11, 1);
+        if (maxX != Size - 1) Rail(true, Size - 12, -1);
+        if (minY != 0) Rail(false, 11, 1);
+        if (maxY != Size - 1) Rail(false, Size - 12, -1);
+        // A shared corner post replaces overlapping ends on exposed corners.
+        for (int x = 11; x <= 84; x += 73)
+        for (int y = 11; y <= 84; y += 73)
+        {
+            bool openX = x == 11 ? minX != 0 : maxX != Size - 1;
+            bool openY = y == 11 ? minY != 0 : maxY != Size - 1;
+            if (openX || openY) Post(x,y);
+        }
         return pixels;
+
+        // Only exposed sides get a rope. Connected boards stay clear at bends and crossings.
+        void Rail(bool vertical, int edge, int inward)
+        {
+            for (int i = 11; i <= 84; i++)
+            {
+                float t = (i - 11) / 73f;
+                int curve = edge + inward * Mathf.RoundToInt(23 * t * (1 - t));
+                for (int d = -2; d <= 3; d++)
+                {
+                    int x = vertical ? curve + d : i;
+                    int y = vertical ? i : curve - d;
+                    pixels[y * Size + x] = d == 3 || d == -2 ? new Color32(68, 42, 26, 255)
+                        : (i + d) % 5 == 0 ? new Color32(157, 107, 54, 255)
+                        : d < 1 ? new Color32(245, 204, 129, 255) : new Color32(198, 143, 74, 255);
+                }
+            }
+        }
 
         void Post(int centerX, int centerY)
         {
@@ -78,6 +112,13 @@ public static class PierArt
                 int distance = dx * dx + dy * dy;
                 if (distance > 81) continue;
                 float shade = distance > 57 ? .48f : .92f + .10f * Mathf.Sin(distance * .27f) + (dy - dx) * .012f;
+                if (distance > 29 && distance < 50)
+                {
+                    pixels[(centerY + dy) * Size + centerX + dx] = dy > dx
+                        ? new Color32(126, 138, 139, 255) : new Color32(53, 57, 64, 255);
+                    continue;
+                }
+                if (distance <= 6) shade *= .62f;
                 pixels[(centerY + dy) * Size + centerX + dx] =
                     new Color(.76f * shade, .52f * shade, .29f * shade, 1);
             }

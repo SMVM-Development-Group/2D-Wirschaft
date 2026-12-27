@@ -20,7 +20,7 @@ public class IslandManager : MonoBehaviour
     private static readonly Dictionary<Vector2, ResourceType> resourceNodes = new Dictionary<Vector2, ResourceType>();
     private static readonly List<Vector2> removedResourceNodes = new List<Vector2>();
 
-    private readonly List<(Vector2 pos, SpriteRenderer sr)> resourceNodeRenderers = new List<(Vector2, SpriteRenderer)>();
+    private readonly List<(Vector2 pos, SpriteRenderer sr, ResourceType type)> resourceNodeRenderers = new();
 
     public static ResourceType GetResourceType(Vector2 pos)
     {
@@ -81,7 +81,7 @@ public class IslandManager : MonoBehaviour
     private static readonly HashSet<Vector2Int> terrainBlocked = new HashSet<Vector2Int>();
     private readonly HashSet<Vector2Int> lakes = new HashSet<Vector2Int>();
     public static bool IsTerrainBlocked(Vector2Int cell) => terrainBlocked.Contains(cell);
-    private static Sprite defaultNodeSprite;
+
 
     private readonly List<Texture2D> coastMaps = new List<Texture2D>();
     // Only the assigned island surface is exposed to the loading sequence.
@@ -159,14 +159,6 @@ public class IslandManager : MonoBehaviour
         removedResourceNodes.Clear();
         resourceNodeRenderers.Clear();
         cellToIslandIndex.Clear();
-
-        if (defaultNodeSprite == null)
-        {
-            Texture2D tex = new Texture2D(1, 1);
-            tex.SetPixel(0, 0, Color.white);
-            tex.Apply();
-            defaultNodeSprite = Sprite.Create(tex, new Rect(0, 0, 1, 1), new Vector2(0.5f, 0.5f), 1.0f);
-        }
     }
 
     private void ApplyLobbySettings()
@@ -208,17 +200,49 @@ public class IslandManager : MonoBehaviour
         if (!Voyage.Loading) GenerateIslands();
     }
 
+    private readonly List<SpriteRenderer> hiddenPeaks = new();
+    private readonly Sprite[] depositIcons = new Sprite[(int)ResourceType.None];
+    private bool showingIcons;
+    private int exploredVersion = -1;
     private void Update()
     {
-        if (Time.unscaledTime < nextFogCheckTime) return;
+        bool icons = (Player_UI.Instance && Player_UI.Instance.IsSubMenuOpen) ||
+                     (PlacementManager.Instance && PlacementManager.Instance.IsPlacing);
+        if (icons == showingIcons && Time.unscaledTime < nextFogCheckTime) return;
+        bool refresh = showingIcons != icons || exploredVersion != FogProjector.ExplorationVersion;
+        exploredVersion = FogProjector.ExplorationVersion;
+        showingIcons = icons;
         nextFogCheckTime = Time.unscaledTime + 0.25f;
+
+        // Reveal a peak only once the player has explored its summit.
+        for (int i = hiddenPeaks.Count - 1; i >= 0; i--)
+        {
+            var peak = hiddenPeaks[i];
+            if (peak && !FogProjector.IsExplored(peak.transform.position)) continue;
+            if (peak) peak.enabled = true;
+            hiddenPeaks.RemoveAt(i);
+        }
 
         for (int i = 0; i < resourceNodeRenderers.Count; i++)
         {
             var entry = resourceNodeRenderers[i];
             if (entry.sr == null) continue;
+            if (!refresh && (icons || !entry.sr.enabled || entry.type != ResourceType.Animal)) continue;
             bool explored = FogProjector.IsExplored(entry.pos);
             if (entry.sr.enabled != explored) entry.sr.enabled = explored;
+            if (!explored) continue;
+            var type = entry.type;
+            int seed = (int)entry.pos.x * 31 + (int)entry.pos.y;
+            int frame = type == ResourceType.Animal ? (int)(Time.time * 1.6f) : 0;
+            if (icons && !depositIcons[(int)type])
+                depositIcons[(int)type] = UITheme.LoadCachedSprite($"{type}_Overlay");
+            Sprite art = icons ? depositIcons[(int)type] : null;
+            if (!art) art = type == ResourceType.Wood ? GetCanopy(seed & 3) : IslandArt.Deposit(type, (seed + frame) & 3);
+            if (entry.sr.sprite == art) continue;
+            entry.sr.sprite = art;
+            var size = art.bounds.size;
+            float scale = (icons ? .86f : type == ResourceType.Wood ? 1.08f : .98f) / Mathf.Max(size.x, size.y);
+            entry.sr.transform.localScale = new Vector3(scale, scale, 1);
         }
     }
 
@@ -462,6 +486,8 @@ public class IslandManager : MonoBehaviour
                 sr.sprite = SettlementArt.Get(tile);
                 sr.flipX = turns % 2 == 0;
                 sr.sortingOrder = 8;
+                sr.enabled = false;
+                hiddenPeaks.Add(sr);
                 return;
             }
         }
@@ -696,59 +722,10 @@ public class IslandManager : MonoBehaviour
         node.transform.localScale = Vector3.one;
 
         SpriteRenderer sr = node.AddComponent<SpriteRenderer>();
-        Sprite spr;
-        if (type == ResourceType.Wood)
-        {
-            uint bits = unchecked((uint)((int)pos.x * 73856093 ^ (int)pos.y * 19349663));
-            bits ^= bits >> 13;
-            int variant = (int)(bits & 3);
-            // Vary crown placement visually. Harvesting and fog use the exact grid position.
-            node.transform.localPosition += new Vector3(((bits >> 2) & 15) / 50f - .15f,
-                ((bits >> 6) & 15) / 50f - .15f, 0);
-            spr = GetCanopy(variant);
-            sr.color = Color.Lerp(new Color(.68f, .84f, .92f), Color.white, variant / 3f);
-        }
-        else
-        {
-            spr = UITheme.LoadCachedSprite($"{type}_Icon");
-            if (spr == null) spr = UITheme.LoadCachedSprite($"{type}_Overlay");
-        }
-        sr.sprite = spr;
         sr.sortingOrder = 11;
-
-        if (sr.sprite == null)
-        {
-            sr.sprite = defaultNodeSprite;
-            sr.color = GetColorForResource(type);
-            node.transform.localScale = new Vector3(0.85f, 0.85f, 1f);
-        }
-        else
-        {
-            // Keep each resource centred within its own field.
-            Vector2 sz = sr.sprite.bounds.size;
-            float maxDim = Mathf.Max(sz.x, sz.y);
-            float width = type == ResourceType.Wood ? 1.08f : .90f;
-            float uni = maxDim > 0.01f ? Mathf.Min(width, width / maxDim) : 1f;
-            node.transform.localScale = new Vector3(uni, uni, 1f);
-        }
-
         sr.enabled = false;
-        resourceNodeRenderers.Add((pos, sr));
-    }
-
-    private Color GetColorForResource(ResourceType type)
-    {
-        switch (type)
-        {
-            case ResourceType.Wood:   return new Color(0.45f, 0.28f, 0.12f);
-            case ResourceType.Stone:  return new Color(0.62f, 0.64f, 0.68f);
-            case ResourceType.Iron:   return new Color(0.68f, 0.74f, 0.84f);
-            case ResourceType.Gold:   return new Color(0.98f, 0.84f, 0.18f);
-            case ResourceType.Animal: return new Color(0.92f, 0.85f, 0.78f);
-            case ResourceType.Fruit:  return new Color(0.88f, 0.32f, 0.56f);
-            case ResourceType.Wheat:  return new Color(0.94f, 0.82f, 0.24f);
-            default:                  return Color.clear;
-        }
+        resourceNodeRenderers.Add((pos, sr, type));
+        exploredVersion = -1;
     }
 
     public Vector2 GetIslandPosition(int index)

@@ -279,6 +279,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (photonEvent.Code == NetEvents.Chat && photonEvent.CustomData is string msg)
         {
+            if (photonEvent.Sender != NetEvents.LocalActorNumber) Voyage.IncomingChat();
             AppendChatMessage(msg);
         }
     }

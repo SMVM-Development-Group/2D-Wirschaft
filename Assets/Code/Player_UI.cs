@@ -140,6 +140,7 @@ public class Player_UI : MonoBehaviour
 
     // Statistics Modal
     private GameObject statisticsModal;
+    internal bool StatisticsOpen => statisticsModal && statisticsModal.activeSelf;
     private UIPanelAnimator statsAnimator;
     private UI_LineChart lineChart;
     private TextMeshProUGUI statsSummaryText;
@@ -163,6 +164,9 @@ public class Player_UI : MonoBehaviour
     private RawImage minimapImage;
     private Texture2D minimapTex;
     private Color32[] minimapPixels;
+    private readonly Color32[] minimapTerrain = new Color32[MinimapRes * MinimapRes];
+    private int terrainVersion = -1;
+    private float terrainHalf;
     private RectTransform minimapRect;
     private float minimapTimer;
     private const int MinimapRes = 128;
@@ -583,6 +587,10 @@ public class Player_UI : MonoBehaviour
         // Spacer pushes right-side HUD buttons to the right edge
         RectTransform spacer = UITheme.CreateRect("Spacer", bar);
         spacer.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        var guide = UITheme.CreateButton(bar, "TutorialBtn", "TUTORIAL", UITheme.ButtonNeutral,
+            UITheme.BorderGoldSoft, 12f, () => IslandGuide.Toggle(this));
+        guide.gameObject.AddComponent<LayoutElement>().preferredWidth = 94f;
 
         // Scoreboard button
         Button sbBtn = UITheme.CreateButton(bar, "ScoreboardBtn", "SPIELER [Tab]", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f, ToggleScoreboard);
@@ -1551,23 +1559,23 @@ public class Player_UI : MonoBehaviour
         float gridSize = GridManager.Instance != null ? GridManager.Instance.GetGridSize() : 700f;
         float half = gridSize * 0.5f;
 
-        Color32 fogCol = new Color32(14, 19, 28, 255);
-        Color32 seaCol = new Color32(22, 46, 78, 255);
-        Color32 landCol = new Color32(74, 118, 68, 255);
-
-        for (int y = 0; y < MinimapRes; y++)
+        // Terrain and exploration are static between discoveries. Repaint units and camera separately.
+        if (terrainVersion != FogProjector.ExplorationVersion || half != terrainHalf)
         {
-            float wy = Mathf.Lerp(-half, half, (float)y / (MinimapRes - 1));
+            terrainVersion = IslandManager.Instance && IslandManager.Instance.IsGenerated ?
+                FogProjector.ExplorationVersion : -1;
+            terrainHalf = half;
+            for (int y = 0; y < MinimapRes; y++)
             for (int x = 0; x < MinimapRes; x++)
             {
-                float wx = Mathf.Lerp(-half, half, (float)x / (MinimapRes - 1));
-                Vector2 wp = new Vector2(wx, wy);
-                if (!FogProjector.IsExplored(wp))
-                    minimapPixels[y * MinimapRes + x] = fogCol;
-                else
-                    minimapPixels[y * MinimapRes + x] = IslandManager.IsLand(wp) ? landCol : seaCol;
+                var point = new Vector2(Mathf.Lerp(-half, half, (float)x / (MinimapRes - 1)),
+                    Mathf.Lerp(-half, half, (float)y / (MinimapRes - 1)));
+                minimapTerrain[y * MinimapRes + x] = !FogProjector.IsExplored(point)
+                    ? new Color32(14, 19, 28, 255)
+                    : IslandManager.IsLand(point) ? new Color32(74, 118, 68, 255) : new Color32(22, 46, 78, 255);
             }
         }
+        System.Array.Copy(minimapTerrain, minimapPixels, minimapTerrain.Length);
 
         // Draw Buildings (enemy buildings respect live FogProjector.IsVisible so no fog leak!)
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)

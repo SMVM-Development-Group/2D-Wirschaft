@@ -49,6 +49,24 @@ public class BuildingInstance : MonoBehaviour
     // ── Construction ──
     private bool isConstructed = false;
     public float ConstructionProgress { get; private set; }
+    internal bool WaitForOwner;
+    private bool remoteStarted, remoteCompleted;
+
+    internal void AssignNetId(int id)
+    {
+        // Reliable start can arrive in the same frame as the spawn, before Start().
+        netId = id;
+        if (id > 0) buildingByNetId[id] = this;
+    }
+
+    internal void SetConstructionPhase(bool finished)
+    {
+        remoteStarted = true;
+        remoteCompleted |= finished;
+    }
+
+    private bool FollowingOwner => WaitForOwner && !isLocal && PhotonNetwork.InRoom &&
+        PhotonNetwork.CurrentRoom.GetPlayer(ownerActorNumber) != null;
     private readonly List<Villager> assignedWorkers = new List<Villager>();
     private readonly HashSet<Villager> arrivedWorkers = new HashSet<Villager>();
     private bool statsInitialized;
@@ -587,7 +605,7 @@ public class BuildingInstance : MonoBehaviour
 
         ResourceManager.Instance.SpendResources(wood, stone, iron, 0);
         ApplyHouseUpgradeInternal(houseLevel + 1, broadcast: true);
-        AudioManager.Instance?.PlayConstructionSound(transform.position);
+        AudioManager.Instance?.PlayCompleteSound(transform.position);
         NotificationManager.Instance?.Notify("house_upgraded", $"{GetDisplayName()} fertiggestellt! (+Betten & Bevölkerungslimit)", 4f, NotificationType.Success);
         return true;
     }
@@ -672,8 +690,15 @@ public class BuildingInstance : MonoBehaviour
         float buildDuration = data != null ? Mathf.Max(1f, data.buildTime) : 3f;
         int reqWorkers = data != null ? Mathf.Max(0, data.requiredWorkers) : 0;
 
-        // Blueprint cyan translucent visual
-        SetVisualTint(new Color(0.45f, 0.85f, 1f, 0.35f));
+        foreach (var r in cachedRenderers)
+            if (r && r.gameObject.name != "FogMask") r.forceRenderingOff = true;
+        var fence = SiteLayer(IslandArt.Fence, "Barricade", 16);
+        var clouds = new SpriteRenderer[10];
+        for (int i = 0; i < clouds.Length; i++)
+        {
+            clouds[i] = SiteLayer(IslandArt.Dust, "Construction dust", 17 + i % 2);
+            clouds[i].forceRenderingOff = true;
+        }
 
         if (isLocal && reqWorkers > 0)
         {
@@ -686,9 +711,13 @@ public class BuildingInstance : MonoBehaviour
             }
         }
 
+        while (!remoteStarted && FollowingOwner) yield return null;
+        if (isLocal && netId > 0 && PhotonNetwork.InRoom)
+            NetEvents.RaiseReliable(NetEvents.ConstructionPhase, new object[] { netId, false });
+
         float elapsed = 0f;
         float soundTimer = 0f;
-        while (elapsed < buildDuration)
+        while (FollowingOwner ? !remoteCompleted : elapsed < buildDuration)
         {
             arrivedWorkers.RemoveWhere(w => w == null);
             float workerSpeedBonus = 1f;
@@ -703,24 +732,65 @@ public class BuildingInstance : MonoBehaviour
                 workerSpeedBonus = Mathf.Clamp((float)activeBuilders / reqWorkers, 0.55f, 1.35f);
             }
             elapsed += Time.deltaTime * workerSpeedBonus;
-            ConstructionProgress = Mathf.Clamp01(elapsed / buildDuration);
+            ConstructionProgress = Mathf.Min(FollowingOwner ? .99f : 1f, elapsed / buildDuration);
 
             soundTimer += Time.deltaTime;
-            if (isLocal && soundTimer >= 1.2f)
+            if (isLocal && soundTimer >= 4.5f && ConstructionProgress < 0.96f)
             {
                 soundTimer = 0f;
                 AudioManager.Instance?.PlayConstructionSound(transform.position);
             }
 
-            SetVisualTint(Color.Lerp(new Color(0.6f, 0.88f, 1f, 0.45f), GetOwnerTargetTint(), ConstructionProgress));
+            fence.forceRenderingOff = true;
+            AnimateClouds(clouds, elapsed, 1f);
             yield return null;
         }
 
         CompleteConstruction();
+        if (isLocal && netId > 0 && PhotonNetwork.InRoom)
+            NetEvents.RaiseReliable(NetEvents.ConstructionPhase, new object[] { netId, true });
+        Destroy(fence.gameObject);
+        for (float fade = 1; fade > 0; fade -= Time.deltaTime * 1.65f)
+        {
+            AnimateClouds(clouds, elapsed + (1 - fade), fade);
+            yield return null;
+        }
+        foreach (var puff in clouds) if (puff) Destroy(puff.gameObject);
+    }
+
+    private SpriteRenderer SiteLayer(Sprite sprite, string label, int order)
+    {
+        var layer = new GameObject(label).AddComponent<SpriteRenderer>();
+        layer.transform.position = transform.position;
+        layer.transform.localScale = new Vector3(FootprintWidth, FootprintHeight, 1);
+        layer.transform.SetParent(transform, true);
+        layer.sprite = sprite;
+        layer.sortingOrder = order;
+        return layer;
+    }
+
+    private void AnimateClouds(SpriteRenderer[] clouds, float time, float opacity)
+    {
+        for (int i = 0; i < clouds.Length; i++)
+        {
+            var puff = clouds[i];
+            float angle = i * 2.4f + .22f * time;
+            float radius = i == 0 ? 0 : .49f + .045f * Mathf.Sin(time * 3 + i);
+            float scale = i == 0 ? 1.54f : .91f + .12f * Mathf.Sin(time * 4 + i);
+            puff.transform.position = transform.position + new Vector3(
+                Mathf.Cos(angle) * radius * FootprintWidth,
+                (Mathf.Sin(angle) * radius + (1-opacity)*.48f) * FootprintHeight, 0);
+            puff.transform.localScale = new Vector3(scale * FootprintWidth / transform.lossyScale.x,
+                scale * FootprintHeight / transform.lossyScale.y, 1);
+            puff.forceRenderingOff = false;
+            puff.color = new Color(1,1,1,opacity);
+        }
     }
 
     private void CompleteConstruction()
     {
+        foreach (var r in cachedRenderers)
+            if (r && r.gameObject.name != "FogMask") r.forceRenderingOff = false;
         isConstructed = true;
         ConstructionProgress = 1f;
         ApplyOwnerVisualTint();
@@ -743,6 +813,7 @@ public class BuildingInstance : MonoBehaviour
 
         if (isLocal)
         {
+            AudioManager.Instance?.PlayCompleteSound(transform.position);
             if (IsHouse) ApplyHousingBonus();
             if (data != null && data.isWarehouseType)
             {
@@ -856,6 +927,7 @@ public class BuildingInstance : MonoBehaviour
         int produced = Mathf.Max(1, Mathf.RoundToInt(data.productionAmount * GetMoodEfficiency()));
         ResourceManager.Instance.AddResource(data.productionResourceId, produced);
         TotalProduced += produced;
+        AudioManager.Instance?.PlayProductionSound(transform.position, data.productionResourceId);
     }
 
     public void ToggleProduction()
@@ -1151,6 +1223,7 @@ public class BuildingInstance : MonoBehaviour
         }
 
         Player_UI.Instance?.AddResource("soldaten", 1);
+        AudioManager.Instance?.PlayRecruitSound(transform.position);
 
         if (PhotonNetwork.InRoom)
         {

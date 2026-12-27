@@ -82,6 +82,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
         if (!string.IsNullOrEmpty(LastNoticeMessage))
         {
+            Voyage.MenuError();
             SetStatus(LastNoticeMessage, UITheme.TextWarning);
             LastNoticeMessage = null;
         }
@@ -121,7 +122,11 @@ public class MainMenu : MonoBehaviourPunCallbacks
         if (state == ClientState.ConnectedToMasterServer)
         {
             SetStatus("Trete Lobby bei...", UITheme.TextWarning);
-            PhotonNetwork.JoinLobby();
+            if (!PhotonNetwork.JoinLobby())
+            {
+                SetStatus("Lobby nicht erreichbar. Bitte Reconnect wählen.", UITheme.TextNegative);
+                ShowReconnectButton(true);
+            }
             return;
         }
 
@@ -199,8 +204,34 @@ public class MainMenu : MonoBehaviourPunCallbacks
         SetStatus("Mit Master-Server verbunden. Trete Lobby bei...", UITheme.TextWarning);
         if (!PhotonNetwork.InLobby)
         {
-            PhotonNetwork.JoinLobby();
+            if (!PhotonNetwork.JoinLobby())
+            {
+                SetStatus("Lobby nicht erreichbar. Bitte Reconnect wählen.", UITheme.TextNegative);
+                ShowReconnectButton(true);
+            }
         }
+    }
+
+    private bool refreshingRooms;
+    internal void RefreshPublicRooms()
+    {
+        if (refreshingRooms || isJoiningOrCreating) return;
+        if (!PhotonNetwork.InLobby)
+        {
+            if (!PhotonNetwork.InRoom) InitializePhotonConnection();
+            return;
+        }
+        // Photon sends a fresh full list on lobby entry, then only deltas.
+        refreshingRooms = PhotonNetwork.LeaveLobby();
+        if (refreshingRooms) SetStatus("Aktualisiere Raumliste ...", UITheme.TextWarning);
+        else SetStatus("Aktualisierung fehlgeschlagen. Bitte erneut versuchen.", UITheme.TextNegative);
+    }
+
+    public override void OnLeftLobby()
+    {
+        if (!refreshingRooms) return;
+        refreshingRooms = false;
+        InitializePhotonConnection();
     }
 
     public override void OnJoinedLobby()
@@ -219,12 +250,17 @@ public class MainMenu : MonoBehaviourPunCallbacks
         RefreshRoomListUI();
         if (PhotonNetwork.NetworkClientState == ClientState.ConnectedToMasterServer)
         {
-            PhotonNetwork.JoinLobby();
+            if (!PhotonNetwork.JoinLobby())
+            {
+                SetStatus("Lobby nicht erreichbar. Bitte Reconnect wählen.", UITheme.TextNegative);
+                ShowReconnectButton(true);
+            }
         }
     }
 
     public override void OnDisconnected(DisconnectCause cause)
     {
+        refreshingRooms = false;
         isJoiningOrCreating = false;
         cachedRoomList.Clear();
         RefreshRoomListUI();
@@ -255,7 +291,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
         foreach (RoomInfo room in roomList)
         {
-            if (room.RemovedFromList || !room.IsOpen || !room.IsVisible || room.PlayerCount <= 0)
+            if (room.RemovedFromList || !room.IsOpen || !room.IsVisible)
             {
                 cachedRoomList.Remove(room.Name);
             }
@@ -306,7 +342,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
     private System.Collections.IEnumerator EnsureGuestEntersRoomScene(bool gameStarted)
     {
         yield return new WaitForSecondsRealtime(0.7f);
-        if (PhotonNetwork.InRoom && SceneManager.GetActiveScene().name == SceneNames.StartMenuScene)
+        if (PhotonNetwork.InRoom && PhotonNetwork.IsMessageQueueRunning && SceneManager.GetActiveScene().name == SceneNames.StartMenuScene)
         {
             bool startedNow = IsCurrentRoomGameStarted() || gameStarted;
             PhotonNetwork.LoadLevel(startedNow ? SceneNames.GameScene : SceneNames.LobbyScene);
@@ -329,6 +365,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     public override void OnJoinRandomFailed(short returnCode, string message)
     {
+        Voyage.MenuError();
         isJoiningOrCreating = false;
         SetStatus("Kein offener Raum gefunden. Erstelle einfach einen neuen!", UITheme.TextWarning);
         SetConnectionActionsInteractable(true);
@@ -338,7 +375,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     public void OnCreateRoomButtonClicked()
     {
-        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!CanMatchmake()) return;
         if (!PreparePlayerName()) return;
 
         string roomName = GetCurrentRoomName();
@@ -378,23 +415,40 @@ public class MainMenu : MonoBehaviourPunCallbacks
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
         SetStatus($"Erstelle Lobby '{roomName}'...", UITheme.TextGold);
-        PhotonNetwork.CreateRoom(roomName, opts, TypedLobby.Default);
+        CheckDispatch(PhotonNetwork.CreateRoom(roomName, opts, TypedLobby.Default));
     }
 
     public void OnJoinRandomButtonClicked()
     {
-        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!CanMatchmake()) return;
         if (!PreparePlayerName()) return;
 
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
         SetStatus("Suche zufällige Lobby...", UITheme.TextGold);
-        PhotonNetwork.JoinRandomRoom(new Hashtable { { LobbySettingsKeys.GameStarted, false } }, 0);
+        CheckDispatch(PhotonNetwork.JoinRandomRoom(new Hashtable { { LobbySettingsKeys.GameStarted, false } }, 0));
+    }
+
+    private bool CanMatchmake()
+    {
+        if (isJoiningOrCreating || refreshingRooms) return false;
+        if (PhotonNetwork.InLobby && PhotonNetwork.IsConnectedAndReady) return true;
+        SetStatus(PhotonNetwork.IsConnected ? "Verbindung wird aufgebaut. Bitte kurz warten." :
+            "Keine Verbindung. Öffne Settings und wähle Reconnect.", UITheme.TextWarning);
+        return false;
+    }
+
+    private void CheckDispatch(bool accepted)
+    {
+        if (accepted) return;
+        isJoiningOrCreating = false;
+        SetConnectionActionsInteractable(true);
+        SetStatus("Anfrage konnte nicht gesendet werden. Bitte erneut versuchen.", UITheme.TextNegative);
     }
 
     public void OnJoinByNameButtonClicked()
     {
-        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!CanMatchmake()) return;
         if (!PreparePlayerName()) return;
 
         string roomName = GetCurrentRoomName();
@@ -407,12 +461,12 @@ public class MainMenu : MonoBehaviourPunCallbacks
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
         SetStatus($"Trete '{roomName}' bei...", UITheme.TextGold);
-        PhotonNetwork.JoinRoom(roomName);
+        CheckDispatch(PhotonNetwork.JoinRoom(roomName));
     }
 
     public void OnTestLobbyButtonClicked()
     {
-        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (!CanMatchmake()) return;
         if (!PreparePlayerName()) return;
 
         string roomName = "Test_" + Random.Range(1000, 9999);
@@ -444,7 +498,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
         SetStatus("Starte Test-Lobby (mit Debug-Ressourcen & Dummy-Gegner)...", UITheme.TextGold);
-        PhotonNetwork.CreateRoom(roomName, opts, TypedLobby.Default);
+        CheckDispatch(PhotonNetwork.CreateRoom(roomName, opts, TypedLobby.Default));
     }
 
     public void OnOfflineSoloClicked()
@@ -487,14 +541,27 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     internal void JoinRoomFromList(string roomName)
     {
-        if (string.IsNullOrWhiteSpace(roomName)) return;
-        if (isJoiningOrCreating || !PhotonNetwork.IsConnectedAndReady) return;
+        if (string.IsNullOrWhiteSpace(roomName))
+        {
+            SetStatus("Bitte den Namen der Lobby eingeben.", UITheme.TextWarning);
+            return;
+        }
+        if (!cachedRoomList.ContainsKey(roomName))
+        {
+            foreach (var name in cachedRoomList.Keys)
+            {
+                if (!string.Equals(name, roomName, System.StringComparison.OrdinalIgnoreCase)) continue;
+                roomName = name;
+                break;
+            }
+        }
+        if (!CanMatchmake()) return;
         if (!PreparePlayerName()) return;
 
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
         SetStatus($"Trete '{roomName}' bei...", UITheme.TextGold);
-        PhotonNetwork.JoinRoom(roomName);
+        CheckDispatch(PhotonNetwork.JoinRoom(roomName));
     }
 
     internal void OnReconnectClicked()
@@ -940,7 +1007,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         int visibleCount = 0;
         foreach (RoomInfo room in cachedRoomList.Values)
         {
-            if (room == null || room.RemovedFromList || !room.IsOpen || !room.IsVisible || room.PlayerCount <= 0)
+            if (room == null || room.RemovedFromList || !room.IsOpen || !room.IsVisible)
                 continue;
 
             totalOpen++;
@@ -1066,6 +1133,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     private void SetStatus(string message, Color color)
     {
+        if (color == UITheme.TextNegative) Voyage.MenuError();
         Voyage.Status(message);
         if (runtimeStatusText != null)
         {

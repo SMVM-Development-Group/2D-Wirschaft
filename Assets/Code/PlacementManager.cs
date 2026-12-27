@@ -591,7 +591,8 @@ public class PlacementManager : MonoBehaviour
         {
             NetEvents.RaiseReliable(NetEvents.BuildingSpawn, new object[]
             {
-                currentBuilding.buildingName, center, currentRotationDegrees, currentOccupiedWidth, currentOccupiedHeight, owner, netId
+                currentBuilding.buildingName, center, currentRotationDegrees, currentOccupiedWidth, currentOccupiedHeight, owner, netId,
+                true // owner sends construction start and finish
             });
         }
 
@@ -606,7 +607,7 @@ public class PlacementManager : MonoBehaviour
             }
         }
 
-        AudioManager.Instance?.PlayConstructionSound(center);
+        AudioManager.Instance?.PlayPlacementSound(center);
 
         // Keep placing if Shift is held and player can still afford it; otherwise exit cleanly
         bool shiftHeld = Keyboard.current != null && (Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed);
@@ -646,36 +647,36 @@ public class PlacementManager : MonoBehaviour
         else
         {
             // Show single-cell hover preview before drag starts
-            List<Vector2Int> single = new List<Vector2Int> { hovered };
+            var single = GetStraightOrBresenhamLine(hovered, hovered);
             List<Vector2Int> valid = EvaluatePierLine(single);
             RenderPierPreview(single, valid);
         }
     }
 
+    // Both touch and mouse finish using the preview buffers within the current frame.
+    private readonly List<Vector2Int> pierCells = new(60), forwardCells = new(60), backwardCells = new(60);
+    private readonly HashSet<Vector2Int> virtualStegs = new(), validSet = new();
+    private static readonly Vector2Int[] directions = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+    internal int PlacedPierTiles { get; private set; }
+
     private List<Vector2Int> EvaluatePierLine(List<Vector2Int> rawCells)
     {
-        List<Vector2Int> valid = new List<Vector2Int>();
-        if (rawCells.Count == 0) return valid;
-
-        // Check both forward and reverse order so dragging Water -> Land works just as smoothly as Land -> Water!
-        List<Vector2Int> forward = SimulatePierBuildOrder(rawCells);
-        List<Vector2Int> reversedInput = new List<Vector2Int>(rawCells);
-        reversedInput.Reverse();
-        List<Vector2Int> backward = SimulatePierBuildOrder(reversedInput);
-
-        return backward.Count > forward.Count ? backward : forward;
+        SimulatePierBuildOrder(rawCells, forwardCells, false);
+        if (rawCells.Count == 1 || forwardCells.Count == rawCells.Count) return forwardCells;
+        SimulatePierBuildOrder(rawCells, backwardCells, true);
+        return backwardCells.Count > forwardCells.Count ? backwardCells : forwardCells;
     }
 
-    private List<Vector2Int> SimulatePierBuildOrder(List<Vector2Int> ordered)
+    private void SimulatePierBuildOrder(List<Vector2Int> ordered, List<Vector2Int> built, bool reverse)
     {
-        List<Vector2Int> built = new List<Vector2Int>();
-        HashSet<Vector2Int> virtualStegs = new HashSet<Vector2Int>();
+        built.Clear();
+        virtualStegs.Clear();
         int woodPerCell = currentBuilding != null ? Mathf.Max(1, currentBuilding.woodCost) : 1;
         int availableWood = Player_UI.Instance != null ? Player_UI.Instance.GetResource("holz") : 0;
 
         for (int i = 0; i < ordered.Count; i++)
         {
-            Vector2Int g = ordered[i];
+            Vector2Int g = ordered[reverse ? ordered.Count - i - 1 : i];
             if (IslandManager.IsLand(g) || BuildingManager.IsOccupied(g) || virtualStegs.Contains(g)) continue;
             if (!FogProjector.IsExplored(g)) continue;
 
@@ -690,7 +691,7 @@ public class PlacementManager : MonoBehaviour
             if (adjLand && WarehouseManager.Instance != null)
             {
                 bool touchesOwnIsland = false;
-                Vector2Int[] dirs = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+                var dirs = directions;
                 for (int d = 0; d < 4; d++)
                 {
                     int islandId = IslandManager.GetIslandIdAt(g + dirs[d]);
@@ -714,7 +715,6 @@ public class PlacementManager : MonoBehaviour
             built.Add(g);
         }
 
-        return built;
     }
 
     private void BuildPierLine(List<Vector2Int> validCells)
@@ -744,7 +744,8 @@ public class PlacementManager : MonoBehaviour
 
         if (placed > 0)
         {
-            AudioManager.Instance?.PlayConstructionSound(new Vector3(validCells[0].x, validCells[0].y, 0f));
+            PlacedPierTiles += placed;
+            AudioManager.Instance?.PlayPlacementSound(new Vector3(validCells[0].x, validCells[0].y, 0f));
             if (PhotonNetwork.InRoom)
             {
                 NetEvents.RaiseReliable(NetEvents.PierLine, syncPayload.ToArray());
@@ -754,7 +755,8 @@ public class PlacementManager : MonoBehaviour
 
     private void RenderPierPreview(List<Vector2Int> allCells, List<Vector2Int> validCells)
     {
-        HashSet<Vector2Int> validSet = new HashSet<Vector2Int>(validCells);
+        validSet.Clear();
+        foreach (var cell in validCells) validSet.Add(cell);
         while (pierPreviewPool.Count < allCells.Count)
         {
             GameObject q = new GameObject("PierPreview");
@@ -942,7 +944,7 @@ public class PlacementManager : MonoBehaviour
         float startX = -(w - 1) / 2f;
         float startY = -(h - 1) / 2f;
         bool adjacentToOwnPier = false;
-        Vector2Int[] dirs = { Vector2Int.right, Vector2Int.left, Vector2Int.up, Vector2Int.down };
+        var dirs = directions;
 
         for (int x = 0; x < w; x++)
         {
@@ -1069,9 +1071,10 @@ public class PlacementManager : MonoBehaviour
         }
     }
 
-    private static List<Vector2Int> GetStraightOrBresenhamLine(Vector2Int start, Vector2Int end)
+    private List<Vector2Int> GetStraightOrBresenhamLine(Vector2Int start, Vector2Int end)
     {
-        List<Vector2Int> cells = new List<Vector2Int>();
+        var cells = pierCells;
+        cells.Clear();
         int dx = end.x - start.x;
         int dy = end.y - start.y;
 
