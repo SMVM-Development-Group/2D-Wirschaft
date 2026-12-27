@@ -176,7 +176,7 @@ public class ShipSailingMode : MonoBehaviour
         if (previewRouteLine != null) previewRouteLine.enabled = !overUI;
         if (overUI) return;
 
-        Vector3 mouseWorld = Camera.main.ScreenToWorldPoint(Mouse.current.position.ReadValue());
+        Vector3 mouseWorld = IslesView.Pointer(Camera.main, Mouse.current.position.ReadValue());
         mouseWorld.z = -0.3f;
         Vector2Int rawGrid = BuildingManager.ToGrid(mouseWorld);
         if (rawGrid != lastHoverRawGrid)
@@ -296,7 +296,7 @@ public class ShipSailingMode : MonoBehaviour
 
                 if (validTap)
                 {
-                    Vector3 world = Camera.main.ScreenToWorldPoint(touchPos);
+                    Vector3 world = IslesView.Pointer(Camera.main, touchPos);
                     TryTouchDestination(world);
                 }
             }

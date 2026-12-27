@@ -1,0 +1,39 @@
+ISLES SUPPORT 400
+ISLES SCREEN 7
+ISLES 10 cycles OK
+ISLES PLAYER 0 view=False buildings=3
+ISLES PLAYER 1 view=True buildings=3
+ISLES PLAYER 2 view=False buildings=3
+ISLES PLAYER 3 view=True buildings=3
+ISLES PLAYER 4 view=False buildings=3
+ISLES PLAYER 5 view=True buildings=3
+ISLES PLAYER 6 view=False buildings=3
+ISLES SETTINGS OK
+ISLES MATCH 0 buildings 3 memory 332292436
+ISLES MATCH 1 buildings 3 memory 378110231
+ISLES MATCH 2 buildings 3 memory 377351899
+ISLES MATCH 3 buildings 3 memory 386734794
+ISLES MATCH 4 buildings 3 memory 379167873
+ISLES MATCH 5 buildings 3 memory 387645254
+ISLES MATCH 6 buildings 3 memory 379434624
+ISLES MATCH 7 buildings 3 memory 388682432
+ISLES MATCH 8 buildings 3 memory 380812621
+ISLES MATCH 9 buildings 3 memory 388493900
+ISLES MATCH 10 buildings 3 memory 381062217
+ISLES MATCH 11 buildings 3 memory 389435617
+ISLES MATCH 12 buildings 3 memory 381224983
+ISLES MATCH 13 buildings 3 memory 389208044
+ISLES MATCH 14 buildings 3 memory 381338103
+ISLES MATCH 15 buildings 3 memory 391567228
+ISLES MATCH 16 buildings 3 memory 383999247
+ISLES MATCH 17 buildings 3 memory 392380068
+ISLES MATCH 18 buildings 3 memory 384169215
+ISLES MATCH 19 buildings 3 memory 392155124
+ISLES MATCH 20 buildings 3 memory 384555135
+ISLES PLAYER 0 view=False buildings=3
+ISLES PLAYER 1 view=True buildings=3
+ISLES PLAYER 2 view=False buildings=3
+ISLES PLAYER 3 view=True buildings=3
+ISLES PLAYER 4 view=False buildings=3
+ISLES PLAYER 5 view=True buildings=3
+ISLES PLAYER 6 view=False buildings=3

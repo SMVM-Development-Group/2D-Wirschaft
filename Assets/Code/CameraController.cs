@@ -164,7 +164,7 @@ public class CameraController : MonoBehaviour
         {
             bool anchorActive = hasZoomAnchor && !isDraggingCamera && !isJumpingToTarget;
             Vector3 worldBefore = anchorActive
-                ? cam.ScreenToWorldPoint(new Vector3(zoomAnchorScreenPos.x, zoomAnchorScreenPos.y, 0f))
+                ? IslesView.Pointer(cam, new Vector3(zoomAnchorScreenPos.x, zoomAnchorScreenPos.y, 0f))
                 : Vector3.zero;
 
             // Finger distance already supplies continuous zoom. Extra smoothing causes drift on release.
@@ -179,7 +179,7 @@ public class CameraController : MonoBehaviour
 
             if (anchorActive)
             {
-                Vector3 worldAfter = cam.ScreenToWorldPoint(new Vector3(zoomAnchorScreenPos.x, zoomAnchorScreenPos.y, 0f));
+                Vector3 worldAfter = IslesView.Pointer(cam, new Vector3(zoomAnchorScreenPos.x, zoomAnchorScreenPos.y, 0f));
                 Vector3 delta = worldBefore - worldAfter;
                 delta.z = 0f;
                 transform.position += delta;

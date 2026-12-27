@@ -138,6 +138,7 @@ public class Villager : MonoBehaviour
     private Vector2 homeAnchor;
 
     private SpriteRenderer spriteRenderer;
+    internal UnitSpriteAnimation Visual => spriteAnimation;
     private UnitSpriteAnimation spriteAnimation;
     private Transform shadowTransform;
     private Vector3 baseVisualScale = Vector3.one;

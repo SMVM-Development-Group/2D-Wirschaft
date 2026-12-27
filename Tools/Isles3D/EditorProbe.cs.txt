@@ -1,0 +1,9 @@
+#if UNITY_EDITOR
+using UnityEditor;
+public class EditorProbe {
+public static void Build(){
+ var result=BuildPipeline.BuildPlayer(new[]{"Assets/Scenes/GameScene.unity"},"Probe/Isles.exe",BuildTarget.StandaloneWindows64,BuildOptions.Development);
+ if(result.summary.result!=UnityEditor.Build.Reporting.BuildResult.Succeeded)throw new System.Exception("Player build failed");
+}
+}
+#endif

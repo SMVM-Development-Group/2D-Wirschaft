@@ -209,6 +209,7 @@ def cloth(name,wind):
     for p in key.data:
         p.co += Vector(wind(*p.co))
     keys.append(key)
+    return o
 
 def rig(y,h,w,length):
     z=h-length
@@ -219,10 +220,17 @@ def rig(y,h,w,length):
         rod((0,y+.11,h),(w*s,y+.11,h),.073,'Oak',.052)
         rod((s*w*.94,y+.11,h),(s*w*1.04,y+.11,h),.075,'Brass')
         rod((0,y,h+.31),(w*s,y+.11,h),.019,'Rope')
-        rod((s*w*.91,y+.11,z),(s*W*.92,y-.63,.92),.021,'Rope')
         for d in [-.66,.35]:
             rod((0,y,h-.05),(s*W*.89,y+d,.89),.022,'Keel')
     finish('Mast und Takelage')
+    for s in sides:
+        rod((s*w*.91,y+.11,z),(s*W*.92,y-.63,.92),.021,'Rope')
+    sheets=finish('Schoten')
+    sheets.shape_key_add(name='Basis')
+    haul=sheets.shape_key_add(name='Reffen')
+    for p in haul.data:
+        if p.co.z > (z+.92)/2:
+            p.co.z += length*.88
     def point(u,v,offset=0):
         arc=sin(pi*v)
         return (u*w*(1-.09*v+.045*arc),y+.11+length*.31*arc*(1-.37*u*u)+offset,
@@ -244,7 +252,27 @@ def rig(y,h,w,length):
                 geo(pts[:3] if not r else pts,[tuple(range(3 if not r else 4))],m)
             if i%2==0:
                 geo([sun(i,.31),sun(i+1,.65 if i%4==0 else .49),sun(i+2,.31)],[(0,1,2)],'Brass' if i%4 else 'Gold')
-    cloth('Rahsegel',lambda x,b,c:(0,.16*(b-y-.11)*(1+.4*sin(4*x)),0))
+    sail=cloth('Rahsegel',lambda x,b,c:(0,.36*(b-y-.11)*(1+.25*sin(4*x)),0))
+    reef=sail.shape_key_add(name='Reffen')
+    for p in reef.data:
+        x,b,c=p.co
+        v=(h-c)/length
+        p.co.y=y+.11+.19*(b-y-.11)+.064*sin(7*pi*v)
+        p.co.z=h-.12*length*v
+    # Four positive blend weights form a travelling wave even in FBX.
+    waves=[]
+    for phase in range(4):
+        wave=sail.shape_key_add(name='Boe_'+str(phase))
+        for p in wave.data:
+            x,b,c=p.co
+            u=x/w
+            v=(h-c)/length
+            angle=5*u-8*v+phase*pi/2
+            amp=v*(1-u*u)**2
+            p.co.y+=.19*amp*sin(angle)
+            p.co.z+=.12*amp*v*cos(angle)
+        waves.append(wave)
+    sails.append((reef,haul,waves))
 
 def flag():
     y=L+.98
@@ -277,9 +305,20 @@ def animate():
                 hull.rotation_euler=(0,.053*sin(a)*sin(pi*t),0)
             for path in ['location','rotation_euler']:
                 hull.keyframe_insert(data_path=path,frame=f)
+            q=t*t*(3-2*t)
+            folded={'Furl':q,'Unfurl':1-q,'Moored':1}.get(label,0)
             for j,key in enumerate(keys):
-                key.value=.5+.46*sin(a*(2*k+j%2)+j)
+                strength=1-folded if j<len(sails) else 1
+                key.value=strength*(.5+.46*sin(a*(2*k+j%2)+j))
                 key.keyframe_insert(data_path='value',frame=f)
+            for j,(reef,haul,waves) in enumerate(sails):
+                for key in (reef,haul):
+                    key.value=folded
+                    key.keyframe_insert(data_path='value',frame=f)
+                for phase,key in enumerate(waves):
+                    angle=a*(6 if label=='Sail' else 3)+j*1.3-phase*pi/2
+                    key.value=(1-folded)*(.32 if label=='Idle' else .86)*max(0,cos(angle))
+                    key.keyframe_insert(data_path='value',frame=f)
             for j,(o,s) in enumerate(guns):
                 u=max(0,min(1,(i-2-j*1.5)/15))
                 o.location.x=-s*.32*min(1,u*7)*(1-u)**2 if label=='Broadside' else 0
@@ -337,7 +376,7 @@ for size,name in enumerate(['SmallShip','MediumShip','LargeShip'],1):
         m.use_backface_culling=False
     L,W=[(3.55,1.12),(4.5,1.38),(5.4,1.75)][size-1]
     big=size==3
-    keys,guns=[],[]
+    keys,guns,sails=[],[],[]
     root=obj(name,None,None)
     hull=obj('Motion',None,root)
     ship()
@@ -346,16 +385,17 @@ for size,name in enumerate(['SmallShip','MediumShip','LargeShip'],1):
         rig(*spec)
     if big: flag()
     clips=[('Idle',1,100),('Sail',111,100)]+([('Broadside',221,25)] if big else [])+[('Sink',256,20)]
+    clips.extend([('Furl',286,50),('Moored',336,100),('Unfurl',436,50)])
     animate()
-    sc.frame_end=276
-    sc.frame_set(1)
+    sc.frame_end=486
+    sc.frame_set(111)
     bpy.ops.export_scene.fbx(filepath=str(OUT/(name+'.fbx')),axis_forward='-Z',axis_up='Y',
         use_mesh_modifiers=False,bake_anim_use_all_actions=False,bake_anim_use_nla_strips=False,
         bake_anim_simplify_factor=0,add_leaf_bones=False)
     camera_and_light()
     sc.use_preview_range=True
-    sc.frame_preview_start=1
-    sc.frame_preview_end=101
+    sc.frame_preview_start=111
+    sc.frame_preview_end=211
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT/(name+'.blend')),compress=True)
     sc.render.filepath=str(OUT/(name+'.png'))
     box(0,0,-.06,100,100,.1,'Glass')

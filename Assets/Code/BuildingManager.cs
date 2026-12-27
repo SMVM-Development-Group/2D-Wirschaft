@@ -18,6 +18,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
     private static readonly HashSet<Vector2Int> occupiedBuildingCells = new HashSet<Vector2Int>();
     private static readonly HashSet<Steg> stegs = new HashSet<Steg>();
+    internal static IEnumerable<Steg> Piers => stegs;
     private static readonly Dictionary<Vector2Int, Steg> stegByGrid = new Dictionary<Vector2Int, Steg>();
 
     [Header("Building Prefabs (Preserved Scene Bindings)")]

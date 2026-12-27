@@ -42,6 +42,10 @@ internal sealed class UnitSpriteAnimation
 
     private readonly SpriteRenderer renderer;
     private readonly Dictionary<string, Clip> clips;
+    internal string Model => current?.unit;
+    internal string ActionName => current?.clip;
+    internal float Phase => current?.sprites == null ? 0 : Mathf.Clamp01((dying?deathTime*current.fps:frame)/current.sprites.Length);
+    internal bool Visible => renderer && renderer.enabled && renderer.gameObject.activeInHierarchy;
     private Clip current;
     private float frame;
     public string Facing { get; private set; } = "Down";

@@ -57,6 +57,8 @@ public class Ship : MonoBehaviour
     private Vector3 targetPosition;
     private bool isSelected;
     private bool isSinking;
+    internal float SinkProgress { get; private set; }
+    internal bool Underway => isMoving || (!isLocal && hasNetTransform && Vector2.Distance(transform.position,netTargetPos)>.05f);
 
     // Network sync & remote smoothing
     private bool pendingStopSync;
@@ -1081,6 +1083,7 @@ public class Ship : MonoBehaviour
             elapsed += Time.deltaTime;
             float t = Mathf.Clamp01(elapsed / dur);
             transform.localScale = startScale * Mathf.Lerp(1f, 0.55f, t);
+            SinkProgress = t;
             transform.rotation = Quaternion.Euler(0f, 0f, startRot + t * 28f);
             if (spriteRenderer != null)
             {

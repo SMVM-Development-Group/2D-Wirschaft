@@ -16,6 +16,8 @@ public enum ResourceType { Wood, Stone, Iron, Gold, Animal, Fruit, Wheat, None }
 /// </summary>
 public class IslandManager : MonoBehaviour
 {
+    internal int VisualSeed {get; private set;}
+    internal IReadOnlyList<(Vector2 pos, SpriteRenderer sr, ResourceType type)> Nodes => resourceNodeRenderers;
     public static IslandManager Instance;
     private static readonly Dictionary<Vector2, ResourceType> resourceNodes = new Dictionary<Vector2, ResourceType>();
     private static readonly List<Vector2> removedResourceNodes = new List<Vector2>();
@@ -290,7 +292,7 @@ public class IslandManager : MonoBehaviour
             seed = Random.Range(1, 1000000);
             Debug.Log($"[IslandManager] Local MapSeed: {seed}");
         }
-        Random.InitState(seed);
+        VisualSeed=seed; Random.InitState(seed);
 
         float gridSize = GridManager.Instance != null ? GridManager.Instance.GetGridSize() : 700f;
         // Reserve room for the longest headland and a navigable channel.

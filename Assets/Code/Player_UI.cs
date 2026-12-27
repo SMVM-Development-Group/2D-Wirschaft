@@ -2175,7 +2175,7 @@ public class Player_UI : MonoBehaviour
         win.anchorMin = new Vector2(0.5f, 0.5f);
         win.anchorMax = new Vector2(0.5f, 0.5f);
         win.pivot = new Vector2(0.5f, 0.5f);
-        win.sizeDelta = new Vector2(588f, 650f);
+        win.sizeDelta = new Vector2(588f, 694f);
         Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         winImg.raycastTarget = true;
         pauseAnimator.windowTarget = win;
@@ -2202,6 +2202,7 @@ public class Player_UI : MonoBehaviour
             v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, AudioManager.Instance.AmbientVolume, v));
 
         scrollSpeedSlider = CreateScrollSpeedSliderRow(win);
+        UITheme.CreateButton(win, "View", "Darstellung / View   2D • 3D", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 14f, IslesView.Options).gameObject.AddComponent<LayoutElement>().preferredHeight = 32;
 
         if (!PointerInput.Mobile)
         {

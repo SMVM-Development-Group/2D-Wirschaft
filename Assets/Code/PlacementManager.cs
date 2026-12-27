@@ -21,6 +21,11 @@ public class PlacementManager : MonoBehaviour
     public static PlacementManager Instance;
 
     private BuildingData currentBuilding;
+    internal GameObject Preview => ghostParent;
+    internal int PreviewWidth => currentOccupiedWidth;
+    internal int PreviewDepth => currentOccupiedHeight;
+    internal int PreviewAngle => currentRotationDegrees;
+    internal bool PreviewValid => isValidPlacement;
     private GameObject ghostParent;
     private readonly List<Renderer> ghostCellRenderers = new List<Renderer>();
     private SpriteRenderer ghostPreviewSprite;
@@ -42,6 +47,7 @@ public class PlacementManager : MonoBehaviour
     private Vector2Int pierDragStart;
     private Vector2Int pierDragEnd;
     private readonly List<GameObject> pierPreviewPool = new List<GameObject>();
+    internal IReadOnlyList<GameObject> PierPreviews => pierPreviewPool;
     private Material pierValidMat;
     private Material pierInvalidMat;
 
@@ -302,7 +308,7 @@ public class PlacementManager : MonoBehaviour
         if (ghostParent != null) ghostParent.SetActive(!overUI);
         if (overUI) return;
 
-        Vector3 mouseWorld = mainCamera.ScreenToWorldPoint(Mouse.current.position.ReadValue());
+        Vector3 mouseWorld = IslesView.Pointer(mainCamera, Mouse.current.position.ReadValue());
         mouseWorld.z = 0f;
 
         if (currentBuilding.placementRule == PlacementRule.Pier)
@@ -367,7 +373,7 @@ public class PlacementManager : MonoBehaviour
         }
 
         bool overUI = PointerInput.TouchBlockedByUI(touchPos, touchId, began);
-        Vector3 touchWorld = mainCamera.ScreenToWorldPoint(touchPos);
+        Vector3 touchWorld = IslesView.Pointer(mainCamera, touchPos);
         touchWorld.z = 0f;
 
         if (currentBuilding.placementRule == PlacementRule.Pier)

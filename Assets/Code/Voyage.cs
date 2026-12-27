@@ -391,6 +391,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 ActionButton("Parallax: " + (parallax ? "An" : "Aus"), () => { parallax = !parallax; Page("prefs", false); }, "small", toggleRow1);
                 if (!PointerInput.Mobile) ActionButton("Vollbild: " + (Screen.fullScreen ? "An" : "Aus"), () => { Screen.fullScreen = !Screen.fullScreen; Page("prefs", false); }, "small", toggleRow1);
 
+                ActionButton(IslesView.Label, IslesView.Options, "small", toggleRow1);
                 var toggleRow2 = new VisualElement();
                 toggleRow2.AddToClassList("action-row");
                 actions.Add(toggleRow2);

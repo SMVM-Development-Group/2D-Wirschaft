@@ -1,0 +1,61 @@
+ISLES Archer 70 Idle,Walk,Shoot,Shoot.001,Shoot.002,Shoot.003,Death
+ISLES Bluetenbusch 5 Bluetenbusch - Flowers
+ISLES Busch 5 Busch - Gather
+ISLES Eisenmine 10 Aufbau - Eisenmine
+ISLES Farm 12 Aufbau - Farm
+ISLES Felsen_Eisen 4 
+ISLES Felsen_Gold 4 
+ISLES Goldmine 10 Aufbau - Goldmine
+ISLES Grosses_Haus 17 Aufbau - Grosses_Haus
+ISLES Hauptlager 11 Aufbau - Hauptlager
+ISLES Holzhuette 17 Aufbau - Holzhuette
+ISLES Job_Bluetenbusch 53 Bluetenbusch - Flowers
+ISLES Job_Busch 53 Busch - Gather
+ISLES Job_Eisenmine 70 Eisenmine - Iron
+ISLES Job_Farm 70 Farm - Harvest
+ISLES Job_Felsen_Eisen 70 Felsen_Eisen - BreakIron
+ISLES Job_Felsen_Gold 70 Felsen_Gold - BreakGold
+ISLES Job_Goldmine 70 Goldmine - Gold
+ISLES Job_Grosses_Haus 53 Grosses_Haus - Garden
+ISLES Job_Hauptlager 53 Hauptlager - Inspect
+ISLES Job_Holzhuette 70 Holzhuette - Chop
+ISLES Job_Kaserne 57 Kaserne - Train
+ISLES Job_Kleines_Haus 70 Kleines_Haus - Fix
+ISLES Job_Kuehe 53 Kuehe - Hay
+ISLES Job_Lagerhaus 53 Lagerhaus - Stack
+ISLES Job_Laubbaum 70 Laubbaum - Oak
+ISLES Job_Nadelbaum 70 Nadelbaum - Pine
+ISLES Job_Obstbaum 53 Obstbaum - Pick
+ISLES Job_Schafe 53 Schafe - Tend
+ISLES Job_Schweine 53 Schweine - Grain
+ISLES Job_Steg 70 Steg - Dock
+ISLES Job_Steinhaufen 70 Steinhaufen - BreakStone
+ISLES Job_Steinwerk 70 Steinwerk - Stone
+ISLES Job_Turm 56 Turm - Watch
+ISLES Job_Viehhof 53 Viehhof - Feed
+ISLES Job_Weizenfeld 70 Weizenfeld - Reap
+ISLES Job_Wuestenfruchtfarm 53 Wuestenfruchtfarm - Fruit
+ISLES Kaserne 14 Aufbau - Kaserne
+ISLES Kleines_Haus 17 Aufbau - Kleines_Haus
+ISLES Kuehe 11 Kuehe - Hay
+ISLES Lagerhaus 12 Aufbau - Lagerhaus
+ISLES LargeShip 26 Scene
+ISLES Laubbaum 3 Laubbaum - Oak
+ISLES MediumShip 9 Scene
+ISLES Nadelbaum 3 Nadelbaum - Pine
+ISLES Obstbaum 6 Obstbaum - Pick
+ISLES Schafe 10 Schafe - Tend
+ISLES Schweine 11 Schweine - Grain
+ISLES Shieldbearer 55 Idle,Walk,Bash,Guard,Bash.001,Guard.001,Death
+ISLES SmallShip 6 Scene
+ISLES Spearman 56 Idle,Walk,Thrust,Thrust.001,Thrust.002,Thrust.003,Death
+ISLES Steg 6 Aufbau - Steg
+ISLES Steinhaufen 4 
+ISLES Steinwerk 8 Aufbau - Steinwerk
+ISLES Swordsman 57 Idle,Walk,Slash,Slash.001,Slash.002,Slash.003,Death
+ISLES Turm 11 Aufbau - Turm
+ISLES Viehhof 13 Aufbau - Viehhof
+ISLES Villager 53 Idle,Walk,Gather,Gather.001,Gather.002,Gather.003,Death
+ISLES Weizenfeld 3 Weizenfeld - Reap
+ISLES Worker 63 Idle,Walk,Build,Chop,Mine,Harvest,Death
+ISLES Wuestenfruchtfarm 9 Aufbau - Wuestenfruchtfarm

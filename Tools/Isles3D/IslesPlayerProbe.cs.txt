@@ -1,0 +1,23 @@
+using UnityEngine;
+using System.Collections;
+public class IslesPlayerProbe:MonoBehaviour{
+[RuntimeInitializeOnLoadMethod]static void Probe(){new GameObject().AddComponent<IslesPlayerProbe>();}
+IEnumerator Start(){
+ for(int i=0;i<600&&(!IslandManager.Instance||!IslandManager.Instance.IsGenerated);i++)yield return null;
+ for(int k=0;k<=6;k++){
+ IslesView.TestMode=k%2==0?0:(k+1)/2;
+ for(int j=0;j<20;j++)yield return null;
+ var obj=GameObject.Find("Strategy");
+ Debug.Log("ISLES PLAYER "+k+" view="+(obj!=null)+" buildings="+BuildingInstance.AllBuildings.Count);
+ if((obj!=null)!=(k%2==1)){Application.Quit(3);yield break;}
+ if(k==3){
+ var cam=obj.GetComponent<Camera>();var rt=new RenderTexture(1120,700,24);
+ cam.targetTexture=rt;cam.Render();RenderTexture.active=rt;
+ var t=new Texture2D(1120,700,TextureFormat.RGB24,false);t.ReadPixels(new Rect(0,0,1120,700),0,0);t.Apply();
+ System.IO.File.WriteAllBytes(Application.dataPath+"/../Player.png",t.EncodeToPNG());
+ RenderTexture.active=null;cam.targetTexture=null;Destroy(rt);Destroy(t);
+ }
+ }
+ Application.Quit();
+}
+}

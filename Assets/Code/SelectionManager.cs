@@ -164,7 +164,7 @@ public class SelectionManager : MonoBehaviour
 
         bool overUI = UITheme.IsPointerOverUI();
         Vector2 mouseScreen = Mouse.current.position.ReadValue();
-        Vector3 mouseWorld3 = mainCam.ScreenToWorldPoint(mouseScreen);
+        Vector3 mouseWorld3 = IslesView.Pointer(mainCam, mouseScreen);
         Vector2 mouseWorld = new Vector2(mouseWorld3.x, mouseWorld3.y);
 
         // Update tile hover highlight cleanly (skip impassable lakes, tint by active command!)
@@ -291,7 +291,7 @@ public class SelectionManager : MonoBehaviour
                 Time.unscaledTime - touchDownTime >= PointerInput.LongPressDurationSec)
             {
                 touchLongPressTriggered = true;
-                Vector3 w3 = mainCam.ScreenToWorldPoint(touchPos);
+                Vector3 w3 = IslesView.Pointer(mainCam, touchPos);
                 IssueContextualRightClickOrder(new Vector2(w3.x, w3.y));
             }
 
@@ -303,7 +303,7 @@ public class SelectionManager : MonoBehaviour
 
                 if (validTap)
                 {
-                    Vector3 w3 = mainCam.ScreenToWorldPoint(touchPos);
+                    Vector3 w3 = IslesView.Pointer(mainCam, touchPos);
                     Vector2 worldPos = new Vector2(w3.x, w3.y);
 
                     if (pendingCommandMode != ArmyCommandMode.None && selectedSoldiers.Count > 0)
@@ -567,8 +567,8 @@ public class SelectionManager : MonoBehaviour
     {
         if (!additive) ClearSoldierSelection();
 
-        Vector3 wA = mainCam.ScreenToWorldPoint(screenA);
-        Vector3 wB = mainCam.ScreenToWorldPoint(screenB);
+        Vector3 wA = IslesView.Pointer(mainCam, screenA);
+        Vector3 wB = IslesView.Pointer(mainCam, screenB);
         float minX = Mathf.Min(wA.x, wB.x);
         float maxX = Mathf.Max(wA.x, wB.x);
         float minY = Mathf.Min(wA.y, wB.y);
@@ -603,7 +603,7 @@ public class SelectionManager : MonoBehaviour
         {
             Soldier s = Soldier.ActiveSoldiers[i];
             if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || s.soldierType != type || !s.gameObject.activeInHierarchy) continue;
-            Vector3 vp = mainCam.WorldToViewportPoint(s.transform.position);
+            Vector3 vp = IslesView.Viewport(mainCam,s.transform.position);
             if (vp.x >= 0f && vp.x <= 1f && vp.y >= 0f && vp.y <= 1f)
             {
                 AddSoldierToSelection(s);

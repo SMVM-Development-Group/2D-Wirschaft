@@ -119,6 +119,7 @@ public class Soldier : MonoBehaviour
 
     // Visuals
     private SpriteRenderer spriteRenderer;
+    internal UnitSpriteAnimation Visual => spriteAnimation;
     private UnitSpriteAnimation spriteAnimation;
     private Color baseSpriteColor = Color.white;
     private GameObject selectionRingObj;

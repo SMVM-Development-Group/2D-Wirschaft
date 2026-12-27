@@ -128,6 +128,7 @@ public class ArrowProjectile : MonoBehaviour
 
         Vector3 linear = Vector3.Lerp(startPos, targetPos, t);
         float arc = 4f * arcHeight * t * (1f - t);
+        IslesView.Projectile(linear,targetPos-startPos,arc,isCannonball,isFireBolt);
         Vector3 nextPos = new Vector3(linear.x, linear.y + arc, -0.36f);
 
         Vector3 dir = nextPos - transform.position;
