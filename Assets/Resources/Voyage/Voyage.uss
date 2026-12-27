@@ -278,6 +278,47 @@ Button:disabled {
     margin-bottom: 12px;
 }
 
+.credits-title {
+    -unity-font-definition: url("lbg.ttf");
+    font-size: 24px;
+    color: #fff5dc;
+    white-space: normal;
+    margin-bottom: 4px;
+}
+
+.credits-description {
+    color: #f2dbb0;
+    font-size: 15px;
+    white-space: normal;
+    margin-bottom: 14px;
+}
+
+.credit-card {
+    padding: 10px 14px;
+    background-color: rgba(20, 32, 48, 0.72);
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: rgba(232, 188, 102, 0.30);
+    border-left-width: 3px;
+    border-left-color: #e8bc66;
+    margin-bottom: 8px;
+}
+
+.credit-role {
+    color: #ffe299;
+    font-size: 14px;
+    letter-spacing: 0.6px;
+    margin-bottom: 4px;
+    -unity-text-align: middle-left;
+    white-space: normal;
+}
+
+.credit-name {
+    font-size: 19px;
+    -unity-text-align: middle-left;
+    white-space: normal;
+}
+
 #notice, #progress, .tag {
     position: absolute;
     font-size: 16px;

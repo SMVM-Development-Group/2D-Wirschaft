@@ -641,9 +641,10 @@ public class PlacementManager : MonoBehaviour
 
         AudioManager.Instance?.PlayPlacementSound(center);
 
-        // Keep placing if Shift is held and player can still afford it; otherwise exit cleanly
+        // Wall segments can be placed consecutively with mouse or touch.
         bool shiftHeld = Keyboard.current != null && (Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed);
-        if (!shiftHeld || !ResourceManager.Instance.CanAfford(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost))
+        bool continuePlacing = shiftHeld || currentBuilding.fortificationType == FortificationType.Wall;
+        if (!continuePlacing || !ResourceManager.Instance.CanAfford(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost))
         {
             CancelPlacement(silent: true);
         }

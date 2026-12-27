@@ -308,7 +308,7 @@ public class VillagerManager : MonoBehaviour
 
     public Villager GetAvailableWorker() => GetAvailableWorker(Vector2.zero, false);
 
-    public Villager GetAvailableWorker(Vector2 nearPos, bool preferSameIsland = true)
+    public Villager GetAvailableWorker(Vector2 nearPos, bool preferSameIsland = true, bool requireClearApproach = false)
     {
         int targetIsland = preferSameIsland ? ResolveEntityIslandId(nearPos) : -1;
         bool useDist = nearPos != Vector2.zero;
@@ -320,6 +320,7 @@ public class VillagerManager : MonoBehaviour
             Villager v = activeVillagers[i];
             if (v == null || !v.isLocal || v.role != Villager.Role.Worker || v.IsBusy()) continue;
             if (targetIsland >= 0 && ResolveEntityIslandId(v.transform.position) != targetIsland) continue;
+            if (requireClearApproach && BuildingManager.IsBlockedByWall(nearPos, v.transform.position)) continue;
 
             float d = useDist ? Vector2.Distance(v.transform.position, nearPos) : 0f;
             if (d < bestDist)

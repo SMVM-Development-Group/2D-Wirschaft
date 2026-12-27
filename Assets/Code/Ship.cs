@@ -373,7 +373,8 @@ public class Ship : MonoBehaviour
             if (other == null || other == this || other.ownerActorNumber == ownerActorNumber || other.currentHP <= 0) continue;
             if (!FogProjector.IsVisible(other.transform.position)) continue;
             float d = Vector2.Distance(transform.position, other.transform.position);
-            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestShip = other; }
+            if (d <= CannonRangeValue && d < bestDist &&
+                !BuildingManager.IsBlockedByWall(transform.position, other.transform.position)) { bestDist = d; bestShip = other; }
         }
 
         if (bestShip != null)
@@ -395,7 +396,8 @@ public class Ship : MonoBehaviour
             if (s == null || s.IsDead || s.isEmbarked || s.ownerActorNumber == ownerActorNumber) continue;
             if (!FogProjector.IsVisible(s.Position2D)) continue;
             float d = Vector2.Distance(transform.position, s.Position2D);
-            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestSol = s; }
+            if (d <= CannonRangeValue && d < bestDist &&
+                !BuildingManager.IsBlockedByWall(transform.position, s.Position2D)) { bestDist = d; bestSol = s; }
         }
 
         if (bestSol != null)
@@ -417,7 +419,12 @@ public class Ship : MonoBehaviour
             if (b == null || b.ownerActorNumber == ownerActorNumber || b.currentHP <= 0 || b.GetComponent<Ship>() != null) continue;
             if (!FogProjector.IsVisible(b.transform.position)) continue;
             float d = b.DistanceToFootprint(transform.position);
-            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestBld = b; }
+            if (d <= CannonRangeValue && d < bestDist &&
+                !BuildingManager.IsBlockedByWall(transform.position, b.GetClosestPointOnFootprint(transform.position), b))
+            {
+                bestDist = d;
+                bestBld = b;
+            }
         }
 
         if (bestBld != null)
@@ -427,14 +434,18 @@ public class Ship : MonoBehaviour
             FireCannonAt(edge, null, () =>
             {
                 if (bestBld != null && bestBld.currentHP > 0) bestBld.TakeDamage(CannonDamageValue, ownerActorNumber);
-            });
+            }, bestBld);
         }
     }
 
-    private void FireCannonAt(Vector3 targetPos, Transform tracked, System.Action onHit)
+    private void FireCannonAt(Vector3 targetPos, Transform tracked, System.Action onHit, BuildingInstance targetBuilding = null)
     {
         Vector3 from = transform.position;
-        ArrowProjectile.SpawnWithImpact(from, targetPos, tracked, onHit, isCannon: true);
+        ArrowProjectile.SpawnWithImpact(from, targetPos, tracked, () =>
+        {
+            Vector3 impact = tracked != null ? tracked.position : targetPos;
+            if (!BuildingManager.IsBlockedByWall(from, impact, targetBuilding)) onHit();
+        }, isCannon: true);
         AudioManager.Instance?.PlayCannonSound(from);
 
         if (PhotonNetwork.InRoom)
@@ -603,7 +614,7 @@ public class Ship : MonoBehaviour
             return false;
         }
 
-        Villager worker = VillagerManager.Instance.GetAvailableWorker(transform.position, false);
+        Villager worker = VillagerManager.Instance.GetAvailableWorker(transform.position, false, requireClearApproach: true);
         if (worker == null || Vector2.Distance(worker.transform.position, transform.position) > 35f)
         {
             NotificationManager.Instance?.Notify("ship_no_worker", "Kein freier Bauarbeiter in der Nähe!", 3f, NotificationType.Warning);
@@ -640,7 +651,7 @@ public class Ship : MonoBehaviour
             Soldier s = Soldier.ActiveSoldiers[i];
             if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || s.soldierType != type || !s.gameObject.activeInHierarchy) continue;
             float d = Vector2.Distance(s.Position2D, transform.position);
-            if (d < bestDist) { bestDist = d; best = s; }
+            if (d < bestDist && !BuildingManager.IsBlockedByWall(transform.position, s.Position2D)) { bestDist = d; best = s; }
         }
 
         if (best == null)
@@ -659,6 +670,7 @@ public class Ship : MonoBehaviour
     {
         if (!isLocal || !IsConstructed() || !HasFreeSlot()) return false;
         if (soldier == null || soldier.IsDead || !soldier.IsOwnedByLocalPlayer || !soldier.gameObject.activeInHierarchy) return false;
+        if (BuildingManager.IsBlockedByWall(transform.position, soldier.Position2D)) return false;
 
         ShipSlot slot = slots.Find(s => s.IsEmpty);
         if (slot == null) return false;
@@ -944,7 +956,8 @@ public class Ship : MonoBehaviour
                 {
                     if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
                     Vector2Int g = center + new Vector2Int(dx, dy);
-                    if (IslandManager.IsLand(g) && !BuildingManager.IsOccupied(g)) return g;
+                    if (IslandManager.IsLand(g) && !BuildingManager.IsOccupied(g) &&
+                        !BuildingManager.IsBlockedByWall(transform.position, g)) return g;
                 }
             }
         }
@@ -962,7 +975,8 @@ public class Ship : MonoBehaviour
                 {
                     if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
                     Vector2Int g = c + new Vector2Int(dx, dy);
-                    if (!IslandManager.IsLand(g) || BuildingManager.IsOccupied(g)) continue;
+                    if (!IslandManager.IsLand(g) || BuildingManager.IsOccupied(g) ||
+                        BuildingManager.IsBlockedByWall(origin, g)) continue;
                     if (usedTiles != null && !usedTiles.Add(g)) continue;
                     return g;
                 }

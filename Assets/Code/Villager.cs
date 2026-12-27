@@ -600,6 +600,11 @@ public class Villager : MonoBehaviour
 
         Vector2 target = currentPath[currentWaypointIndex];
         Vector2 pos = transform.position;
+        if (BuildingManager.IsBlockedByWall(pos, target))
+        {
+            SetPathTo(currentPath[currentPath.Count - 1]);
+            return;
+        }
         Vector2 nextPos = Vector2.MoveTowards(pos, target, moveSpeed * speedMultiplier * Time.deltaTime);
 
         if (spriteRenderer != null && Mathf.Abs(target.x - pos.x) > 0.02f)

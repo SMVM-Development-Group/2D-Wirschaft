@@ -66,6 +66,7 @@ public class Soldier : MonoBehaviour
     // Combat & Orders
     private Soldier attackTarget;
     private BuildingInstance attackBuildingTarget;
+    private BuildingInstance pathBreach;
     private Ship attackShipTarget;
     private bool isFocusTargetOrder;
     private bool isExplicitMoveOrder;
@@ -548,6 +549,7 @@ public class Soldier : MonoBehaviour
             if (b == null || !b.gameObject.activeInHierarchy || b.currentHP <= 0) continue;
             if (!IsHostileTo(b)) continue;
             if (b.GetComponent<Ship>() != null) continue;
+            if (hasAttackMoveDestination && b.data != null && b.data.fortificationType == FortificationType.Wall) continue;
             if (!FogProjector.IsVisible(b.transform.position)) continue;
 
             float d = b.DistanceToFootprint(Position2D);
@@ -563,7 +565,7 @@ public class Soldier : MonoBehaviour
     private void HandleCombatVsSoldier()
     {
         float dist = Vector2.Distance(Position2D, attackTarget.Position2D);
-        if (dist <= attackRange)
+        if (dist <= attackRange && !BuildingManager.IsBlockedByWall(Position2D, attackTarget.Position2D))
         {
             FacePoint(attackTarget.Position2D);
             if (Time.time >= lastAttackTime + attackCooldown)
@@ -586,7 +588,7 @@ public class Soldier : MonoBehaviour
     {
         float dist = Vector2.Distance(Position2D, attackShipTarget.transform.position);
         float effectiveRange = attackRange + 1.0f;
-        if (dist <= effectiveRange)
+        if (dist <= effectiveRange && !BuildingManager.IsBlockedByWall(Position2D, attackShipTarget.transform.position))
         {
             FacePoint(attackShipTarget.transform.position);
             if (Time.time >= lastAttackTime + attackCooldown)
@@ -611,25 +613,34 @@ public class Soldier : MonoBehaviour
 
     private void HandleCombatVsBuilding()
     {
-        Vector2 edgePoint = attackBuildingTarget.GetClosestPointOnFootprint(Position2D);
-        float dist = Vector2.Distance(Position2D, edgePoint);
-        if (dist <= attackRange + 0.35f)
+        if (TryAttackBuilding(attackBuildingTarget)) return;
+
+        float dist = attackBuildingTarget.DistanceToFootprint(Position2D);
+        if (stance != SoldierStance.HoldPosition && (isFocusTargetOrder || dist <= GetAggroSearchRadius() + 3f))
         {
-            FacePoint(edgePoint);
-            if (Time.time >= lastAttackTime + attackCooldown)
-            {
-                lastAttackTime = Time.time;
-                PerformAttackOnBuilding(attackBuildingTarget, edgePoint);
-            }
-        }
-        else if (stance != SoldierStance.HoldPosition && (isFocusTargetOrder || dist <= GetAggroSearchRadius() + 3f))
-        {
-            ChasePoint(edgePoint);
+            bool isWall = attackBuildingTarget.data != null &&
+                attackBuildingTarget.data.fortificationType == FortificationType.Wall && attackBuildingTarget.IsConstructed();
+            ChasePoint(attackBuildingTarget.transform.position, isWall ? attackBuildingTarget : null);
         }
         else
         {
             attackBuildingTarget = null;
         }
+    }
+
+    private bool TryAttackBuilding(BuildingInstance target)
+    {
+        Vector2 edge = target.GetClosestPointOnFootprint(Position2D);
+        if (Vector2.Distance(Position2D, edge) > attackRange + 0.35f ||
+            BuildingManager.IsBlockedByWall(Position2D, edge, target)) return false;
+
+        FacePoint(edge);
+        if (Time.time >= lastAttackTime + attackCooldown)
+        {
+            lastAttackTime = Time.time;
+            PerformAttackOnBuilding(target, edge);
+        }
+        return true;
     }
 
     private float ComputeCounterMultiplier(Soldier target, out bool isCounter)
@@ -658,11 +669,13 @@ public class Soldier : MonoBehaviour
         if (soldierType == SoldierType.Bow)
         {
             attackPunchTimer = 0.22f;
-            Vector3 from = transform.position + Vector3.up * 0.25f;
+            Vector3 origin = transform.position;
+            Vector3 from = origin + Vector3.up * 0.25f;
             Vector3 to = target.transform.position;
             ArrowProjectile.SpawnWithImpact(from, to, target.transform, () =>
             {
-                if (target != null && !target.IsDead)
+                if (target != null && !target.IsDead && !target.isEmbarked &&
+                    !BuildingManager.IsBlockedByWall(origin, target.Position2D))
                 {
                     target.TakeDamage(finalDmg, attackerActor, isCounter);
                 }
@@ -700,11 +713,13 @@ public class Soldier : MonoBehaviour
         if (soldierType == SoldierType.Bow)
         {
             attackPunchTimer = 0.22f;
-            Vector3 from = transform.position + Vector3.up * 0.25f;
+            Vector3 origin = transform.position;
+            Vector3 from = origin + Vector3.up * 0.25f;
             Vector3 to = target.transform.position;
             ArrowProjectile.SpawnWithImpact(from, to, target.transform, () =>
             {
-                if (target != null && target.currentHP > 0) target.TakeDamage(finalDmg, attackerActor);
+                if (target != null && target.currentHP > 0 &&
+                    !BuildingManager.IsBlockedByWall(origin, target.transform.position)) target.TakeDamage(finalDmg, attackerActor);
             });
             AudioManager.Instance?.PlayBowSound(transform.position);
             if (PhotonNetwork.InRoom)
@@ -740,11 +755,13 @@ public class Soldier : MonoBehaviour
         if (soldierType == SoldierType.Bow)
         {
             attackPunchTimer = 0.22f;
-            Vector3 from = transform.position + Vector3.up * 0.25f;
+            Vector3 origin = transform.position;
+            Vector3 from = origin + Vector3.up * 0.25f;
             Vector3 to = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
             ArrowProjectile.SpawnWithImpact(from, to, null, () =>
             {
-                if (target != null && target.currentHP > 0) target.TakeDamage(finalDmg, attackerActor);
+                if (target != null && target.currentHP > 0 &&
+                    !BuildingManager.IsBlockedByWall(origin, impactPoint, target)) target.TakeDamage(finalDmg, attackerActor);
             });
             AudioManager.Instance?.PlayBowSound(transform.position);
             if (PhotonNetwork.InRoom)
@@ -965,51 +982,43 @@ public class Soldier : MonoBehaviour
 
     // ── Movement, Pathing, Separation & Network Sync ─────────────────────────
 
-    private void ChasePoint(Vector2 targetPos)
+    private void ChasePoint(Vector2 targetPos, BuildingInstance targetWall = null)
     {
+        if (!wasChasing) nextRepathTime = 0f;
         wasChasing = true;
         if (Time.time >= nextRepathTime)
         {
             nextRepathTime = Time.time + 0.45f;
-            List<Vector2> path = BuildingManager.FindPath(Position2D, targetPos, 2500);
-            if (path != null && path.Count > 0)
-            {
-                currentPath.Clear();
-                currentPath.AddRange(path);
-                currentWaypointIndex = 0;
-            }
+            List<Vector2> path = BuildingManager.FindSiegePath(Position2D, targetPos, ownerActorNumber,
+                out pathBreach, 8000, targetWall);
+            currentPath.Clear();
+            currentPath.AddRange(path);
+            currentWaypointIndex = 0;
         }
 
-        if (currentPath.Count > 0 && currentWaypointIndex < currentPath.Count)
-        {
-            StepTowards(currentPath[currentWaypointIndex]);
-            if (Vector2.Distance(Position2D, currentPath[currentWaypointIndex]) <= 0.12f)
-                currentWaypointIndex++;
-        }
-        else
-        {
-            // Direct short-range step ONLY if target tile is walkable (never walks onto deep ocean!)
-            Vector2 next = Vector2.MoveTowards(Position2D, targetPos, moveSpeed * Time.deltaTime);
-            if (BuildingManager.IsWalkable(next))
-            {
-                FacePoint(targetPos);
-                transform.position = new Vector3(next.x, next.y, -0.24f);
-            }
-        }
+        if (CanAttackBreach() && TryAttackBuilding(pathBreach)) return;
+        if (currentWaypointIndex < currentPath.Count) AdvanceWaypoint();
+        else if (pathBreach == null) StepTowards(targetPos);
     }
+
+    private bool CanAttackBreach() =>
+        pathBreach != null && pathBreach.currentHP > 0 && pathBreach.isActiveAndEnabled && IsHostileTo(pathBreach);
 
     private void FollowCurrentPath()
     {
         if (!hasMoveDestination && !hasPatrolOrder) return;
 
-        if (currentPath.Count > 0 && currentWaypointIndex < currentPath.Count)
+        if (pathBreach != null)
         {
-            Vector2 wp = currentPath[currentWaypointIndex];
-            StepTowards(wp);
-            if (Vector2.Distance(Position2D, wp) <= 0.12f)
-            {
-                currentWaypointIndex++;
-            }
+            if (!CanAttackBreach()) SetPath(moveDestination);
+            else if (TryAttackBuilding(pathBreach)) return;
+        }
+
+        if (currentWaypointIndex < currentPath.Count)
+        {
+            if (BuildingManager.IsBlockedByWall(Position2D, currentPath[currentWaypointIndex]))
+                SetPath(moveDestination);
+            if (currentWaypointIndex < currentPath.Count) AdvanceWaypoint();
             return;
         }
 
@@ -1034,11 +1043,22 @@ public class Soldier : MonoBehaviour
         }
     }
 
+    private void AdvanceWaypoint()
+    {
+        Vector2 waypoint = currentPath[currentWaypointIndex];
+        StepTowards(waypoint);
+        if (Vector2.Distance(Position2D, waypoint) <= 0.12f) currentWaypointIndex++;
+    }
+
     private void StepTowards(Vector2 target)
     {
         FacePoint(target);
         Vector2 prev = Position2D;
         Vector2 next = Vector2.MoveTowards(prev, target, moveSpeed * Time.deltaTime);
+        bool leavingBlockedCell = BuildingManager.ToGrid(prev) == BuildingManager.ToGrid(next) &&
+            BuildingManager.IsWalkable(target);
+        if ((!BuildingManager.IsWalkable(next) && !leavingBlockedCell) ||
+            BuildingManager.IsBlockedByWall(prev, next)) return;
         if ((next - prev).sqrMagnitude > 0.0001f) movedThisFrame = true;
         transform.position = new Vector3(next.x, next.y, -0.24f);
     }
@@ -1076,7 +1096,7 @@ public class Soldier : MonoBehaviour
             // Clamp push magnitude so dense ship disembarks never teleport-launch units!
             push = Vector2.ClampMagnitude(push, 0.35f);
             Vector2 candidate = Position2D + push * Mathf.Min(1f, Time.deltaTime * 2.5f);
-            if (BuildingManager.IsWalkable(candidate))
+            if (BuildingManager.IsWalkable(candidate) && !BuildingManager.IsBlockedByWall(Position2D, candidate))
             {
                 transform.position = new Vector3(candidate.x, candidate.y, -0.24f);
             }
@@ -1168,6 +1188,7 @@ public class Soldier : MonoBehaviour
         attackTarget = null;
         attackBuildingTarget = null;
         attackShipTarget = null;
+        pathBreach = null;
         currentPath.Clear();
         needsFinalStopSync = true;
     }
@@ -1211,6 +1232,7 @@ public class Soldier : MonoBehaviour
         isFocusTargetOrder = false;
         isExplicitMoveOrder = false;
         attackMoveEnabled = true;
+        hasAttackMoveDestination = false;
         hasPatrolOrder = true;
         patrolPointA = pointA;
         patrolPointB = pointB;
@@ -1224,6 +1246,7 @@ public class Soldier : MonoBehaviour
         hasPatrolOrder = false;
         isExplicitMoveOrder = false;
         isFocusTargetOrder = true;
+        nextRepathTime = 0f;
         attackTarget = enemy;
         attackBuildingTarget = null;
         attackShipTarget = null;
@@ -1235,6 +1258,7 @@ public class Soldier : MonoBehaviour
         hasPatrolOrder = false;
         isExplicitMoveOrder = false;
         isFocusTargetOrder = true;
+        nextRepathTime = 0f;
         attackTarget = null;
         attackShipTarget = null;
         attackBuildingTarget = enemyBuilding;
@@ -1246,6 +1270,7 @@ public class Soldier : MonoBehaviour
         hasPatrolOrder = false;
         isExplicitMoveOrder = false;
         isFocusTargetOrder = true;
+        nextRepathTime = 0f;
         attackTarget = null;
         attackBuildingTarget = null;
         attackShipTarget = enemyShip;
@@ -1260,16 +1285,20 @@ public class Soldier : MonoBehaviour
         }
         moveDestination = destination;
         hasMoveDestination = true;
-        List<Vector2> path = BuildingManager.FindPath(Position2D, destination, 5000);
+        pathBreach = null;
+        List<Vector2> path = hasAttackMoveDestination
+            ? BuildingManager.FindSiegePath(Position2D, destination, ownerActorNumber, out pathBreach)
+            : BuildingManager.FindPath(Position2D, destination, 8000);
         currentPath.Clear();
-        if (path != null && path.Count > 0)
+        currentWaypointIndex = 0;
+        if (path.Count > 0 || pathBreach != null)
         {
             currentPath.AddRange(path);
-            currentWaypointIndex = 0;
         }
         else
         {
             hasMoveDestination = false;
+            hasAttackMoveDestination = false;
             isExplicitMoveOrder = false;
         }
     }

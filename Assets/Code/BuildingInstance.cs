@@ -178,11 +178,14 @@ public class BuildingInstance : MonoBehaviour
     {
         if (!AllBuildings.Contains(this)) AllBuildings.Add(this);
         if (netId > 0) buildingByNetId[netId] = this;
+        if (data != null && data.fortificationType == FortificationType.Wall &&
+            (isConstructed || startPreConstructed) && !isDying) BuildingManager.RegisterWall(this);
     }
 
     private void OnDisable()
     {
         AllBuildings.Remove(this);
+        if (data != null && data.fortificationType == FortificationType.Wall) BuildingManager.UnregisterWall(this);
         if (netId > 0 && buildingByNetId.TryGetValue(netId, out BuildingInstance cur) && cur == this)
             buildingByNetId.Remove(netId);
     }
@@ -938,6 +941,7 @@ public class BuildingInstance : MonoBehaviour
         foreach (var r in cachedRenderers)
             if (r && r.gameObject.name != "FogMask") r.forceRenderingOff = false;
         isConstructed = true;
+        if (data.fortificationType == FortificationType.Wall) BuildingManager.RegisterWall(this);
         ConstructionProgress = 1f;
         ApplyOwnerVisualTint();
         PlayPlacementBounce();
@@ -1619,6 +1623,7 @@ public class BuildingInstance : MonoBehaviour
         }
 
         isDying = true;
+        if (data != null && data.fortificationType == FortificationType.Wall) BuildingManager.UnregisterWall(this);
         CombatVFX.SpawnBuildingCollapse(transform.position, Mathf.Max(FootprintWidth, FootprintHeight));
         if (Camera.main != null && Vector2.Distance(Camera.main.transform.position, transform.position) < 34f)
         {
@@ -1641,6 +1646,7 @@ public class BuildingInstance : MonoBehaviour
     {
         if (isDying) return;
         isDying = true;
+        if (data != null && data.fortificationType == FortificationType.Wall) BuildingManager.UnregisterWall(this);
 
         CombatVFX.SpawnBuildingCollapse(transform.position, Mathf.Max(FootprintWidth, FootprintHeight));
         Destroy(gameObject);

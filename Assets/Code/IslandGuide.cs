@@ -43,7 +43,7 @@ public sealed class IslandGuide : MonoBehaviour
         ("Handel", "Schließe die Statistik und öffne „Markt“. Dort kannst du Angebote anderer Spieler kaufen oder eigene Waren gegen Gold anbieten."),
         ("Stege und Küsten", "Schließe den Markt. Wähle unter „Schiffe & Steg“ den Steg und ziehe mit gedrückter Maustaste eine Linie vom Ufer ins Wasser."),
         ("In See stechen", "Wähle ein kleines Schiff und platziere es an einem mit deiner Insel verbundenen Steg. Erkunde damit den Nebel des Krieges!"),
-        ("Verteidigung", "Baue unter „Militär & Lager“ eine Kaserne. Im Gebäudefenster kannst du Soldaten ausbilden. Wähle anschließend einen Soldaten aus."),
+        ("Verteidigung", "Unter „Militär & Lager“ findest du Steinmauern, Stadttore und die Kaserne. Baue Mauern Feld für Feld und lass Platz für einen Eingang. Durch ein Stadttor können auch Gegner passieren. In der Kaserne bildest du Soldaten aus."),
         ("Befehle", "Mit Bewegen oder Rechtsklick führst du deine Truppe. Wähle eine Haltung zum Schutz deiner Insel. Tab öffnet die Spielerübersicht.")
     };
 

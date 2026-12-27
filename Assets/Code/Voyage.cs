@@ -243,6 +243,25 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     static readonly float[] SpeedValues = { .5f, 1f, 1.5f, 2f };
     static readonly float[] DayValues = { 60f, 90f, 150f };
 
+    void AddCredit(string role, params string[] names)
+    {
+        var card = new VisualElement();
+        card.AddToClassList("credit-card");
+
+        var roleLabel = new Label(role);
+        roleLabel.AddToClassList("credit-role");
+        card.Add(roleLabel);
+
+        foreach (string name in names)
+        {
+            var nameLabel = new Label(name);
+            nameLabel.AddToClassList("credit-name");
+            card.Add(nameLabel);
+        }
+
+        fields.Add(card);
+    }
+
     void ClearRoomControlRefs()
     {
         roomDisplayField = roomSeedField = null;
@@ -381,13 +400,14 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
 
             case "credits":
                 heading.text = "Mitwirkende";
-                var creditLbl = new Label("Isles of Wealth\n\nEin 2D-Inselwirtschafts- & Echtzeitstrategie-Spiel\n\nGestaltung & Programmierung · Isles Team\nSchriftart Cinzel · Natanael Gama");
-                creditLbl.style.whiteSpace = WhiteSpace.Normal;
-                creditLbl.style.fontSize = 16;
-                creditLbl.style.color = new Color(0.95f, 0.90f, 0.78f);
-                creditLbl.style.paddingTop = 8;
-                creditLbl.style.paddingBottom = 12;
-                fields.Add(creditLbl);
+                var gameTitle = new Label("Isles of Wealth");
+                gameTitle.AddToClassList("credits-title");
+                fields.Add(gameTitle);
+                var gameDescription = new Label("2D-Aufbaustrategie und Inselwirtschaft in Echtzeit");
+                gameDescription.AddToClassList("credits-description");
+                fields.Add(gameDescription);
+                AddCredit("Gestaltung & Programmierung", "SMVM Development Team", "Isles Team");
+                AddCredit("Schriftart Cinzel", "Natanael Gama");
                 break;
 
             case "quit":

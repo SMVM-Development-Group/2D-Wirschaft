@@ -58,7 +58,7 @@ public class DefenseTower : MonoBehaviour
             if (!FogProjector.IsVisible(s.Position2D)) continue;
 
             float d = building.DistanceToFootprint(s.Position2D);
-            if (d <= range && d < bestDist)
+            if (d <= range && d < bestDist && !BuildingManager.IsBlockedByWall(transform.position, s.Position2D))
             {
                 bestDist = d;
                 best = s.transform;
@@ -75,7 +75,7 @@ public class DefenseTower : MonoBehaviour
             if (!FogProjector.IsVisible(ship.transform.position)) continue;
 
             float d = building.DistanceToFootprint(ship.transform.position);
-            if (d <= range && d < bestDist)
+            if (d <= range && d < bestDist && !BuildingManager.IsBlockedByWall(transform.position, ship.transform.position))
             {
                 bestDist = d;
                 best = ship.transform;
@@ -87,7 +87,8 @@ public class DefenseTower : MonoBehaviour
 
     private void FireAtTarget(Transform target)
     {
-        Vector3 start = transform.position + new Vector3(0f, 0.65f, 0f);
+        Vector3 origin = transform.position;
+        Vector3 start = origin + new Vector3(0f, 0.65f, 0f);
         Vector3 end = target.position;
         int damage = building.data.towerDamage;
         int ownerActor = building.ownerActorNumber;
@@ -97,7 +98,8 @@ public class DefenseTower : MonoBehaviour
 
         ArrowProjectile.SpawnWithImpact(start, end, target, () =>
         {
-            if (targetSoldier != null && !targetSoldier.IsDead)
+            if (target == null || BuildingManager.IsBlockedByWall(origin, target.position)) return;
+            if (targetSoldier != null && !targetSoldier.IsDead && !targetSoldier.isEmbarked)
             {
                 targetSoldier.TakeDamage(damage, ownerActor);
             }

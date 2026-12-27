@@ -520,6 +520,8 @@ public class Player_UI : MonoBehaviour
         // Ensure critical runtime / Resources buildings exist and are properly categorized
         EnsureBuildingMenuItem("lagerhaus_runtime", "Lagerhaus", "andere", BuildingManager.GetOrCreateColonyWarehouseData(), "warehouse_texture");
         EnsureBuildingMenuItem("turm_runtime", "Wachturm", "andere", Resources.Load<BuildingData>("BuildingData/Turm"), "Textures/turm");
+        EnsureBuildingMenuItem("mauer_runtime", "Steinmauer", "andere", Resources.Load<BuildingData>("BuildingData/Steinmauer"), null);
+        EnsureBuildingMenuItem("stadttor_runtime", "Stadttor", "andere", Resources.Load<BuildingData>("BuildingData/Stadttor"), null);
         EnsureBuildingMenuItem("smallship_runtime", "Kleines Schiff", "wasser", resSmallShip, null);
         EnsureBuildingMenuItem("mediumship_runtime", "Mittleres Schiff", "wasser", resMedShip, null);
         EnsureBuildingMenuItem("largeship_runtime", "Kriegsschiff", "wasser", resLargeShip, null);
@@ -1342,6 +1344,8 @@ public class Player_UI : MonoBehaviour
         if (d.isWarehouseType) return "Insel-Kontrolle + Lager";
         if (d.isBarracks) return "Soldaten ausbilden";
         if (d.isDefenseTower) return $"Turm ({d.towerDamage} Dmg, 24/7)";
+        if (d.fortificationType == FortificationType.Wall) return "Sperrt den Durchgang";
+        if (d.fortificationType == FortificationType.Gate) return "Offener Durchgang";
         if (d.placementRule == PlacementRule.Ship) return d.shipData != null && d.shipData.shipType == ShipType.Military ? "Kriegsschiff (Kanonen)" : "Transport- & Handelsschiff";
         if (d.placementRule == PlacementRule.Pier) return "Ziehen im Wasser (Dock)";
         if (d.sleepCapacity > 0 || d.producesVillagers) return $"+{Mathf.Max(2, d.sleepCapacity)} Betten & Zuwachs";
@@ -1570,6 +1574,8 @@ public class Player_UI : MonoBehaviour
         placementBannerHint.text = isPier
             ? "·  Im Wasser ziehen (Rechtsklick-Ziehen = Kamera)"
             : "·  LMB: Bauen  ·  [R] Drehen  ·  Rechtsklick = Abbruch";
+        if (data.fortificationType == FortificationType.Wall)
+            placementBannerHint.text = "·  Feld für Feld bauen  ·  Rechtsklick = Abbruch";
         if (placementRotateBtnGO != null) placementRotateBtnGO.SetActive(!isPier);
         if (placementConfirmBtnGO != null) placementConfirmBtnGO.SetActive(!isPier);
         placementBannerGO.SetActive(true);
