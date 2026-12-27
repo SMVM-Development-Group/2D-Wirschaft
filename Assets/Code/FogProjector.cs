@@ -213,7 +213,10 @@ public class FogProjector : MonoBehaviour
         }
 
         int maskRes = Mathf.Clamp(maskResolution, 512, 2048);
-        maskTexture = new RenderTexture(maskRes, maskRes, 16, RenderTextureFormat.ARGB32);
+        // The visibility shader only reads red. Keep a fallback for older GPUs.
+        var maskFormat = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8)
+            ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
+        maskTexture = new RenderTexture(maskRes, maskRes, 16, maskFormat, RenderTextureReadWrite.Linear);
         maskTexture.filterMode = FilterMode.Bilinear;
         maskTexture.Create();
 
@@ -263,6 +266,8 @@ public class FogProjector : MonoBehaviour
         Renderer fogRenderer = fogQuad.GetComponent<Renderer>();
         if (fogRenderer == null) return;
 
+        // Draw above world sprites, even when their sorting order is positive.
+        fogRenderer.sortingOrder = 1000;
         instancedFogMat = new Material(fogMaterial);
         fogRenderer.material = instancedFogMat;
 

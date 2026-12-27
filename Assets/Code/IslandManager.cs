@@ -20,7 +20,7 @@ public class IslandManager : MonoBehaviour
     private static readonly Dictionary<Vector2, ResourceType> resourceNodes = new Dictionary<Vector2, ResourceType>();
     private static readonly List<Vector2> removedResourceNodes = new List<Vector2>();
 
-    private readonly List<(Vector2 pos, SpriteRenderer sr)> resourceNodeRenderers = new List<(Vector2, SpriteRenderer)>();
+    private readonly List<(Vector2 pos, SpriteRenderer sr, ResourceType type)> resourceNodeRenderers = new();
 
     public static ResourceType GetResourceType(Vector2 pos)
     {
@@ -77,10 +77,18 @@ public class IslandManager : MonoBehaviour
     private static readonly Dictionary<Vector2Int, int> cellToIslandIndex = new Dictionary<Vector2Int, int>();
     private static readonly HashSet<Vector2> allLandCells = new HashSet<Vector2>();
     private static readonly HashSet<Vector2> shallowWaterCells = new HashSet<Vector2>();
-    private static Sprite defaultNodeSprite;
+    // Inland features belong to the island for ownership and ship navigation.
+    private static readonly HashSet<Vector2Int> terrainBlocked = new HashSet<Vector2Int>();
+    private readonly HashSet<Vector2Int> lakes = new HashSet<Vector2Int>();
+    public static bool IsTerrainBlocked(Vector2Int cell) => terrainBlocked.Contains(cell);
 
-    private readonly List<Mesh> runtimeMeshes = new List<Mesh>();
+
+    private readonly List<Texture2D> coastMaps = new List<Texture2D>();
+    // Only the assigned island surface is exposed to the loading sequence.
+    internal MeshRenderer LocalSurface { get; private set; }
+
     private readonly List<Material> runtimeMaterials = new List<Material>();
+    private readonly Sprite[] canopies = new Sprite[4];
     private Transform resourceNodesRoot;
     private float nextFogCheckTime;
 
@@ -144,19 +152,13 @@ public class IslandManager : MonoBehaviour
         ApplyLobbySettings();
 
         allLandCells.Clear();
+        terrainBlocked.Clear();
+        lakes.Clear();
         shallowWaterCells.Clear();
         resourceNodes.Clear();
         removedResourceNodes.Clear();
         resourceNodeRenderers.Clear();
         cellToIslandIndex.Clear();
-
-        if (defaultNodeSprite == null)
-        {
-            Texture2D tex = new Texture2D(1, 1);
-            tex.SetPixel(0, 0, Color.white);
-            tex.Apply();
-            defaultNodeSprite = Sprite.Create(tex, new Rect(0, 0, 1, 1), new Vector2(0.5f, 0.5f), 1.0f);
-        }
     }
 
     private void ApplyLobbySettings()
@@ -195,27 +197,64 @@ public class IslandManager : MonoBehaviour
 
     private void Start()
     {
-        GenerateIslands();
+        if (!Voyage.Loading) GenerateIslands();
     }
 
+    private readonly List<SpriteRenderer> hiddenPeaks = new();
+    private readonly Sprite[] depositIcons = new Sprite[(int)ResourceType.None];
+    private bool showingIcons;
+    private int exploredVersion = -1;
     private void Update()
     {
-        if (Time.unscaledTime < nextFogCheckTime) return;
+        bool icons = (Player_UI.Instance && Player_UI.Instance.IsSubMenuOpen) ||
+                     (PlacementManager.Instance && PlacementManager.Instance.IsPlacing);
+        if (icons == showingIcons && Time.unscaledTime < nextFogCheckTime) return;
+        bool refresh = showingIcons != icons || exploredVersion != FogProjector.ExplorationVersion;
+        exploredVersion = FogProjector.ExplorationVersion;
+        showingIcons = icons;
         nextFogCheckTime = Time.unscaledTime + 0.25f;
+
+        // Reveal a peak only once the player has explored its summit.
+        for (int i = hiddenPeaks.Count - 1; i >= 0; i--)
+        {
+            var peak = hiddenPeaks[i];
+            if (peak && !FogProjector.IsExplored(peak.transform.position)) continue;
+            if (peak) peak.enabled = true;
+            hiddenPeaks.RemoveAt(i);
+        }
 
         for (int i = 0; i < resourceNodeRenderers.Count; i++)
         {
             var entry = resourceNodeRenderers[i];
             if (entry.sr == null) continue;
+            if (!refresh && (icons || !entry.sr.enabled || entry.type != ResourceType.Animal)) continue;
             bool explored = FogProjector.IsExplored(entry.pos);
             if (entry.sr.enabled != explored) entry.sr.enabled = explored;
+            if (!explored) continue;
+            var type = entry.type;
+            int seed = (int)entry.pos.x * 31 + (int)entry.pos.y;
+            int frame = type == ResourceType.Animal ? (int)(Time.time * 1.6f) : 0;
+            if (icons && !depositIcons[(int)type])
+                depositIcons[(int)type] = UITheme.LoadCachedSprite($"{type}_Overlay");
+            Sprite art = icons ? depositIcons[(int)type] : null;
+            if (!art) art = type == ResourceType.Wood ? GetCanopy(seed & 3) : IslandArt.Deposit(type, (seed + frame) & 3);
+            if (entry.sr.sprite == art) continue;
+            entry.sr.sprite = art;
+            var size = art.bounds.size;
+            float scale = (icons ? .86f : type == ResourceType.Wood ? 1.08f : .98f) / Mathf.Max(size.x, size.y);
+            entry.sr.transform.localScale = new Vector3(scale, scale, 1);
         }
     }
 
     public void GenerateIslands()
     {
-        if (IsGenerated) return;
-        IsGenerated = true;
+        var steps = GenerateSteps();
+        while (steps.MoveNext()) { }
+    }
+
+    public System.Collections.IEnumerator GenerateSteps()
+    {
+        if (IsGenerated) yield break;
 
         int seed;
         if (PhotonNetwork.InRoom &&
@@ -232,7 +271,11 @@ public class IslandManager : MonoBehaviour
         Random.InitState(seed);
 
         float gridSize = GridManager.Instance != null ? GridManager.Instance.GetGridSize() : 700f;
-        float range = (gridSize / 2f) - mapMargin;
+        // Reserve room for the longest headland and a navigable channel.
+        int extent = Mathf.CeilToInt(2f * Mathf.Sqrt(blocksPerIsland / Mathf.PI));
+        float range = gridSize * .5f - Mathf.Max(mapMargin, extent + 4);
+        float spacing = Mathf.Max(minDistanceBetweenIslands, extent * 2 + 8);
+        int firstShape = Random.Range(0, 5);
 
         int playerCount = PhotonNetwork.InRoom ? PhotonNetwork.CurrentRoom.PlayerCount : 2;
         if (PhotonNetwork.InRoom &&
@@ -254,7 +297,7 @@ public class IslandManager : MonoBehaviour
             bool tooClose = false;
             for (int i = 0; i < islandPositions.Count; i++)
             {
-                if (Vector2.Distance(islandPositions[i], newPos) < minDistanceBetweenIslands)
+                if (Vector2.Distance(islandPositions[i], newPos) < spacing)
                 {
                     tooClose = true;
                     break;
@@ -264,13 +307,24 @@ public class IslandManager : MonoBehaviour
             if (!tooClose)
             {
                 int islandIdx = islandPositions.Count;
+                int slot = (islandIdx - playerCount) % nonPlainsTypes.Length;
+                if (islandIdx >= playerCount)
+                {
+                    int pick = Random.Range(slot, nonPlainsTypes.Length);
+                    (nonPlainsTypes[slot], nonPlainsTypes[pick]) = (nonPlainsTypes[pick], nonPlainsTypes[slot]);
+                }
                 IslandType type = islandIdx < playerCount
                     ? IslandType.Plains
-                    : nonPlainsTypes[Random.Range(0, nonPlainsTypes.Length)];
+                    : nonPlainsTypes[slot];
 
                 islandPositions.Add(newPos);
                 islandTypes.Add(type);
-                CreateIslandMesh(newPos, type, islandIdx);
+                CreateIsland(newPos, type, islandIdx, (firstShape + islandIdx) % 5, extent);
+                // Preserve the deterministic sequence across other scripts' frame updates.
+                var sequence = Random.state;
+                Voyage.Generation((float)islandPositions.Count / islandCount);
+                yield return null;
+                Random.state = sequence;
             }
         }
 
@@ -287,126 +341,82 @@ public class IslandManager : MonoBehaviour
                 }
             }
         }
-        CreateShallowWaterVisual();
-    }
 
-    private void CreateShallowWaterVisual()
-    {
-        if (shallowWaterCells.Count == 0) return;
-
-        GameObject swObj = new GameObject("ShallowWater");
-        swObj.transform.SetParent(transform);
-        swObj.transform.position = new Vector3(0, 0, -0.08f);
-
-        MeshFilter mf = swObj.AddComponent<MeshFilter>();
-        MeshRenderer mr = swObj.AddComponent<MeshRenderer>();
-        Material mat = new Material(Shader.Find("Sprites/Default"));
-        mat.color = new Color(0.26f, 0.58f, 0.92f, 0.34f);
-        runtimeMaterials.Add(mat);
-        mr.sharedMaterial = mat;
-        mr.sortingOrder = -1;
-
-        List<Vector3> verts = new List<Vector3>(shallowWaterCells.Count * 4);
-        List<int> tris = new List<int>(shallowWaterCells.Count * 6);
-        Vector2[] offsets = {
-            new Vector2(-0.5f, -0.5f), new Vector2(0.5f, -0.5f),
-            new Vector2(0.5f, 0.5f), new Vector2(-0.5f, 0.5f)
-        };
-
-        foreach (Vector2 cell in shallowWaterCells)
-        {
-            int vi = verts.Count;
-            for (int k = 0; k < 4; k++)
-                verts.Add(new Vector3(cell.x + offsets[k].x, cell.y + offsets[k].y, 0f));
-            tris.Add(vi); tris.Add(vi + 1); tris.Add(vi + 2);
-            tris.Add(vi); tris.Add(vi + 2); tris.Add(vi + 3);
-        }
-
-        Mesh mesh = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
-        mesh.vertices = verts.ToArray();
-        mesh.triangles = tris.ToArray();
-        runtimeMeshes.Add(mesh);
-        mf.sharedMesh = mesh;
+        IsGenerated = true;
     }
 
     private void OnDestroy()
     {
-        for (int i = 0; i < runtimeMeshes.Count; i++) if (runtimeMeshes[i] != null) Destroy(runtimeMeshes[i]);
+        for (int i = 0; i < coastMaps.Count; i++) if (coastMaps[i] != null) Destroy(coastMaps[i]);
         for (int i = 0; i < runtimeMaterials.Count; i++) if (runtimeMaterials[i] != null) Destroy(runtimeMaterials[i]);
-        runtimeMeshes.Clear();
+        foreach (var canopy in canopies)
+        {
+            if (!canopy) continue;
+            Destroy(canopy.texture);
+            Destroy(canopy);
+        }
+        coastMaps.Clear();
         runtimeMaterials.Clear();
         if (Instance == this) Instance = null;
     }
 
-    private void CreateIslandMesh(Vector2 startPos, IslandType type, int islandIdx)
+    // Grow only from four-connected neighbours, ordered by an irregular height field.
+    // The integer tie breakers keep equal scores stable across multiplayer clients.
+    private void CreateIsland(Vector2 startPos, IslandType type, int islandIdx, int shape, int extent)
     {
-        HashSet<Vector2> occupiedCells = new HashSet<Vector2> { startPos };
-        List<Vector2> edgeGrowthCells = new List<Vector2> { startPos };
+        int count = type == IslandType.Plains ? blocksPerIsland :
+            Mathf.RoundToInt(blocksPerIsland * Random.Range(.74f, 1.24f));
+        float radius = Mathf.Sqrt(count / Mathf.PI);
+        float angle = Random.Range(0f, 2f * Mathf.PI);
+        Vector2 axis = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+        Vector2 normal = new Vector2(-axis.y, axis.x);
+        float offset = Random.Range(20f, 800f);
+        var occupiedCells = new HashSet<Vector2>();
+        var seen = new HashSet<Vector2Int>();
+        var frontier = new SortedSet<(float score, int x, int y)>();
 
-        Vector2 biasDir = new Vector2(Random.Range(-1f, 1f), Random.Range(-1f, 1f)).normalized;
-
-        int attempts = 0;
-        while (occupiedCells.Count < blocksPerIsland && attempts < blocksPerIsland * 10)
+        void Offer(int x, int y)
         {
-            attempts++;
-            if (attempts % Mathf.Max(1, blocksPerIsland / 4) == 0)
-                biasDir = new Vector2(Random.Range(-1f, 1f), Random.Range(-1f, 1f)).normalized;
-
-            int index = (Random.value > 0.6f) ? edgeGrowthCells.Count - 1 : Random.Range(0, edgeGrowthCells.Count);
-            Vector2 current = edgeGrowthCells[index];
-
-            Vector2[] neighbors = { current + Vector2.up, current + Vector2.down, current + Vector2.left, current + Vector2.right };
-            float[] scores = new float[4];
-            for (int i = 0; i < 4; i++)
-                scores[i] = Vector2.Dot(neighbors[i] - current, biasDir) + Random.Range(-0.5f, 0.5f);
-
-            System.Array.Sort(scores, neighbors);
-            System.Array.Reverse(neighbors);
-
-            bool addedAny = false;
-            foreach (Vector2 next in neighbors)
+            if (x*x + y*y > extent*extent || !seen.Add(new Vector2Int(x, y))) return;
+            Vector2 p = new Vector2(x, y);
+            float u = Vector2.Dot(p, axis) / radius;
+            float v = Vector2.Dot(p, normal) / radius;
+            float score;
+            switch (shape)
             {
-                if (!occupiedCells.Contains(next))
-                {
-                    occupiedCells.Add(next);
-                    edgeGrowthCells.Add(next);
-                    addedAny = true;
-                    if (Random.value > 0.3f) break;
-                }
+                case 0: // Long ridge
+                    score = Mathf.Sqrt(.44f*u*u + 2.25f*v*v);
+                    break;
+                case 1: // Curved bay
+                    v -= .68f*u*u;
+                    score = Mathf.Sqrt(.68f*u*u + 1.54f*v*v);
+                    break;
+                case 2: // Twin hills joined by a saddle
+                    score = Mathf.Sqrt(Mathf.Pow(Mathf.Abs(u) - .65f, 2) + v*v);
+                    break;
+                case 3: // Three capes
+                    score = p.magnitude / radius * (1f + .24f * Mathf.Cos(3f * Mathf.Atan2(v, u)));
+                    break;
+                default: // Broad, tapered plateau
+                    score = Mathf.Sqrt(u*u + v*v * (1.3f + .7f*u));
+                    break;
             }
-
-            if (!addedAny)
-            {
-                bool completelySurrounded = true;
-                foreach (Vector2 n in neighbors)
-                {
-                    if (!occupiedCells.Contains(n)) { completelySurrounded = false; break; }
-                }
-                if (completelySurrounded) edgeGrowthCells.RemoveAt(index);
-            }
+            score += .58f * Mathf.PerlinNoise(offset + x*.087f, offset + y*.087f)
+                   + .16f * Mathf.PerlinNoise(offset + x*.26f, offset + y*.26f);
+            frontier.Add((p.sqrMagnitude <= 25 ? -1f : score, x, y));
         }
 
-        // Fill 1-cell interior holes
-        for (int iteration = 0; iteration < 2; iteration++)
+        Offer(0, 0);
+        while (occupiedCells.Count < count)
         {
-            List<Vector2> holesToFill = new List<Vector2>();
-            foreach (Vector2 cell in occupiedCells)
-            {
-                Vector2[] dirs = { cell + Vector2.up, cell + Vector2.down, cell + Vector2.left, cell + Vector2.right };
-                foreach (Vector2 n in dirs)
-                {
-                    if (!occupiedCells.Contains(n))
-                    {
-                        int landCount = 0;
-                        if (occupiedCells.Contains(n + Vector2.up)) landCount++;
-                        if (occupiedCells.Contains(n + Vector2.down)) landCount++;
-                        if (occupiedCells.Contains(n + Vector2.left)) landCount++;
-                        if (occupiedCells.Contains(n + Vector2.right)) landCount++;
-                        if (landCount >= 3) holesToFill.Add(n);
-                    }
-                }
-            }
-            foreach (Vector2 hole in holesToFill) occupiedCells.Add(hole);
+            var next = frontier.Min;
+            frontier.Remove(next);
+            int x = next.x, y = next.y;
+            occupiedCells.Add(startPos + new Vector2(x, y));
+            Offer(x-1, y);
+            Offer(x+1, y);
+            Offer(x, y-1);
+            Offer(x, y+1);
         }
 
         HashSet<Vector2Int> islandGridSet = new HashSet<Vector2Int>();
@@ -420,69 +430,135 @@ public class IslandManager : MonoBehaviour
         }
         islandCellSets.Add(islandGridSet);
 
+        AddLandmarks(Vector2Int.RoundToInt(startPos), type, islandGridSet);
         DistributeResources(occupiedCells, type);
 
-        GameObject islandObj = new GameObject($"Island_{islandIdx}_{type}");
-        islandObj.transform.SetParent(transform);
-        // Strictly keep ALL island meshes behind resource nodes (-0.18), buildings (-0.25), villagers (-0.30) and soldiers (-0.35)!
-        float zOffset = -0.05f - (islandIdx * 0.002f);
-        islandObj.transform.position = new Vector3(0f, 0f, zOffset);
+        RenderIsland(startPos, type, islandIdx, islandGridSet);
+    }
 
-        MeshFilter meshFilter = islandObj.AddComponent<MeshFilter>();
-        MeshRenderer meshRenderer = islandObj.AddComponent<MeshRenderer>();
+    private void AddLandmarks(Vector2Int origin, IslandType biome, HashSet<Vector2Int> land)
+    {
+        // A separate stream keeps decorative changes out of the multiplayer map RNG.
+        var rng = new System.Random(unchecked(origin.x * 73856093 ^ origin.y * 19349663));
+        bool home = biome == IslandType.Plains;
+        int peaks = home ? 1 : rng.Next(1, biome == IslandType.Stone ? 5 : 3);
+        bool hasLake = home || rng.Next(100) < (biome == IslandType.Desert ? 25 : 70);
+        if (hasLake) Place(true, home ? 3 : rng.Next(2, 5));
+        for (int i = 0; i < peaks; i++) Place(false, home ? 2 : rng.Next(2, 4));
 
-        List<string> texNames = GetTextureNamesForBiome(type);
-        int textureIndex = texNames.Count > 1
-            ? Mathf.Abs(((int)startPos.x * 73856093) ^ ((int)startPos.y * 19349663)) % texNames.Count
-            : 0;
-
-        string selectedTexture = texNames[textureIndex];
-        Texture2D texture = Resources.Load<Texture2D>($"Textures/{selectedTexture}");
-        Material mat = new Material(UITheme.FindSafeShader("Sprites/Default", "Unlit/Texture"));
-        if (texture != null)
+        void Place(bool lake, int radius)
         {
-            texture.wrapMode = TextureWrapMode.Repeat;
-            mat.mainTexture = texture;
+            // A clear ring around each feature preserves a path around it on all sides.
+            int margin = radius + 1;
+            for (int attempt = 0; attempt < 160; attempt++)
+            {
+                var center = origin + new Vector2Int(rng.Next(-21, 22), rng.Next(-21, 22));
+                if ((center - origin).sqrMagnitude < (6 + radius)*(6 + radius)) continue;
+                bool clear = true;
+                for (int y = -margin; y <= margin && clear; y++)
+                for (int x = -margin; x <= margin; x++)
+                {
+                    var cell = center + new Vector2Int(x, y);
+                    if (!land.Contains(cell) || terrainBlocked.Contains(cell)) { clear = false; break; }
+                }
+                if (!clear) continue;
+
+                int turns = rng.Next(4);
+                for (int y = -radius; y <= radius; y++)
+                for (int x = -radius; x <= radius; x++)
+                {
+                    float v = lake ? (y + .14f*x*x) * 1.28f : y;
+                    if (x*x + v*v > radius*radius + 1) continue;
+                    var offset = new Vector2Int(x, y);
+                    for (int t = 0; t < turns; t++) offset = new Vector2Int(-offset.y, offset.x);
+                    var cell = center + offset;
+                    terrainBlocked.Add(cell);
+                    if (lake) lakes.Add(cell);
+                }
+                if (lake) return;
+                bool snowy = biome == IslandType.Stone && rng.Next(3) != 0;
+                var tile = snowy ? SettlementArt.Tile.Summit : SettlementArt.Tile.Crag;
+                var peak = new GameObject(tile.ToString());
+                peak.transform.SetParent(transform);
+                peak.transform.position = new Vector3(center.x, center.y, -.12f);
+                peak.transform.localScale = Vector3.one * (radius*2 + 1);
+                var sr = peak.AddComponent<SpriteRenderer>();
+                sr.sprite = SettlementArt.Get(tile);
+                sr.flipX = turns % 2 == 0;
+                sr.sortingOrder = 8;
+                sr.enabled = false;
+                hiddenPeaks.Add(sr);
+                return;
+            }
         }
+    }
+
+    private void RenderIsland(Vector2 center, IslandType type, int index, HashSet<Vector2Int> land)
+    {
+        // One texel per grid cell. Signed distance to the nearest opposite cell
+        // rounds the corners visually without changing any cell's ownership.
+        Vector2Int low = Vector2Int.RoundToInt(center), high = low;
+        foreach (var cell in land)
+        {
+            low = Vector2Int.Min(low, cell);
+            high = Vector2Int.Max(high, cell);
+        }
+        low -= Vector2Int.one * 4;
+        high += Vector2Int.one * 4;
+        int w = high.x - low.x + 1, h = high.y - low.y + 1;
+        var pixels = new Color32[w*h];
+        var mask = new bool[w*h];
+        foreach (var cell in land)
+        {
+            int i = cell.x-low.x + (cell.y-low.y)*w;
+            if (!lakes.Contains(cell)) mask[i] = true;
+            else
+            {
+                // Include one bank tile so the lake shader covers the waterline.
+                for (int dy = -1; dy <= 1; dy++)
+                for (int dx = -1; dx <= 1; dx++) pixels[i+dy*w+dx].g = 255;
+            }
+        }
+        for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            int i = y*w+x;
+            int nearest = 16;
+            for (int dy = -3; dy <= 3; dy++)
+            for (int dx = -3; dx <= 3; dx++)
+            {
+                int d = dx*dx + dy*dy;
+                if (d >= nearest || x+dx < 0 || x+dx >= w || y+dy < 0 || y+dy >= h) continue;
+                if (mask[i+dy*w+dx] != mask[i]) nearest = d;
+            }
+            float distance = (Mathf.Sqrt(nearest) - .5f) * (mask[i] ? 1 : -1);
+            pixels[i].r = (byte)Mathf.RoundToInt(127.5f + 32f * distance);
+        }
+        var coast = new Texture2D(w, h, TextureFormat.RGBA32, false, true) { wrapMode = TextureWrapMode.Clamp };
+        coast.SetPixelData(pixels, 0);
+        coast.Apply(false, true);
+        coastMaps.Add(coast);
+
+        var names = GetTextureNamesForBiome(type);
+        uint hash = unchecked((uint)(((int)center.x * 73856093) ^ ((int)center.y * 19349663)));
+        var ground = Resources.Load<Texture2D>("Textures/" + names[(int)(hash % names.Count)]);
+        var mat = islandMaterial ? new Material(islandMaterial) : new Material(Shader.Find("Custom/IslandShader"));
+        mat.mainTexture = ground;
+        mat.SetTexture("_Coast", coast);
+        mat.SetFloat("_Biome", (int)type);
+        mat.SetFloat("_Variation", hash % 101 / 100f);
         runtimeMaterials.Add(mat);
-        meshRenderer.sharedMaterial = mat;
 
-        List<Vector3> vertices = new List<Vector3>(occupiedCells.Count * 4);
-        List<Color> colors = new List<Color>(occupiedCells.Count * 4);
-        List<Vector2> uvs = new List<Vector2>(occupiedCells.Count * 4);
-        List<int> triangles = new List<int>(occupiedCells.Count * 6);
-        int vIndex = 0;
+        var obj = new GameObject($"Island_{index}_{type}");
+        obj.AddComponent<MeshFilter>().sharedMesh = Resources.GetBuiltinResource<Mesh>("Quad.fbx");
+        var surface = obj.AddComponent<MeshRenderer>();
+        surface.sharedMaterial = mat;
+        if (Voyage.Loading && GameManager.Instance && index == GameManager.Instance.LocalIslandIndex)
+            LocalSurface = surface;
+        obj.transform.SetParent(transform);
+        obj.transform.position = new Vector3(low.x + (w-1)*.5f, low.y + (h-1)*.5f, -.05f);
+        obj.transform.localScale = new Vector3(w, h, 1);
 
-        foreach (Vector2 cell in occupiedCells)
-        {
-            Vector3 v0 = new Vector3(cell.x - 0.5f, cell.y - 0.5f, 0f);
-            Vector3 v1 = new Vector3(cell.x - 0.5f, cell.y + 0.5f, 0f);
-            Vector3 v2 = new Vector3(cell.x + 0.5f, cell.y + 0.5f, 0f);
-            Vector3 v3 = new Vector3(cell.x + 0.5f, cell.y - 0.5f, 0f);
-
-            vertices.Add(v0); vertices.Add(v1); vertices.Add(v2); vertices.Add(v3);
-
-            const float tileSize = 2f;
-            uvs.Add(new Vector2(v0.x / tileSize, v0.y / tileSize));
-            uvs.Add(new Vector2(v1.x / tileSize, v1.y / tileSize));
-            uvs.Add(new Vector2(v2.x / tileSize, v2.y / tileSize));
-            uvs.Add(new Vector2(v3.x / tileSize, v3.y / tileSize));
-
-            colors.Add(Color.white); colors.Add(Color.white); colors.Add(Color.white); colors.Add(Color.white);
-
-            triangles.Add(vIndex); triangles.Add(vIndex + 1); triangles.Add(vIndex + 2);
-            triangles.Add(vIndex); triangles.Add(vIndex + 2); triangles.Add(vIndex + 3);
-            vIndex += 4;
-        }
-
-        Mesh mesh = new Mesh { indexFormat = UnityEngine.Rendering.IndexFormat.UInt32 };
-        mesh.vertices = vertices.ToArray();
-        mesh.uv = uvs.ToArray();
-        mesh.colors = colors.ToArray();
-        mesh.SetTriangles(triangles.ToArray(), 0);
-        mesh.RecalculateNormals();
-        runtimeMeshes.Add(mesh);
-        meshFilter.sharedMesh = mesh;
     }
 
     private List<string> GetTextureNamesForBiome(IslandType type)
@@ -515,6 +591,7 @@ public class IslandManager : MonoBehaviour
     private void DistributeResources(HashSet<Vector2> cells, IslandType biome)
     {
         List<Vector2> cellList = new List<Vector2>(cells);
+        cellList.RemoveAll(p => IsTerrainBlocked(Vector2Int.RoundToInt(p)));
         if (cellList.Count == 0) return;
 
         cellList.Sort((a, b) =>
@@ -526,7 +603,10 @@ public class IslandManager : MonoBehaviour
         ResourceConfig[] configs = GetResourceConfigsForBiome(biome);
         foreach (var cfg in configs)
         {
-            for (int h = 0; h < cfg.clusterCount; h++)
+            string abundance = PhotonNetwork.CurrentRoom?.CustomProperties["Abundance"] as string;
+            int clusters = Mathf.Max(1, Mathf.RoundToInt(cfg.clusterCount *
+                (abundance == "Low" ? .65f : abundance == "High" ? 1.5f : 1f)));
+            for (int h = 0; h < clusters; h++)
             {
                 Vector2 hubCenter = cellList[Random.Range(0, cellList.Count)];
                 CreateResourceCluster(hubCenter, cfg.type, cfg.clusterRadius, cfg.spawnChance);
@@ -586,13 +666,43 @@ public class IslandManager : MonoBehaviour
                 if (x * x + y * y <= radius * radius)
                 {
                     Vector2 pos = new Vector2(Mathf.Round(center.x + x), Mathf.Round(center.y + y));
-                    if (IsLand(pos) && !resourceNodes.ContainsKey(pos) && Random.value < spawnChance)
+                    if (IsLand(pos) && !IsTerrainBlocked(Vector2Int.RoundToInt(pos)) &&
+                        !resourceNodes.ContainsKey(pos) && Random.value < spawnChance)
                     {
                         SpawnResourceNode(pos, type);
                     }
                 }
             }
         }
+    }
+
+    // Small, shared tree crowns for wood deposits. Local noise keeps the map RNG untouched.
+    private Sprite GetCanopy(int variant)
+    {
+        if (canopies[variant]) return canopies[variant];
+        const int size = 96;
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, true) { wrapMode = TextureWrapMode.Clamp };
+        var pixels = new Color32[size*size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float u = (x - 44f) / 39f, v = (y - 51f) / 39f;
+            float lobes = Mathf.PerlinNoise(17*variant + x*.065f, y*.065f);
+            float leaves = Mathf.PerlinNoise(50 + x*.23f, variant*9 + y*.23f);
+            float depth = 1 - u*u - v*v + .88f*(lobes-.5f) + .4f*(leaves-.5f);
+            float shadow = 1 - (u-.16f)*(u-.16f) - (v+.18f)*(v+.18f);
+            Color c = new Color(.05f,.09f,.04f, .52f*Mathf.Clamp01(shadow*4));
+            if (depth > 0)
+            {
+                float light = .11f + .38f*depth + .23f*(v-u) + .8f*(lobes-.5f) + .66f*(leaves-.5f);
+                c = Color.Lerp(new Color(.045f,.15f,.09f), new Color(.25f,.48f,.12f), light*2);
+                c = Color.Lerp(c, new Color(.79f,.84f,.30f), (light-.5f)*2);
+            }
+            pixels[y*size+x] = c;
+        }
+        tex.SetPixels32(pixels);
+        tex.Apply(true, true);
+        return canopies[variant] = Sprite.Create(tex, new Rect(0,0,size,size), Vector2.one*.5f, size, 0, SpriteMeshType.FullRect);
     }
 
     private void SpawnResourceNode(Vector2 pos, ResourceType type)
@@ -612,43 +722,10 @@ public class IslandManager : MonoBehaviour
         node.transform.localScale = Vector3.one;
 
         SpriteRenderer sr = node.AddComponent<SpriteRenderer>();
-        Sprite spr = UITheme.LoadCachedSprite($"{type}_Icon");
-        if (spr == null) spr = UITheme.LoadCachedSprite($"{type}_Overlay");
-        sr.sprite = spr;
         sr.sortingOrder = 11;
-
-        if (sr.sprite == null)
-        {
-            sr.sprite = defaultNodeSprite;
-            sr.color = GetColorForResource(type);
-            node.transform.localScale = new Vector3(0.85f, 0.85f, 1f);
-        }
-        else
-        {
-            // Uniform aspect-preserving fit inside 1x1 grid cell (never stretched, never bleeds!)
-            Vector2 sz = sr.sprite.bounds.size;
-            float maxDim = Mathf.Max(sz.x, sz.y);
-            float uni = maxDim > 0.01f ? Mathf.Min(1.0f, 0.90f / maxDim) : 1f;
-            node.transform.localScale = new Vector3(uni, uni, 1f);
-        }
-
         sr.enabled = false;
-        resourceNodeRenderers.Add((pos, sr));
-    }
-
-    private Color GetColorForResource(ResourceType type)
-    {
-        switch (type)
-        {
-            case ResourceType.Wood:   return new Color(0.45f, 0.28f, 0.12f);
-            case ResourceType.Stone:  return new Color(0.62f, 0.64f, 0.68f);
-            case ResourceType.Iron:   return new Color(0.68f, 0.74f, 0.84f);
-            case ResourceType.Gold:   return new Color(0.98f, 0.84f, 0.18f);
-            case ResourceType.Animal: return new Color(0.92f, 0.85f, 0.78f);
-            case ResourceType.Fruit:  return new Color(0.88f, 0.32f, 0.56f);
-            case ResourceType.Wheat:  return new Color(0.94f, 0.82f, 0.24f);
-            default:                  return Color.clear;
-        }
+        resourceNodeRenderers.Add((pos, sr, type));
+        exploredVersion = -1;
     }
 
     public Vector2 GetIslandPosition(int index)

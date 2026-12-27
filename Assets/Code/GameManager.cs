@@ -41,6 +41,12 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private bool hasEverHadLocalWarehouse;
     private bool hasEverHadEnemyWarehouse;
     private float matchEndCheckTimer;
+    private const double MovementInterval = 0.1;
+    private double nextMovementTime;
+    private readonly MovementBatch movingSoldiers = new MovementBatch(NetEvents.SoldierMove, false);
+    private readonly MovementBatch stoppedSoldiers = new MovementBatch(NetEvents.SoldierMove, true);
+    private readonly MovementBatch movingShips = new MovementBatch(NetEvents.ShipSync, false);
+    private readonly MovementBatch stoppedShips = new MovementBatch(NetEvents.ShipSync, true);
 
     private void Awake()
     {
@@ -77,9 +83,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (Instance == this) Instance = null;
     }
 
-    private void Start()
+    private System.Collections.IEnumerator Start()
     {
-        if (!isGameScene) return;
+        if (!isGameScene) yield break;
 
         Application.runInBackground = true;
         PhotonNetwork.KeepAliveInBackground = 60f;
@@ -89,9 +95,38 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         ApplyLobbyGameSpeed();
         ParseIslandAssignments();
 
+        if (Voyage.Loading)
+        {
+            LocalIslandIndex = GetIslandIndexForActor(NetEvents.LocalActorNumber);
+            PhotonNetwork.IsMessageQueueRunning = false;
+            try { yield return IslandManager.Instance.GenerateSteps(); }
+            finally { PhotonNetwork.IsMessageQueueRunning = true; }
+        }
         SpawnMatchEntities();
+        // Restore direct late joining once deterministic spawning is complete.
+        if (Voyage.Loading && PhotonNetwork.IsMasterClient && PhotonNetwork.InRoom)
+            PhotonNetwork.CurrentRoom.IsOpen = true;
+        Voyage.Spawned();
         UpdateStatusText();
         TryBuildGameChatUI();
+    }
+
+    private void LateUpdate()
+    {
+        if (!isGameScene || !PhotonNetwork.InRoom || PhotonNetwork.OfflineMode) return;
+        double now = Time.unscaledTimeAsDouble;
+        if (now < nextMovementTime) return;
+        nextMovementTime = now + MovementInterval;
+
+        foreach (Soldier soldier in Soldier.ActiveSoldiers)
+            if (soldier != null) soldier.CollectMovement(movingSoldiers, stoppedSoldiers);
+        foreach (Ship ship in Ship.ActiveShips)
+            if (ship != null) ship.CollectMovement(movingShips, stoppedShips);
+
+        movingSoldiers.Flush();
+        stoppedSoldiers.Flush();
+        movingShips.Flush();
+        stoppedShips.Flush();
     }
 
     private void Update()
@@ -101,7 +136,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (!chatBuilt) TryBuildGameChatUI();
 
         // Toggle chat with T ONLY when not typing in any input field and no modal is open
-        if (Keyboard.current != null &&
+        if (!Voyage.Loading && Keyboard.current != null &&
             Keyboard.current.tKey.wasPressedThisFrame &&
             !UITheme.IsTypingInInputField() &&
             (Player_UI.Instance == null || !Player_UI.Instance.IsBlockingModalOpen))
@@ -614,15 +649,12 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private void ReceiveSoldierMove(object[] data)
     {
-        if (data.Length < 3) return;
-        int netId = System.Convert.ToInt32(data[0]);
-        float px = System.Convert.ToSingle(data[1]);
-        float py = System.Convert.ToSingle(data[2]);
-
-        Soldier s = Soldier.FindByNetId(netId);
-        if (s != null && !s.IsOwnedByLocalPlayer)
+        for (int i = 0; i + 2 < data.Length; i += 3)
         {
-            s.ApplyNetworkPosition(new Vector2(px, py));
+            Soldier soldier = Soldier.FindByNetId(System.Convert.ToInt32(data[i]));
+            if (soldier == null || soldier.IsOwnedByLocalPlayer) continue;
+            soldier.ApplyNetworkPosition(new Vector2(
+                System.Convert.ToSingle(data[i + 1]), System.Convert.ToSingle(data[i + 2])));
         }
     }
 
@@ -781,16 +813,13 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private void ReceiveShipSync(object[] data)
     {
-        if (data.Length < 4) return;
-        int shipNetId = System.Convert.ToInt32(data[0]);
-        float posX = System.Convert.ToSingle(data[1]);
-        float posY = System.Convert.ToSingle(data[2]);
-        float rot = System.Convert.ToSingle(data[3]);
-
-        Ship ship = Ship.FindByNetId(shipNetId);
-        if (ship != null && !ship.isLocal)
+        for (int i = 0; i + 3 < data.Length; i += 4)
         {
-            ship.ApplyNetworkTransform(new Vector2(posX, posY), rot);
+            Ship ship = Ship.FindByNetId(System.Convert.ToInt32(data[i]));
+            if (ship == null || ship.isLocal) continue;
+            Vector2 position = new Vector2(
+                System.Convert.ToSingle(data[i + 1]), System.Convert.ToSingle(data[i + 2]));
+            ship.ApplyNetworkTransform(position, System.Convert.ToSingle(data[i + 3]));
         }
     }
 

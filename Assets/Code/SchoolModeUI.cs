@@ -113,6 +113,7 @@ public class SchoolModeUI : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (pendingRelease)
         {
             pendingRelease = false;

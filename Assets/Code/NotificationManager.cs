@@ -115,7 +115,7 @@ public class NotificationManager : MonoBehaviour
         {
             NotificationEntry entry = queue.Dequeue();
             SpawnNotification(entry.message, entry.type);
-            AudioManager.Instance?.PlayNotificationSound();
+            AudioManager.Instance?.PlayNotificationSound(entry.key, entry.type);
             yield return new WaitForSecondsRealtime(0.28f);
         }
         isShowing = false;

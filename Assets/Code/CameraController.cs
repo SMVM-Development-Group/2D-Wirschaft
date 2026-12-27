@@ -33,6 +33,14 @@ public class CameraController : MonoBehaviour
     private bool isJumpingToTarget;
     private bool isDraggingCamera;
     private Vector2 lastMousePos;
+    private bool isTouchPanning;
+    private bool touchPanStartedOnUI;
+    private int touchPanId = -1;
+    private Vector2 lastTouchPanPos;
+    private bool isPinching;
+    private bool pinchStartedOnUI;
+    private float lastPinchDistance;
+    private Vector2 lastPinchCenter;
     private Vector2 zoomAnchorScreenPos;
     private bool hasZoomAnchor;
     private Vector2 panVelocity;
@@ -81,6 +89,7 @@ public class CameraController : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (cam == null) return;
 
         // Cap deltaTime so frame spikes / GC pauses never cause camera jumps
@@ -102,12 +111,18 @@ public class CameraController : MonoBehaviour
         if (!modalOpen)
         {
             HandleKeyboardPanAndShortcuts(dt);
-            HandleMouseDragPan(overUI);
-            if (!overUI) HandleScrollZoom();
+            bool touchHandled = HandleTouchPanAndZoom(overUI);
+            if (!touchHandled)
+            {
+                HandleMouseDragPan(overUI);
+                if (!overUI) HandleScrollZoom();
+            }
         }
         else
         {
             isDraggingCamera = false;
+            isTouchPanning = false;
+            isPinching = false;
             panVelocity = Vector2.zero;
         }
 
@@ -192,6 +207,113 @@ public class CameraController : MonoBehaviour
         {
             panVelocity = Vector2.zero;
         }
+    }
+
+    private bool HandleTouchPanAndZoom(bool overUI)
+    {
+        if (Touchscreen.current == null) return false;
+
+        int activeCount = PointerInput.GetActiveTouches(
+            out UnityEngine.InputSystem.Controls.TouchControl t0,
+            out UnityEngine.InputSystem.Controls.TouchControl t1);
+
+        if (activeCount == 0)
+        {
+            isTouchPanning = false;
+            touchPanId = -1;
+            isPinching = false;
+            return false;
+        }
+
+        // 2+ fingers: Pinch-to-Zoom + two-finger pan
+        if (activeCount >= 2 && t0 != null && t1 != null)
+        {
+            isTouchPanning = false;
+            touchPanId = -1;
+
+            Vector2 p0 = t0.position.ReadValue();
+            Vector2 p1 = t1.position.ReadValue();
+            Vector2 center = (p0 + p1) * 0.5f;
+            float dist = Vector2.Distance(p0, p1);
+
+            if (!isPinching)
+            {
+                isPinching = true;
+                pinchStartedOnUI = overUI;
+                lastPinchDistance = dist;
+                lastPinchCenter = center;
+                isJumpingToTarget = false;
+                panVelocity = Vector2.zero;
+                return true;
+            }
+
+            if (!pinchStartedOnUI && lastPinchDistance > 1f && dist > 1f)
+            {
+                // Pan camera with midpoint movement
+                Vector2 centerDelta = center - lastPinchCenter;
+                if (centerDelta.sqrMagnitude > 0.01f)
+                {
+                    float unitsPerPixel = (cam.orthographicSize * 2f) / Mathf.Max(1f, Screen.height);
+                    transform.position += new Vector3(-centerDelta.x * unitsPerPixel, -centerDelta.y * unitsPerPixel, 0f);
+                }
+
+                // Pinch zoom anchored to the pinch midpoint
+                float ratio = lastPinchDistance / dist;
+                float clampedMin = Mathf.Max(4f, minZoom);
+                targetZoom = Mathf.Clamp(targetZoom * ratio, clampedMin, effectiveMaxZoom);
+                zoomAnchorScreenPos = center;
+                hasZoomAnchor = true;
+                isJumpingToTarget = false;
+            }
+
+            lastPinchDistance = dist;
+            lastPinchCenter = center;
+            return true;
+        }
+
+        // 1 finger: drag to pan (unless user is dragging a pier line!)
+        isPinching = false;
+
+        bool draggingPier = PlacementManager.Instance != null && PlacementManager.Instance.IsDraggingPier;
+        if (draggingPier)
+        {
+            isTouchPanning = false;
+            touchPanId = -1;
+            return true;
+        }
+
+        if (t0 != null)
+        {
+            int id = t0.touchId.ReadValue();
+            Vector2 pos = t0.position.ReadValue();
+
+            if (!isTouchPanning || touchPanId != id)
+            {
+                isTouchPanning = true;
+                touchPanId = id;
+                touchPanStartedOnUI = PointerInput.IsTouchOverUI(id);
+                lastTouchPanPos = pos;
+                return true;
+            }
+
+            if (!touchPanStartedOnUI)
+            {
+                Vector2 delta = pos - lastTouchPanPos;
+                if (delta.sqrMagnitude > 0.01f)
+                {
+                    isJumpingToTarget = false;
+                    hasZoomAnchor = false;
+                    panVelocity = Vector2.zero;
+                    float unitsPerPixel = (cam.orthographicSize * 2f) / Mathf.Max(1f, Screen.height);
+                    transform.position += new Vector3(-delta.x * unitsPerPixel, -delta.y * unitsPerPixel, 0f);
+                }
+            }
+
+            lastTouchPanPos = pos;
+            return true;
+        }
+
+        return false;
     }
 
     private void HandleMouseDragPan(bool overUI)

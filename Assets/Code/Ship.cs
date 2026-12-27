@@ -59,7 +59,7 @@ public class Ship : MonoBehaviour
     private bool isSinking;
 
     // Network sync & remote smoothing
-    private float lastSyncTime;
+    private bool pendingStopSync;
     private Vector2 netTargetPos;
     private float netTargetRot;
     private bool hasNetTransform;
@@ -248,7 +248,7 @@ public class Ship : MonoBehaviour
     {
         isMoving = false;
         currentPath.Clear();
-        SendNetworkTransform(reliable: true);
+        pendingStopSync = true;
     }
 
     private void UpdateSailingMovement()
@@ -307,20 +307,14 @@ public class Ship : MonoBehaviour
             lastExploredPos = nextPos;
             FogProjector.RegisterExploration(nextPos, 16f);
         }
-
-        if (PhotonNetwork.InRoom && Time.time >= lastSyncTime + 0.14f)
-        {
-            SendNetworkTransform(reliable: false);
-        }
     }
 
-    private void SendNetworkTransform(bool reliable)
+    internal void CollectMovement(MovementBatch moving, MovementBatch stopped)
     {
-        if (!PhotonNetwork.InRoom || !isLocal) return;
-        lastSyncTime = Time.time;
-        object[] data = { netId, transform.position.x, transform.position.y, transform.rotation.eulerAngles.z };
-        if (reliable) NetEvents.RaiseReliable(NetEvents.ShipSync, data);
-        else NetEvents.RaiseUnreliable(NetEvents.ShipSync, data);
+        if (!isLocal || isSinking || netId <= 0 || (!isMoving && !pendingStopSync)) return;
+        MovementBatch batch = isMoving ? moving : stopped;
+        batch.Add(netId, transform.position, transform.rotation.eulerAngles.z);
+        pendingStopSync = false;
     }
 
     public void ApplyNetworkTransform(Vector2 pos, float rotZ)
@@ -539,7 +533,11 @@ public class Ship : MonoBehaviour
         }
 
         int loaded = amount - remaining;
-        if (loaded > 0) OnCargoChanged?.Invoke();
+        if (loaded > 0)
+        {
+            AudioManager.Instance?.PlayCargoSound(transform.position);
+            OnCargoChanged?.Invoke();
+        }
         return loaded;
     }
 
@@ -568,6 +566,7 @@ public class Ship : MonoBehaviour
         slot.content = ShipSlot.SlotContent.Builder;
         slot.villager = worker;
         slot.amount = 1;
+        AudioManager.Instance?.PlayCargoSound(transform.position);
         OnCargoChanged?.Invoke();
         return true;
     }
@@ -624,6 +623,7 @@ public class Ship : MonoBehaviour
         slot.soldierType = soldier.soldierType;
         slot.loadedSoldierRef = soldier;
         slot.amount = 1;
+        AudioManager.Instance?.PlayCargoSound(transform.position);
         OnCargoChanged?.Invoke();
         return true;
     }
@@ -664,7 +664,6 @@ public class Ship : MonoBehaviour
 
         if (loaded > 0)
         {
-            AudioManager.Instance?.PlaySelectSound();
             FloatingCombatText.Spawn(transform.position + Vector3.up * 0.9f, $"+{loaded} An Bord!", UITheme.TextGold);
             if (!silentIfEmpty)
                 NotificationManager.Instance?.Notify("ship_auto_load", $"{loaded} Soldat(en) eingeschifft!", 2.5f, NotificationType.Success);
@@ -694,7 +693,6 @@ public class Ship : MonoBehaviour
 
         if (loaded > 0)
         {
-            AudioManager.Instance?.PlaySelectSound();
             FloatingCombatText.Spawn(transform.position + Vector3.up * 0.9f, $"+{loaded} An Bord!", UITheme.TextGold);
         }
     }
@@ -768,7 +766,7 @@ public class Ship : MonoBehaviour
         if (unloadedItems > 0)
         {
             NotificationManager.Instance?.Notify("ship_unloaded", $"Ladung sicher an Land gebracht ({unloadedItems} Slots).", 3f, NotificationType.Success);
-            AudioManager.Instance?.PlaySelectSound();
+            AudioManager.Instance?.PlayCargoSound(transform.position);
             OnCargoChanged?.Invoke();
         }
     }
@@ -811,6 +809,7 @@ public class Ship : MonoBehaviour
         }
 
         slot.Clear();
+        AudioManager.Instance?.PlayCargoSound(transform.position);
         OnCargoChanged?.Invoke();
         return true;
     }

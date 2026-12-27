@@ -16,6 +16,7 @@ public class PlayerController : MonoBehaviourPun
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (photonView != null && !photonView.IsMine) return;
         if (gameObject.name.Contains("Dummy")) return;
         if (UITheme.IsTypingInInputField()) return;

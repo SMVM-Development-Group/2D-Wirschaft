@@ -113,6 +113,7 @@ public class ShipCargoUI : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (panelRoot == null) return;
 
         if (isOpen && currentShip == null)

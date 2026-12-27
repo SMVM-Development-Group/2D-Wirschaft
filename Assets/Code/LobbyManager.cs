@@ -30,7 +30,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
     [SerializeField] private Button startTestButton;
     [SerializeField] private JoinLogUI joinLogUI;
 
-    private readonly List<string> chatMessages = new List<string>();
+    internal readonly List<string> chatMessages = new List<string>();
     private const int MaxChatMessages = 30;
 
     // Runtime polished UI references
@@ -104,7 +104,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         PhotonNetwork.AutomaticallySyncScene = true;
 
-        BuildPolishedLobbyUI();
+        Voyage.Show(this);
         RefreshAllUI();
         AddSystemChatMessage($"Willkommen in Lobby '{PhotonNetwork.CurrentRoom.Name}'.");
     }
@@ -139,10 +139,12 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     // ── Game Start Flow (Race-Free Property Sync) ────────────────────────────
 
-    private void OnStartGameClicked()
+    internal void OnStartGameClicked()
     {
         if (!PhotonNetwork.InRoom || !PhotonNetwork.IsMasterClient || isStartingGame) return;
 
+        if (!Voyage.AllReady()) return;
+        PhotonNetwork.CurrentRoom.IsOpen = false;
         isStartingGame = true;
         pendingStartAfterPropSync = true;
         if (startGameButton != null) startGameButton.interactable = false;
@@ -163,7 +165,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
             { LobbySettingsKeys.GameStarted, true },
             { LobbySettingsKeys.InitialPlayerCount, initialPlayers },
             { LobbySettingsKeys.IslandAssignments, assignmentStr },
-            { LobbySettingsKeys.GameStartTime, PhotonNetwork.Time }
+            { LobbySettingsKeys.GameStartTime, PhotonNetwork.Time + 4.0 }
         };
 
         if (!PhotonNetwork.CurrentRoom.CustomProperties.ContainsKey(LobbySettingsKeys.MapSeed))
@@ -184,11 +186,20 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (pendingStartAfterPropSync && PhotonNetwork.IsMasterClient && PhotonNetwork.InRoom)
         {
             pendingStartAfterPropSync = false;
-            PhotonNetwork.LoadLevel(SceneNames.GameScene);
+            StartCoroutine(LoadAtChart());
         }
     }
 
-    private void OnLeaveLobbyClicked()
+    private IEnumerator LoadAtChart()
+    {
+        Voyage.Begin();
+        while (!Voyage.ChartVisible && PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient)
+            yield return null;
+        if (PhotonNetwork.InRoom && PhotonNetwork.IsMasterClient)
+            PhotonNetwork.LoadLevel(SceneNames.GameScene);
+    }
+
+    internal void OnLeaveLobbyClicked()
     {
         MainMenu.PendingLeaveRoomOnStart = true;
         if (PhotonNetwork.InRoom)
@@ -225,12 +236,18 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
             EnsureDefaultLobbySettings();
         }
         RefreshAllUI();
+        if (PhotonNetwork.IsMasterClient)
+        {
+            SetRoomSetting("Captain", PhotonNetwork.NickName);
+            if (GetRoomSetting(LobbySettingsKeys.GameStarted, false)) StartCoroutine(LoadAtChart());
+        }
         AddSystemChatMessage($"Neuer Host: {newMasterClient.NickName}");
     }
 
     public override void OnRoomPropertiesUpdate(ExitGames.Client.Photon.Hashtable propertiesThatChanged)
     {
         RefreshAllUI();
+        if (GetRoomSetting(LobbySettingsKeys.GameStarted, false)) Voyage.Begin();
 
         if (pendingStartAfterPropSync &&
             PhotonNetwork.IsMasterClient &&
@@ -238,7 +255,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
             propertiesThatChanged[LobbySettingsKeys.GameStarted] is bool started && started)
         {
             pendingStartAfterPropSync = false;
-            PhotonNetwork.LoadLevel(SceneNames.GameScene);
+            StartCoroutine(LoadAtChart());
         }
     }
 
@@ -262,6 +279,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (photonEvent.Code == NetEvents.Chat && photonEvent.CustomData is string msg)
         {
+            if (photonEvent.Sender != NetEvents.LocalActorNumber) Voyage.IncomingChat();
             AppendChatMessage(msg);
         }
     }
@@ -272,14 +290,19 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         string text = chatInputField.text.Trim();
         if (string.IsNullOrEmpty(text)) return;
 
+        SendChat(text);
+        chatInputField.text = string.Empty;
+        chatInputField.ActivateInputField();
+    }
+
+    internal void SendChat(string text)
+    {
         int actor = NetEvents.LocalActorNumber;
         string hex = PlayerColorUtility.GetHexForActor(actor, true);
         string nick = string.IsNullOrEmpty(PhotonNetwork.NickName) ? "Spieler" : PhotonNetwork.NickName;
         string formatted = $"<color=#{hex}><b>{nick}:</b></color> {text}";
 
         NetEvents.RaiseReliable(NetEvents.Chat, formatted, ReceiverGroup.All);
-        chatInputField.text = string.Empty;
-        chatInputField.ActivateInputField();
     }
 
     private void AddSystemChatMessage(string msg)
@@ -301,13 +324,13 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     // ── Settings Mutators (Host Only) ────────────────────────────────────────
 
-    private void SetRoomSetting(string key, object value)
+    internal void SetRoomSetting(string key, object value)
     {
-        if (!PhotonNetwork.InRoom || !PhotonNetwork.IsMasterClient) return;
+        if (!PhotonNetwork.InRoom || !PhotonNetwork.IsMasterClient || isStartingGame) return;
         PhotonNetwork.CurrentRoom.SetCustomProperties(new ExitGames.Client.Photon.Hashtable { { key, value } });
     }
 
-    private T GetRoomSetting<T>(string key, T fallback)
+    internal T GetRoomSetting<T>(string key, T fallback)
     {
         if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(key, out object val) && val != null)
         {

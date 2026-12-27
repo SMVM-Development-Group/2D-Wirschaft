@@ -53,6 +53,7 @@ public class TestBotClient : MonoBehaviour
 
         AppSettings settings = new AppSettings();
         PhotonNetwork.PhotonServerSettings.AppSettings.CopyTo(settings);
+        settings.AppVersion = PhotonNetwork.AppVersion;
         if (!string.IsNullOrEmpty(PhotonNetwork.CloudRegion))
         {
             settings.FixedRegion = PhotonNetwork.CloudRegion;

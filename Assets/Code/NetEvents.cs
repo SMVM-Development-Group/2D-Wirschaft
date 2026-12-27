@@ -1,6 +1,8 @@
 using Photon.Pun;
 using Photon.Realtime;
 using ExitGames.Client.Photon;
+using System.Collections.Generic;
+using UnityEngine;
 
 /// <summary>
 /// Centralized Photon RaiseEvent codes and globally collision-free network ID generator.
@@ -35,6 +37,7 @@ public static class NetEvents
     public const byte SoldierEmbarked     = 34;
     public const byte SoldierHeal         = 35;
     public const byte MeleeSlashVfx       = 36;
+    public const byte ConstructionPhase   = 37;
     public const byte TradeActionRequest  = 97;
     public const byte TradeActionResult   = 98;
     public const byte GoldTransfer        = 99;
@@ -86,5 +89,37 @@ public static class NetEvents
         if (!PhotonNetwork.InRoom) return;
         RaiseEventOptions opts = new RaiseEventOptions { Receivers = receivers };
         PhotonNetwork.RaiseEvent(code, payload, opts, SendOptions.SendUnreliable);
+    }
+}
+
+// Repeat the existing single-unit layout, keeping each event small even for large armies.
+internal sealed class MovementBatch
+{
+    private const int MaxFields = 120;
+    private readonly List<object> fields = new List<object>(MaxFields);
+    private readonly byte code;
+    private readonly bool reliable;
+
+    public MovementBatch(byte code, bool reliable)
+    {
+        this.code = code;
+        this.reliable = reliable;
+    }
+
+    public void Add(int netId, Vector2 position, float rotation = 0f)
+    {
+        fields.Add(netId);
+        fields.Add(position.x);
+        fields.Add(position.y);
+        if (code == NetEvents.ShipSync) fields.Add(rotation);
+        if (fields.Count >= MaxFields) Flush();
+    }
+
+    public void Flush()
+    {
+        if (fields.Count == 0) return;
+        if (reliable) NetEvents.RaiseReliable(code, fields.ToArray());
+        else NetEvents.RaiseUnreliable(code, fields.ToArray());
+        fields.Clear();
     }
 }

@@ -44,6 +44,14 @@ public class SelectionManager : MonoBehaviour
     private bool isMouseDownRight;
     private Vector2 rightDownScreen;
 
+    private bool isTouchDown;
+    private bool touchStartedOnUI;
+    private bool touchCanceledByDragOrPinch;
+    private bool touchLongPressTriggered;
+    private int activeTouchId = -1;
+    private Vector2 touchDownScreen;
+    private float touchDownTime;
+
     private float lastClickTime;
     private Soldier lastClickedSoldier;
 
@@ -115,8 +123,10 @@ public class SelectionManager : MonoBehaviour
 
     private void Update()
     {
+        if (Voyage.Loading) return;
         if (mainCam == null) mainCam = Camera.main;
-        if (mainCam == null || Mouse.current == null) return;
+        if (mainCam == null) return;
+        if (Mouse.current == null && Touchscreen.current == null) return;
 
         PruneSelectedSoldiers();
 
@@ -130,10 +140,24 @@ public class SelectionManager : MonoBehaviour
             if (hoverQuad != null) hoverQuad.SetActive(false);
             isMouseDownLeft = false;
             isDraggingSelection = false;
+            isTouchDown = false;
+            touchCanceledByDragOrPinch = true;
             return;
         }
 
         HandleHotkeys();
+
+        if (HandleTouchInput())
+        {
+            if (hoverQuad != null) hoverQuad.SetActive(false);
+            return;
+        }
+
+        if (Mouse.current == null)
+        {
+            if (hoverQuad != null) hoverQuad.SetActive(false);
+            return;
+        }
 
         bool overUI = UITheme.IsPointerOverUI();
         Vector2 mouseScreen = Mouse.current.position.ReadValue();
@@ -151,6 +175,110 @@ public class SelectionManager : MonoBehaviour
 
         HandleLeftMouse(mouseScreen, mouseWorld, overUI);
         HandleRightMouse(mouseScreen, mouseWorld, overUI);
+    }
+
+    private bool HandleTouchInput()
+    {
+        if (Touchscreen.current == null) return false;
+
+        int activeCount = PointerInput.GetActiveTouchCount();
+        if (activeCount >= 2)
+        {
+            // Multi-touch (pinch/zoom): cancel any pending tap or long-press
+            isTouchDown = false;
+            touchCanceledByDragOrPinch = true;
+            return true;
+        }
+
+        if (!PointerInput.TryGetPrimaryTouch(
+                out int touchId,
+                out Vector2 touchPos,
+                out bool began,
+                out bool held,
+                out bool ended,
+                out bool canceled))
+        {
+            return false;
+        }
+
+        bool overUI = PointerInput.IsTouchOverUI(touchId);
+
+        if (began)
+        {
+            isTouchDown = true;
+            activeTouchId = touchId;
+            touchStartedOnUI = overUI;
+            touchCanceledByDragOrPinch = overUI;
+            touchLongPressTriggered = false;
+            touchDownScreen = touchPos;
+            touchDownTime = Time.unscaledTime;
+            return true;
+        }
+
+        if (isTouchDown && touchId == activeTouchId)
+        {
+            if (Vector2.Distance(touchDownScreen, touchPos) >= PointerInput.TapMoveThresholdPx)
+            {
+                // User is dragging to pan the camera
+                touchCanceledByDragOrPinch = true;
+            }
+
+            if (held && !touchCanceledByDragOrPinch && !touchLongPressTriggered &&
+                selectedSoldiers.Count > 0 &&
+                Time.unscaledTime - touchDownTime >= PointerInput.LongPressDurationSec)
+            {
+                touchLongPressTriggered = true;
+                Vector3 w3 = mainCam.ScreenToWorldPoint(touchPos);
+                IssueContextualRightClickOrder(new Vector2(w3.x, w3.y));
+            }
+
+            if (ended || canceled)
+            {
+                bool validTap = ended && !touchStartedOnUI && !overUI && !touchCanceledByDragOrPinch && !touchLongPressTriggered;
+                isTouchDown = false;
+                activeTouchId = -1;
+
+                if (validTap)
+                {
+                    Vector3 w3 = mainCam.ScreenToWorldPoint(touchPos);
+                    Vector2 worldPos = new Vector2(w3.x, w3.y);
+
+                    if (pendingCommandMode != ArmyCommandMode.None && selectedSoldiers.Count > 0)
+                    {
+                        ExecutePendingCommandAt(worldPos);
+                    }
+                    else if (selectedSoldiers.Count > 0 && IsEnemyAt(worldPos))
+                    {
+                        IssueContextualRightClickOrder(worldPos);
+                    }
+                    else
+                    {
+                        HandleSingleLeftClick(worldPos, additive: false);
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsEnemyAt(Vector2 worldPos)
+    {
+        Collider2D[] hits = Physics2D.OverlapPointAll(worldPos);
+        int localActor = NetEvents.LocalActorNumber;
+
+        for (int i = 0; i < hits.Length; i++)
+        {
+            Soldier s = hits[i].GetComponentInParent<Soldier>();
+            if (s != null && !s.IsDead && s.ownerActorNumber != localActor) return true;
+
+            Ship ship = hits[i].GetComponentInParent<Ship>();
+            if (ship != null && ship.ownerActorNumber != localActor) return true;
+
+            BuildingInstance bld = hits[i].GetComponentInParent<BuildingInstance>();
+            if (bld != null && bld.ownerActorNumber != localActor) return true;
+        }
+        return false;
     }
 
     private void HandleHotkeys()
@@ -672,7 +800,7 @@ public class SelectionManager : MonoBehaviour
         if (pendingCommandMode == ArmyCommandMode.Move) hint = "Linksklick auf Zielposition (Bewegen)";
         else if (pendingCommandMode == ArmyCommandMode.AttackMove) hint = "Linksklick auf Zielgebiet (Angriffsmarsch)";
         else if (pendingCommandMode == ArmyCommandMode.Observe) hint = waitingForObserveSecondPoint ? "Linksklick für 2. Patrouillenpunkt" : "Linksklick für 1. Patrouillenpunkt";
-        else if (selectedSoldiers.Count > 0) hint = $"{selectedSoldiers.Count} Einheiten gewählt  |  Rechtsklick: Bewegen / Angreifen";
+        else if (selectedSoldiers.Count > 0) hint = $"{selectedSoldiers.Count} Einheiten gewählt  |  Rechtsklick / Gedrückt halten: Befehl";
 
         Player_UI.Instance.SetSoldierCommandState(selectedSoldiers.Count > 0, pendingCommandMode, waitingForObserveSecondPoint, hint);
     }

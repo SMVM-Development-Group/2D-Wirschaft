@@ -55,11 +55,12 @@ public class ResourceManager : MonoBehaviour
             case IslandType.Stone:  wood = 15; stone = 35; wheat = 20; break;
         }
 
-        Player_UI.Instance.SetResource("holz", wood);
+        var settings = PhotonNetwork.CurrentRoom?.CustomProperties;
+        Player_UI.Instance.SetResource("holz", settings?["Timber"] is int timber ? timber : wood);
         Player_UI.Instance.SetResource("stein", stone);
         Player_UI.Instance.SetResource("weizen", wheat);
         Player_UI.Instance.SetResource("eisen", 5);
-        Player_UI.Instance.SetResource("gold", 10);
+        Player_UI.Instance.SetResource("gold", settings?["Gold"] is int gold ? gold : 10);
         Player_UI.Instance.SetResource("fleisch", 10);
         Player_UI.Instance.SetResource("wüstenfrucht", 10);
     }

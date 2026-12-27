@@ -129,6 +129,8 @@ public class Player_UI : MonoBehaviour
     private TextMeshProUGUI placementBannerTitle;
     private RectTransform placementBannerCostRow;
     private TextMeshProUGUI placementBannerHint;
+    private GameObject placementRotateBtnGO;
+    private GameObject placementConfirmBtnGO;
 
     // Tooltip UI
     private RectTransform tooltipRT;
@@ -138,6 +140,7 @@ public class Player_UI : MonoBehaviour
 
     // Statistics Modal
     private GameObject statisticsModal;
+    internal bool StatisticsOpen => statisticsModal && statisticsModal.activeSelf;
     private UIPanelAnimator statsAnimator;
     private UI_LineChart lineChart;
     private TextMeshProUGUI statsSummaryText;
@@ -161,6 +164,9 @@ public class Player_UI : MonoBehaviour
     private RawImage minimapImage;
     private Texture2D minimapTex;
     private Color32[] minimapPixels;
+    private readonly Color32[] minimapTerrain = new Color32[MinimapRes * MinimapRes];
+    private int terrainVersion = -1;
+    private float terrainHalf;
     private RectTransform minimapRect;
     private float minimapTimer;
     private const int MinimapRes = 128;
@@ -215,7 +221,7 @@ public class Player_UI : MonoBehaviour
 
     private void Update()
     {
-        HandleGlobalShortcuts();
+        if (!Voyage.Loading) HandleGlobalShortcuts();
 
         // 1Hz rate cache update
         rateUpdateTimer += Time.unscaledDeltaTime;
@@ -581,6 +587,10 @@ public class Player_UI : MonoBehaviour
         // Spacer pushes right-side HUD buttons to the right edge
         RectTransform spacer = UITheme.CreateRect("Spacer", bar);
         spacer.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        var guide = UITheme.CreateButton(bar, "TutorialBtn", "TUTORIAL", UITheme.ButtonNeutral,
+            UITheme.BorderGoldSoft, 12f, () => IslandGuide.Toggle(this));
+        guide.gameObject.AddComponent<LayoutElement>().preferredWidth = 94f;
 
         // Scoreboard button
         Button sbBtn = UITheme.CreateButton(bar, "ScoreboardBtn", "SPIELER [Tab]", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f, ToggleScoreboard);
@@ -1041,7 +1051,8 @@ public class Player_UI : MonoBehaviour
         Image icoImg = icoRT.gameObject.AddComponent<Image>();
         icoImg.preserveAspect = true;
         icoImg.raycastTarget = false;
-        Sprite spr = item.icon;
+        Sprite spr = SettlementArt.For(d);
+        if (!spr) spr = item.icon;
         if (spr == null && d.prefab != null)
         {
             SpriteRenderer sr = d.prefab.GetComponentInChildren<SpriteRenderer>();
@@ -1332,13 +1343,13 @@ public class Player_UI : MonoBehaviour
         rt.anchorMax = new Vector2(0.5f, 1f);
         rt.pivot = new Vector2(0.5f, 1f);
         rt.anchoredPosition = new Vector2(0f, -72f);
-        rt.sizeDelta = new Vector2(760f, 44f);
+        rt.sizeDelta = new Vector2(920f, 48f);
         Image bg = UITheme.ApplyPanelStyle(placementBannerGO, UITheme.PanelBg, UITheme.BorderGold, true);
-        bg.raycastTarget = false;
+        bg.raycastTarget = true;
 
         HorizontalLayoutGroup hlg = placementBannerGO.AddComponent<HorizontalLayoutGroup>();
-        hlg.padding = new RectOffset(16, 16, 4, 4);
-        hlg.spacing = 12f;
+        hlg.padding = new RectOffset(14, 14, 4, 4);
+        hlg.spacing = 10f;
         hlg.childAlignment = TextAnchor.MiddleCenter;
         hlg.childControlWidth = true;
         hlg.childControlHeight = true;
@@ -1353,6 +1364,26 @@ public class Player_UI : MonoBehaviour
         placementBannerHint = UITheme.CreateText(rt, "Hint", "", 12f, UITheme.TextSecondary, TextAlignmentOptions.MidlineRight);
         placementBannerHint.textWrappingMode = TextWrappingModes.NoWrap;
 
+        Button rotateBtn = UITheme.CreateButton(rt, "RotateBtn", "Drehen", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f,
+            () => PlacementManager.Instance?.RotateOrFlipCurrent());
+        placementRotateBtnGO = rotateBtn.gameObject;
+        LayoutElement rotLe = placementRotateBtnGO.AddComponent<LayoutElement>();
+        rotLe.preferredWidth = 76f;
+        rotLe.preferredHeight = 32f;
+
+        Button confirmBtn = UITheme.CreateButton(rt, "ConfirmBtn", "Bauen", UITheme.ButtonPrimary, UITheme.BorderGold, 12f,
+            () => PlacementManager.Instance?.ConfirmCurrentPlacement());
+        placementConfirmBtnGO = confirmBtn.gameObject;
+        LayoutElement confLe = placementConfirmBtnGO.AddComponent<LayoutElement>();
+        confLe.preferredWidth = 76f;
+        confLe.preferredHeight = 32f;
+
+        Button cancelBtn = UITheme.CreateButton(rt, "CancelBtn", "Abbruch", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 12f,
+            () => PlacementManager.Instance?.CancelPlacement());
+        LayoutElement canLe = cancelBtn.gameObject.AddComponent<LayoutElement>();
+        canLe.preferredWidth = 78f;
+        canLe.preferredHeight = 32f;
+
         placementBannerGO.SetActive(false);
     }
 
@@ -1361,9 +1392,12 @@ public class Player_UI : MonoBehaviour
         if (placementBannerGO == null || data == null) return;
         placementBannerTitle.text = $"BAUEN: {data.buildingName}";
         PopulateCostIconRow(placementBannerCostRow, data, null);
-        placementBannerHint.text = data.placementRule == PlacementRule.Pier
-            ? "|  LMB ziehen im Wasser  |  RMB: Abbruch"
-            : "|  LMB: Bauen  |  [R] Drehen  |  [Shift] Mehrfach  |  RMB: Abbruch";
+        bool isPier = data.placementRule == PlacementRule.Pier;
+        placementBannerHint.text = isPier
+            ? "|  Ziehen im Wasser"
+            : "|  Tippen / LMB: Platzieren  |  [R] Drehen";
+        if (placementRotateBtnGO != null) placementRotateBtnGO.SetActive(!isPier);
+        if (placementConfirmBtnGO != null) placementConfirmBtnGO.SetActive(!isPier);
         placementBannerGO.SetActive(true);
     }
 
@@ -1525,23 +1559,23 @@ public class Player_UI : MonoBehaviour
         float gridSize = GridManager.Instance != null ? GridManager.Instance.GetGridSize() : 700f;
         float half = gridSize * 0.5f;
 
-        Color32 fogCol = new Color32(14, 19, 28, 255);
-        Color32 seaCol = new Color32(22, 46, 78, 255);
-        Color32 landCol = new Color32(74, 118, 68, 255);
-
-        for (int y = 0; y < MinimapRes; y++)
+        // Terrain and exploration are static between discoveries. Repaint units and camera separately.
+        if (terrainVersion != FogProjector.ExplorationVersion || half != terrainHalf)
         {
-            float wy = Mathf.Lerp(-half, half, (float)y / (MinimapRes - 1));
+            terrainVersion = IslandManager.Instance && IslandManager.Instance.IsGenerated ?
+                FogProjector.ExplorationVersion : -1;
+            terrainHalf = half;
+            for (int y = 0; y < MinimapRes; y++)
             for (int x = 0; x < MinimapRes; x++)
             {
-                float wx = Mathf.Lerp(-half, half, (float)x / (MinimapRes - 1));
-                Vector2 wp = new Vector2(wx, wy);
-                if (!FogProjector.IsExplored(wp))
-                    minimapPixels[y * MinimapRes + x] = fogCol;
-                else
-                    minimapPixels[y * MinimapRes + x] = IslandManager.IsLand(wp) ? landCol : seaCol;
+                var point = new Vector2(Mathf.Lerp(-half, half, (float)x / (MinimapRes - 1)),
+                    Mathf.Lerp(-half, half, (float)y / (MinimapRes - 1)));
+                minimapTerrain[y * MinimapRes + x] = !FogProjector.IsExplored(point)
+                    ? new Color32(14, 19, 28, 255)
+                    : IslandManager.IsLand(point) ? new Color32(74, 118, 68, 255) : new Color32(22, 46, 78, 255);
             }
         }
+        System.Array.Copy(minimapTerrain, minimapPixels, minimapTerrain.Length);
 
         // Draw Buildings (enemy buildings respect live FogProjector.IsVisible so no fog leak!)
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
