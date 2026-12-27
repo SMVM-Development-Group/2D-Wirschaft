@@ -1,0 +1,191 @@
+{
+  "cell": 256,
+  "columns": 4,
+  "rows": 4,
+  "frames": 16,
+  "pivot": [
+    0.5,
+    0.5
+  ],
+  "direction": "north",
+  "origin": "top-left",
+  "order": "row-major",
+  "clips": [
+    {
+      "unit": "Villager",
+      "clip": "Idle",
+      "file": "Sheets/Villager/Villager_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "clip": "Walk",
+      "file": "Sheets/Villager/Villager_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Villager",
+      "clip": "Gather",
+      "file": "Sheets/Villager/Villager_Gather.png",
+      "fps": 12,
+      "loop": true,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "clip": "Idle",
+      "file": "Sheets/Worker/Worker_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "clip": "Walk",
+      "file": "Sheets/Worker/Worker_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Worker",
+      "clip": "Build",
+      "file": "Sheets/Worker/Worker_Build.png",
+      "fps": 20,
+      "loop": true,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "clip": "Chop",
+      "file": "Sheets/Worker/Worker_Chop.png",
+      "fps": 16,
+      "loop": true,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "clip": "Mine",
+      "file": "Sheets/Worker/Worker_Mine.png",
+      "fps": 16,
+      "loop": true,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Worker",
+      "clip": "Harvest",
+      "file": "Sheets/Worker/Worker_Harvest.png",
+      "fps": 16,
+      "loop": true,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Spearman",
+      "clip": "Idle",
+      "file": "Sheets/Spearman/Spearman_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "clip": "Walk",
+      "file": "Sheets/Spearman/Spearman_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Spearman",
+      "clip": "Thrust",
+      "file": "Sheets/Spearman/Spearman_Thrust.png",
+      "fps": 20,
+      "loop": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Shieldbearer",
+      "clip": "Idle",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "clip": "Walk",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Shieldbearer",
+      "clip": "Bash",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Bash.png",
+      "fps": 18,
+      "loop": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Shieldbearer",
+      "clip": "Guard",
+      "file": "Sheets/Shieldbearer/Shieldbearer_Guard.png",
+      "fps": 12,
+      "loop": false,
+      "eventFrame": 6
+    },
+    {
+      "unit": "Swordsman",
+      "clip": "Idle",
+      "file": "Sheets/Swordsman/Swordsman_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "clip": "Walk",
+      "file": "Sheets/Swordsman/Swordsman_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Swordsman",
+      "clip": "Slash",
+      "file": "Sheets/Swordsman/Swordsman_Slash.png",
+      "fps": 20,
+      "loop": false,
+      "eventFrame": 8
+    },
+    {
+      "unit": "Archer",
+      "clip": "Idle",
+      "file": "Sheets/Archer/Archer_Idle.png",
+      "fps": 8,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "clip": "Walk",
+      "file": "Sheets/Archer/Archer_Walk.png",
+      "fps": 20,
+      "loop": true,
+      "eventFrame": null
+    },
+    {
+      "unit": "Archer",
+      "clip": "Shoot",
+      "file": "Sheets/Archer/Archer_Shoot.png",
+      "fps": 16,
+      "loop": false,
+      "eventFrame": 10
+    }
+  ]
+}

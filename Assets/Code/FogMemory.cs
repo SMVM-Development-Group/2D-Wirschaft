@@ -232,6 +232,7 @@ public class FogMemory : MonoBehaviour
                 SpriteRenderer gs = g.AddComponent<SpriteRenderer>();
                 gs.sprite = sr.sprite;
                 gs.color = Dim(sr.color);
+                UnitSpriteAnimation.CopyTeamMask(sr, gs);
                 gs.sortingLayerID = sr.sortingLayerID;
                 gs.sortingOrder = sr.sortingOrder;
             }

@@ -260,9 +260,9 @@ public class TestBotClient : MonoBehaviour
                     // Exact NetEvents.SoldierDamage + VFX!
                     RaiseBotEvent(NetEvents.SoldierDamage, new object[] { targetSol.netId, 6f, botActorNumber }, true);
                     if (bs.type == SoldierType.Bow)
-                        RaiseBotEvent(NetEvents.SoldierAttackVfx, new object[] { bs.pos.x, bs.pos.y, targetSol.Position2D.x, targetSol.Position2D.y, false, false }, false);
+                        RaiseBotEvent(NetEvents.SoldierAttackVfx, new object[] { bs.pos.x, bs.pos.y, targetSol.Position2D.x, targetSol.Position2D.y, false, false, bs.netId }, false);
                     else
-                        RaiseBotEvent(NetEvents.MeleeSlashVfx, new object[] { bs.pos.x, bs.pos.y, targetSol.Position2D.x, targetSol.Position2D.y, (int)bs.type, false }, false);
+                        RaiseBotEvent(NetEvents.MeleeSlashVfx, new object[] { bs.pos.x, bs.pos.y, targetSol.Position2D.x, targetSol.Position2D.y, (int)bs.type, false, bs.netId }, false);
                 }
                 else
                 {

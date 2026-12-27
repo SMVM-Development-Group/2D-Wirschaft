@@ -740,6 +740,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
         bool isCannon = data.Length >= 5 && System.Convert.ToBoolean(data[4]);
         bool isFireBolt = data.Length >= 6 && System.Convert.ToBoolean(data[5]);
+        PlayRemoteAttackAnimation(data, to);
         ArrowProjectile.SpawnVisualOnly(from, to, isCannon, isFireBolt);
         if (FogProjector.IsVisible(from) || FogProjector.IsVisible(to))
         {
@@ -768,7 +769,16 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
         SoldierType sType = (SoldierType)System.Convert.ToInt32(data[4]);
         bool isCounter = System.Convert.ToBoolean(data[5]);
+        PlayRemoteAttackAnimation(data, to);
         CombatVFX.SpawnMeleeSlash(from, to, sType, isCounter);
+    }
+
+    private static void PlayRemoteAttackAnimation(object[] data, Vector2 target)
+    {
+        // The unit ID is optional so existing effect events also work on their own.
+        if (data.Length < 7 || data[6] is not int netId) return;
+        Soldier soldier = Soldier.FindByNetId(netId);
+        if (soldier != null && !soldier.IsOwnedByLocalPlayer) soldier.PlayAttackAnimation(target);
     }
 
     private void ReceiveBuildingDestroy(object[] data)

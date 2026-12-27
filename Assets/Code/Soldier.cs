@@ -120,6 +120,7 @@ public class Soldier : MonoBehaviour
 
     // Visuals
     private SpriteRenderer spriteRenderer;
+    private UnitSpriteAnimation spriteAnimation;
     private Color baseSpriteColor = Color.white;
     private GameObject selectionRingObj;
     private GameObject teamRingObj;
@@ -289,6 +290,15 @@ public class Soldier : MonoBehaviour
 
         Sprite desired = GetSpriteForType(soldierType);
         if (desired != null) spriteRenderer.sprite = desired;
+        string visualRole = soldierType switch
+        {
+            SoldierType.Spear => "Spearman",
+            SoldierType.Shield => "Shieldbearer",
+            SoldierType.Sword => "Swordsman",
+            SoldierType.Bow => "Archer",
+            _ => null
+        };
+        spriteAnimation = visualRole != null ? UnitSpriteAnimation.Create(spriteRenderer, visualRole) : null;
 
         if (spriteRenderer.sprite != null)
         {
@@ -298,8 +308,7 @@ public class Soldier : MonoBehaviour
         }
 
         Color teamColor = PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer);
-        baseSpriteColor = Color.Lerp(Color.white, teamColor, 0.25f);
-        spriteRenderer.color = baseSpriteColor;
+        ApplyTeamColor(teamColor);
 
         defensiveAnchor = transform.position;
         hasDefensiveAnchor = true;
@@ -375,8 +384,7 @@ public class Soldier : MonoBehaviour
                     next = Vector2.Lerp(cur, networkTargetPos, Mathf.Min(1f, Time.deltaTime * 12f));
                 }
                 if ((next - cur).sqrMagnitude > 0.0004f) movedThisFrame = true;
-                if (spriteRenderer != null && Mathf.Abs(networkTargetPos.x - cur.x) > 0.03f)
-                    spriteRenderer.flipX = networkTargetPos.x < cur.x;
+                if (movedThisFrame && spriteAnimation?.IsPlayingAction != true) FacePoint(networkTargetPos);
                 transform.position = new Vector3(next.x, next.y, -0.24f);
             }
             UpdateHitFlashAndLunge();
@@ -662,6 +670,7 @@ public class Soldier : MonoBehaviour
 
     private void PerformAttackOnSoldier(Soldier target)
     {
+        PlayAttackAnimation(target.Position2D);
         float mult = ComputeCounterMultiplier(target, out bool isCounter);
         float finalDmg = Mathf.Round(damage * mult);
         int attackerActor = ownerActorNumber;
@@ -683,7 +692,7 @@ public class Soldier : MonoBehaviour
             AudioManager.Instance?.PlayBowSound(transform.position);
             if (PhotonNetwork.InRoom)
             {
-                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false });
+                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false, false, netId });
             }
         }
         else
@@ -697,7 +706,7 @@ public class Soldier : MonoBehaviour
                 {
                     transform.position.x, transform.position.y,
                     target.transform.position.x, target.transform.position.y,
-                    (int)soldierType, isCounter
+                    (int)soldierType, isCounter, netId
                 });
             }
             target.TakeDamage(finalDmg, attackerActor, isCounter);
@@ -706,6 +715,7 @@ public class Soldier : MonoBehaviour
 
     private void PerformAttackOnShip(Ship target)
     {
+        PlayAttackAnimation(target.transform.position);
         float mult = soldierType == SoldierType.Spear ? 1.25f : 1.0f;
         int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult));
         int attackerActor = ownerActorNumber;
@@ -724,7 +734,7 @@ public class Soldier : MonoBehaviour
             AudioManager.Instance?.PlayBowSound(transform.position);
             if (PhotonNetwork.InRoom)
             {
-                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false });
+                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false, false, netId });
             }
         }
         else
@@ -738,7 +748,7 @@ public class Soldier : MonoBehaviour
                 {
                     transform.position.x, transform.position.y,
                     target.transform.position.x, target.transform.position.y,
-                    (int)soldierType, false
+                    (int)soldierType, false, netId
                 });
             }
             target.TakeDamage(finalDmg, attackerActor);
@@ -747,6 +757,7 @@ public class Soldier : MonoBehaviour
 
     private void PerformAttackOnBuilding(BuildingInstance target, Vector2 impactPoint)
     {
+        PlayAttackAnimation(impactPoint);
         // Swords excel at raiding/sieging buildings (+35%)
         float mult = soldierType == SoldierType.Sword ? 1.35f : 1.0f;
         int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult));
@@ -766,7 +777,7 @@ public class Soldier : MonoBehaviour
             AudioManager.Instance?.PlayBowSound(transform.position);
             if (PhotonNetwork.InRoom)
             {
-                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false });
+                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false, false, netId });
             }
         }
         else
@@ -781,7 +792,7 @@ public class Soldier : MonoBehaviour
                 {
                     transform.position.x, transform.position.y,
                     hitPos.x, hitPos.y,
-                    (int)soldierType, soldierType == SoldierType.Sword
+                    (int)soldierType, soldierType == SoldierType.Sword, netId
                 });
             }
             target.TakeDamage(finalDmg, attackerActor);
@@ -893,7 +904,12 @@ public class Soldier : MonoBehaviour
             float absorbed = Mathf.Min(currentShield, remaining);
             currentShield -= absorbed;
             remaining -= absorbed;
-            if (absorbed > 0f) CombatVFX.SpawnShieldBlock(transform.position);
+            if (absorbed > 0f)
+            {
+                CombatVFX.SpawnShieldBlock(transform.position);
+                if (soldierType == SoldierType.Shield && spriteAnimation?.IsPlayingAction == false)
+                    spriteAnimation.Play("Guard");
+            }
         }
 
         if (remaining > 0f)
@@ -965,7 +981,8 @@ public class Soldier : MonoBehaviour
         if (bodyVisualTransform != null)
         {
             float dir = (spriteRenderer != null && spriteRenderer.flipX) ? 1f : -1f;
-            bodyVisualTransform.localRotation = Quaternion.Euler(0f, 0f, dir * 82f * t);
+            bodyVisualTransform.localRotation = (spriteAnimation?.Rotation ?? Quaternion.identity) *
+                Quaternion.Euler(0f, 0f, dir * 82f * t);
             bodyVisualTransform.localPosition = new Vector3(0f, -0.22f * t, 0f);
         }
         if (spriteRenderer != null)
@@ -1144,8 +1161,7 @@ public class Soldier : MonoBehaviour
         team = newTeam;
         if (newOwnerActor > 0) ownerActorNumber = newOwnerActor;
         Color c = PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer);
-        baseSpriteColor = Color.Lerp(Color.white, c, 0.25f);
-        if (spriteRenderer != null) spriteRenderer.color = baseSpriteColor;
+        ApplyTeamColor(c);
         if (teamRingRenderer != null) teamRingRenderer.color = new Color(c.r, c.g, c.b, 0.65f);
         if (rangeCircle != null)
         {
@@ -1307,10 +1323,36 @@ public class Soldier : MonoBehaviour
 
     private void FacePoint(Vector2 target)
     {
-        if (spriteRenderer != null && Mathf.Abs(target.x - transform.position.x) > 0.02f)
+        if (spriteAnimation != null)
+        {
+            spriteAnimation.Face(target - Position2D);
+        }
+        else if (spriteRenderer != null && Mathf.Abs(target.x - transform.position.x) > 0.02f)
         {
             spriteRenderer.flipX = target.x < transform.position.x;
         }
+    }
+
+    private void ApplyTeamColor(Color color)
+    {
+        spriteAnimation?.SetTeamColor(color);
+        baseSpriteColor = spriteAnimation?.UsesTeamMask == true ? Color.white : Color.Lerp(Color.white, color, 0.25f);
+        if (spriteRenderer != null) spriteRenderer.color = baseSpriteColor;
+    }
+
+    internal void PlayAttackAnimation(Vector2 target)
+    {
+        if (spriteAnimation == null || IsDead || isEmbarked) return;
+        FacePoint(target);
+        string clip = soldierType switch
+        {
+            SoldierType.Spear => "Thrust",
+            SoldierType.Shield => "Bash",
+            SoldierType.Sword => "Slash",
+            SoldierType.Bow => "Shoot",
+            _ => "Idle"
+        };
+        spriteAnimation.Play(clip, restart: true);
     }
 
     private void TriggerLunge(Vector2 targetPos)
@@ -1349,7 +1391,14 @@ public class Soldier : MonoBehaviour
             attackPunchTimer = Mathf.Max(0f, attackPunchTimer - Time.deltaTime);
         }
 
-        if (bodyVisualTransform != null)
+        if (spriteAnimation != null)
+        {
+            spriteAnimation.Update(movedThisFrame ? "Walk" : "Idle");
+            bodyVisualTransform.localPosition = Vector3.zero;
+            bodyVisualTransform.localRotation = spriteAnimation.Rotation;
+            bodyVisualTransform.localScale = Vector3.one;
+        }
+        else if (bodyVisualTransform != null)
         {
             float bobY = 0f;
             float leanDeg = 0f;

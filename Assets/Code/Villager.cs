@@ -46,6 +46,7 @@ public class Villager : MonoBehaviour
     private Vector2 homeAnchor;
 
     private SpriteRenderer spriteRenderer;
+    private UnitSpriteAnimation spriteAnimation;
     private Transform shadowTransform;
     private Vector3 baseVisualScale = Vector3.one;
     private float animPhase;
@@ -130,20 +131,36 @@ public class Villager : MonoBehaviour
         if (spriteRenderer == null) spriteRenderer = GetComponentInChildren<SpriteRenderer>();
         if (spriteRenderer == null) return;
 
-        if (!visualAppliedOnce || lastAppliedVisualRole != role)
+        // Production hires residents, while construction uses the dedicated worker role.
+        Role visualRole = GetProductionClip() != null ? Role.Worker : role;
+        if (!visualAppliedOnce || lastAppliedVisualRole != visualRole)
         {
+            if (!visualAppliedOnce && spriteRenderer.transform == transform)
+            {
+                SpriteRenderer original = spriteRenderer;
+                var body = new GameObject("UnitBody");
+                body.transform.SetParent(transform, false);
+                spriteRenderer = body.AddComponent<SpriteRenderer>();
+                spriteRenderer.sharedMaterial = original.sharedMaterial;
+                spriteRenderer.sortingLayerID = original.sortingLayerID;
+                spriteRenderer.sortingOrder = original.sortingOrder;
+                spriteRenderer.enabled = original.enabled;
+                original.forceRenderingOff = true;
+            }
             visualAppliedOnce = true;
-            lastAppliedVisualRole = role;
+            lastAppliedVisualRole = visualRole;
 
-            Sprite targetSpr = (role == Role.Worker && GetWorkerSprite() != null)
+            Sprite targetSpr = (visualRole == Role.Worker && GetWorkerSprite() != null)
                 ? GetWorkerSprite()
                 : GetVillagerSprite();
+            spriteRenderer.sprite = targetSpr;
+            spriteAnimation = UnitSpriteAnimation.Create(spriteRenderer, visualRole.ToString());
+            spriteAnimation?.Face(spriteRenderer.transform.localRotation * Vector3.up);
+            targetSpr = spriteRenderer.sprite;
 
             if (targetSpr != null)
             {
-                spriteRenderer.sprite = targetSpr;
-                // Uniform aspect-preserving sizing: clearly visible Villagers & Workers (Soldiers untouched!)
-                float targetHeight = role == Role.Worker ? 0.90f : 0.85f;
+                float targetHeight = visualRole == Role.Worker ? 0.90f : 0.85f;
                 float naturalH = targetSpr.bounds.size.y;
                 float uni = naturalH > 0.01f ? (targetHeight / naturalH) : 1.15f;
                 baseVisualScale = new Vector3(uni, uni, 1f);
@@ -266,7 +283,7 @@ public class Villager : MonoBehaviour
                     nextWorkPathRetryTime = Time.time + 1.5f;
                     SetPathTo(assignedBuilding.GetNearestWalkableAccessPoint(transform.position));
                 }
-                UpdateBodyAnimation(working: !isMoving);
+                UpdateBodyAnimation(working: !isMoving && assignedBuilding.DistanceToFootprint(transform.position) <= 2.2f);
                 UpdateMoodAndStamina(working: true, sleeping: false, night: isNight);
             }
             else
@@ -314,6 +331,20 @@ public class Villager : MonoBehaviour
 
         if (shadowTransform != null && !shadowTransform.gameObject.activeSelf) shadowTransform.gameObject.SetActive(true);
 
+        if (spriteAnimation != null)
+        {
+            string clip = isMoving ? "Walk" : "Idle";
+            if (working && assignedBuilding != null)
+            {
+                spriteAnimation.Face((Vector2)assignedBuilding.transform.position - (Vector2)transform.position);
+                clip = !isOperatingWorker ? "Build" : GetProductionClip() ??
+                    (assignedBuilding.data?.productionResourceId == "wüstenfrucht" ? "Gather" : "Idle");
+            }
+            spriteAnimation.Update(clip);
+            spriteRenderer.transform.localRotation = spriteAnimation.Rotation;
+            return;
+        }
+
         if (isMoving)
         {
             animPhase += Time.deltaTime * 10.5f;
@@ -334,6 +365,18 @@ public class Villager : MonoBehaviour
             transform.rotation = Quaternion.Lerp(transform.rotation, Quaternion.identity, Time.deltaTime * 10f);
             transform.localScale = Vector3.Lerp(transform.localScale, baseVisualScale, Time.deltaTime * 10f);
         }
+    }
+
+    private string GetProductionClip()
+    {
+        if (!isOperatingWorker) return null;
+        return assignedBuilding?.data?.productionResourceId switch
+        {
+            "holz" => "Chop",
+            "stein" or "eisen" or "gold" or "kohle" => "Mine",
+            "weizen" => "Harvest",
+            _ => null
+        };
     }
 
     // ── Nighttime Housing & Bed Reservation ──────────────────────────────────
@@ -607,7 +650,11 @@ public class Villager : MonoBehaviour
         }
         Vector2 nextPos = Vector2.MoveTowards(pos, target, moveSpeed * speedMultiplier * Time.deltaTime);
 
-        if (spriteRenderer != null && Mathf.Abs(target.x - pos.x) > 0.02f)
+        if (spriteAnimation != null)
+        {
+            spriteAnimation.Face(target - pos);
+        }
+        else if (spriteRenderer != null && Mathf.Abs(target.x - pos.x) > 0.02f)
         {
             spriteRenderer.flipX = target.x < pos.x;
         }
