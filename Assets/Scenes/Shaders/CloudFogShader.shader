@@ -40,6 +40,21 @@ Shader "Custom/CloudFogShader"
 
             sampler2D _MaskTex;
             sampler2D _ExploredTex;
+            float4 _ExploredTex_TexelSize;
+
+            // Bilinear taps approximate a five-texel Gaussian on each axis.
+            float blurredExploration(float2 uv)
+            {
+                float2 d = _ExploredTex_TexelSize.xy * 1.333333;
+                float2 x = float2(d.x, 0);
+                float2 y = float2(0, d.y);
+                float center = tex2D(_ExploredTex, uv).r;
+                float sides = tex2D(_ExploredTex, uv + x).r + tex2D(_ExploredTex, uv - x).r
+                            + tex2D(_ExploredTex, uv + y).r + tex2D(_ExploredTex, uv - y).r;
+                float corners = tex2D(_ExploredTex, uv + x + y).r + tex2D(_ExploredTex, uv - x - y).r
+                              + tex2D(_ExploredTex, uv + x - y).r + tex2D(_ExploredTex, uv - x + y).r;
+                return (center * 4.0 + sides * 2.0 + corners) / 16.0;
+            }
             fixed4 _CloudColor;
             fixed4 _ShroudColor;
             float _Speed;
@@ -97,9 +112,9 @@ Shader "Custom/CloudFogShader"
                                  step(0.0, mapUV.y) * step(mapUV.y, 1.0);
 
                 float visible  = tex2D(_MaskTex, saturate(mapUV)).r * inBounds;
-                float explored = tex2D(_ExploredTex, saturate(mapUV)).r * inBounds;
+                float explored = blurredExploration(saturate(mapUV)) * inBounds;
 
-                // Bright, airy, sunlit tropical cumulus clouds (inviting Anno/Settlers feel, zero creepy dark fog!)
+                // Slowly drifting cloud layers
                 float t = _Time.y * clamp(_Speed, 0.005, 0.045);
                 float2 wind = float2(t * 0.36, t * 0.14);
                 float2 wp = i.worldPos * 0.020;
@@ -115,26 +130,28 @@ Shader "Custom/CloudFogShader"
                 float density = smoothstep(0.24, 0.80, body * 0.78 + puffs * 0.22);
                 float relief  = clamp((body - sunSample) * 1.45, -0.14, 0.22);
 
-                // Warm sunlit ivory-white cloud tops over airy pastel sky-turquoise mist (bright even at night!)
+                // Blue-violet shadows and pale silver crests
                 half3 dayTint = (_DayLightTint.r + _DayLightTint.g + _DayLightTint.b) > 0.01
                     ? lerp(half3(1, 1, 1), _DayLightTint.rgb, 0.42)
                     : half3(1, 1, 1);
 
-                half3 mistBase   = half3(0.42, 0.68, 0.79) * dayTint;
-                half3 cloudShade = half3(0.66, 0.82, 0.89) * dayTint;
-                half3 cloudTop   = half3(0.95, 0.97, 0.99) * dayTint;
+                half3 mistBase   = half3(0.32, 0.39, 0.57) * dayTint;
+                half3 cloudShade = half3(0.53, 0.64, 0.78) * dayTint;
+                half3 cloudTop   = half3(0.82, 0.86, 0.95) * dayTint;
 
                 half3 cloudRGB = lerp(mistBase, cloudShade, smoothstep(0.08, 0.54, density));
                 cloudRGB = lerp(cloudRGB, cloudTop, smoothstep(0.46, 0.92, density));
-                cloudRGB += relief * half3(0.16, 0.15, 0.12) * dayTint;
+                cloudRGB += relief * half3(0.15, 0.21, 0.22) * dayTint;
 
                 fixed4 unexploredCol = fixed4(cloudRGB, 1.0);
 
-                // Fluffy feathered cloud rim along explored coastline/water edge
-                float edgeSoft = smoothstep(0.0, 0.92, explored + (body - 0.5) * 0.18 * step(0.02, explored));
+                // Let nearby terrain show through the outer fringe, fading to opaque fog.
+                float rim = explored * (1.0 - explored);
+                float fringe = explored + (body - 0.5) * rim * 0.5;
+                float edgeSoft = lerp(fringe, smoothstep(0.0, 0.94, fringe), 0.65);
 
-                // Explored-but-out-of-sight shroud: subtle crisp sky-blue veil so tropical ocean stays bright & vivid!
-                fixed4 shroudCol = fixed4(0.26 * dayTint.r, 0.50 * dayTint.g, 0.62 * dayTint.b, 0.15);
+                // Keep explored terrain readable through a thin veil.
+                fixed4 shroudCol = fixed4(half3(0.21, 0.31, 0.48) * dayTint, 0.18);
 
                 fixed4 baseCloud = lerp(unexploredCol, shroudCol, saturate(edgeSoft));
                 fixed4 finalCol  = lerp(baseCloud, fixed4(0, 0, 0, 0), saturate(visible));
