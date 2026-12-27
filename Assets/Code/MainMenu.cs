@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.UI;
 using UnityEngine.SceneManagement;
@@ -6,6 +8,7 @@ using TMPro;
 using Photon.Pun;
 using Photon.Realtime;
 using ExitGames.Client.Photon;
+using Random = UnityEngine.Random;
 
 /// <summary>
 /// Clean, resilient Start Menu & Photon Lobby controller driven by Voyage UI.
@@ -31,6 +34,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     private const string PlayerNamePrefKey = "PlayerName";
     private const int DefaultMaxPlayers = 4;
+    private const string RoomCodePrefix = "LW-";
 
     /// <summary>Set true ONLY when user explicitly chose to leave a lobby/match.</summary>
     public static bool PendingLeaveRoomOnStart;
@@ -295,7 +299,9 @@ public class MainMenu : MonoBehaviourPunCallbacks
     {
         isJoiningOrCreating = false;
         PendingLeaveRoomOnStart = false;
-        SetStatus($"Lobby „{PhotonNetwork.CurrentRoom.Name}“ beigetreten!", UITheme.TextPositive);
+        Room room = PhotonNetwork.CurrentRoom;
+        string displayName = room.CustomProperties?[LobbySettingsKeys.DisplayName] as string ?? room.Name;
+        SetStatus($"Lobby „{displayName}“ beigetreten!", UITheme.TextPositive);
 
         PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable { { LobbySettingsKeys.PlayerReady, false } });
         PhotonNetwork.AutomaticallySyncScene = true;
@@ -395,7 +401,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
         SetStatus($"Erstelle Lobby „{roomName}“ …", UITheme.TextGold);
-        CheckDispatch(PhotonNetwork.CreateRoom(roomName, opts, TypedLobby.Default));
+        CheckDispatch(PhotonNetwork.CreateRoom(NewRoomCode(), opts, TypedLobby.Default));
     }
 
     public void OnJoinRandomButtonClicked()
@@ -419,7 +425,6 @@ public class MainMenu : MonoBehaviourPunCallbacks
         if (!CanMatchmake()) return;
         if (!PreparePlayerName()) return;
 
-        string roomName = "Test_" + Random.Range(1000, 9999);
         RoomOptions opts = new RoomOptions
         {
             MaxPlayers = 4,
@@ -455,7 +460,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
         SetStatus("Starte Test-Arena (mit Debug-Vorräten & Bot-Gegner) …", UITheme.TextGold);
-        CheckDispatch(PhotonNetwork.CreateRoom(roomName, opts, TypedLobby.Default));
+        CheckDispatch(PhotonNetwork.CreateRoom(NewRoomCode(), opts, TypedLobby.Default));
     }
 
     public void OnOfflineSoloClicked()
@@ -518,36 +523,54 @@ public class MainMenu : MonoBehaviourPunCallbacks
             return;
         }
 
+        if (!CanMatchmake()) return;
+
         string query = roomName.Trim();
-        string resolvedRoom = query;
-        if (!cachedRoomList.ContainsKey(query))
+        if (!cachedRoomList.TryGetValue(query, out RoomInfo room))
         {
-            foreach (var kvp in cachedRoomList)
+            room = cachedRoomList.Values.FirstOrDefault(candidate =>
+                string.Equals(candidate.Name, query, StringComparison.OrdinalIgnoreCase));
+        }
+
+        string resolvedRoom = room?.Name ?? query;
+        if (room == null)
+        {
+            if (IsRoomCode(query))
             {
-                if (string.Equals(kvp.Key, query, System.StringComparison.OrdinalIgnoreCase))
+                resolvedRoom = query.ToUpperInvariant();
+            }
+            else
+            {
+                RoomInfo[] matches = cachedRoomList.Values.Where(candidate =>
+                    string.Equals((candidate.CustomProperties?[LobbySettingsKeys.DisplayName] as string)?.Trim(),
+                        query, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+                if (matches.Length > 1)
                 {
-                    resolvedRoom = kvp.Key;
-                    break;
+                    SetStatus("Mehrere Lobbys haben diesen Namen. Wähle eine aus der Liste oder gib ihren Beitrittscode ein.",
+                        UITheme.TextWarning);
+                    return;
                 }
-                if (kvp.Value.CustomProperties != null &&
-                    kvp.Value.CustomProperties.TryGetValue(LobbySettingsKeys.DisplayName, out object dispObj) &&
-                    dispObj is string disp &&
-                    string.Equals(disp.Trim(), query, System.StringComparison.OrdinalIgnoreCase))
-                {
-                    resolvedRoom = kvp.Key;
-                    break;
-                }
+                room = matches.FirstOrDefault();
+                resolvedRoom = room?.Name ?? query;
             }
         }
 
-        if (!CanMatchmake()) return;
         if (!PreparePlayerName()) return;
 
         isJoiningOrCreating = true;
         SetConnectionActionsInteractable(false);
-        SetStatus($"Trete „{query}“ bei …", UITheme.TextGold);
+        string displayName = room?.CustomProperties?[LobbySettingsKeys.DisplayName] as string ?? query;
+        SetStatus($"Trete „{displayName}“ bei …", UITheme.TextGold);
         CheckDispatch(PhotonNetwork.JoinRoom(resolvedRoom));
     }
+
+    private static string NewRoomCode() =>
+        RoomCodePrefix + Guid.NewGuid().ToString("N").Substring(0, 12).ToUpperInvariant();
+
+    private static bool IsRoomCode(string value) =>
+        value.Length == RoomCodePrefix.Length + 12 &&
+        value.StartsWith(RoomCodePrefix, StringComparison.OrdinalIgnoreCase) &&
+        value.Skip(RoomCodePrefix.Length).All(Uri.IsHexDigit);
 
     internal void OnReconnectClicked()
     {

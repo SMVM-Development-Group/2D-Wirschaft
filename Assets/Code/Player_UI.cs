@@ -2115,6 +2115,19 @@ public class Player_UI : MonoBehaviour
         UITheme.CreateButton(win, "ResumeBtn", "WEITERSPIELEN", UITheme.ButtonPrimary, UITheme.BorderGold, 16f, TogglePauseMenu)
             .gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
 
+        if (ParallelGameWindow.IsSupported)
+        {
+            const string openWindowLabel = "NEUES SPIELFENSTER";
+            Button openWindowButton = null;
+            openWindowButton = UITheme.CreateButton(win, "OpenGameWindowBtn", openWindowLabel,
+                UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 14f, () =>
+                {
+                    string error = ParallelGameWindow.Open();
+                    openWindowButton.GetComponentInChildren<TextMeshProUGUI>().text = error ?? openWindowLabel;
+                });
+            openWindowButton.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+        }
+
         returnMenuBtn = UITheme.CreateButton(win, "ReturnMenuBtn", "ZURÜCK ZUM HAUPTMENÜ", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 15f, () =>
         {
             if (!pendingReturnMenuConfirm)

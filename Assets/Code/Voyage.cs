@@ -347,7 +347,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                     fields.Add(browser);
                     RefreshBrowser();
 
-                    var roomId = Entry("Direkt beitreten", "", _ => { }, true, false, 64);
+                    var roomId = Entry("Code / Lobby-Name", "", _ => { }, true, false, 64);
                     roomId.RegisterCallback<KeyDownEvent>(e =>
                     {
                         if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
@@ -512,6 +512,25 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 actions.Add(roomFoot);
                 chatButton = Link(FormatChatButtonLabel(), "chat", "small", roomFoot);
                 ActionButton("Lobby verlassen", lobby.OnLeaveLobbyClicked, "small danger", roomFoot);
+
+                var roomTools = new VisualElement();
+                roomTools.AddToClassList("action-row");
+                actions.Add(roomTools);
+                ActionButton("Code kopieren", () =>
+                {
+                    if (Room == null) return;
+                    string code = Room.Name;
+                    ParallelGameWindow.CopyRoomCode(code);
+                    SetNoticeText($"Beitrittscode „{code}“");
+                }, "small", roomTools);
+                if (ParallelGameWindow.IsSupported)
+                {
+                    ActionButton("Neues Spielfenster", () =>
+                    {
+                        string error = ParallelGameWindow.Open();
+                        if (error != null) SetNoticeText(error);
+                    }, "small", roomTools);
+                }
                 SyncReady();
                 return;
         }
@@ -587,8 +606,11 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 ? $"{worldSz}  ·  {r.PlayerCount} / {r.MaxPlayers}{badge}"
                 : $"Kapitän {host}  ·  {worldSz}  ·  {r.PlayerCount} / {r.MaxPlayers}{badge}";
             string targetRoom = r.Name;
-            current.ActionButton($"<b>{disp}</b>\n<size=13><color=#CBB893>{sub}</color></size>",
+            bool showCode = !string.Equals(targetRoom, disp, StringComparison.Ordinal);
+            string codeLine = showCode ? $"\n<size=11><color=#CBB893>{targetRoom}</color></size>" : "";
+            var entry = current.ActionButton($"<b>{disp}</b>\n<size=13><color=#CBB893>{sub}</color></size>{codeLine}",
                 () => current.menu.JoinRoomFromList(targetRoom), null, list);
+            if (showCode) entry.style.height = 65;
         }
 
         if (list.contentContainer.childCount == 0)
