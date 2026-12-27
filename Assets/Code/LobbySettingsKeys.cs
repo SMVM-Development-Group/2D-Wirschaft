@@ -11,4 +11,13 @@ public static class LobbySettingsKeys
     public const string InitialPlayerCount = "InitialPlayerCount";
     public const string GameStartTime = "GameStartTime";
     public const string IslandAssignments = "IslandAssignments";
+
+    // Unified room & player keys previously scattered as raw string literals
+    public const string DisplayName = "Display";
+    public const string CaptainName = "Captain";
+    public const string StartGold = "Gold";
+    public const string StartTimber = "Timber";
+    public const string ResourceAbundance = "Abundance";
+    public const string TestMode = "TestMode";
+    public const string PlayerReady = "Ready";
 }

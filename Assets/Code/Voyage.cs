@@ -10,7 +10,7 @@ using UnityEngine.UIElements;
 using Props = ExitGames.Client.Photon.Hashtable;
 using Keys = LobbySettingsKeys;
 
-// One persistent panel keeps the painted scene in view while PUN swaps scenes.
+// Persistent painted maritime Start Menu & Captain's Table Lobby built on UI Toolkit.
 public sealed partial class Voyage : MonoBehaviourPunCallbacks
 {
     static Voyage current;
@@ -20,15 +20,27 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     PanelSettings panel;
     VisualElement root, main, section, fields, actions;
     Label heading, notice, progress, messages;
+    ScrollView browser, chatScroll;
     Image title, painting;
-    ScrollView browser;
-    Button ready;
+    Button ready, chatButton;
     string page;
+    string lobbySearchQuery = "";
+    string pendingNoticeText;
     float rise;
     bool parallax = true, pendingHome;
+    int unreadChatCount;
+    int lastRenderedChatCount = -1;
+
+    // Live in-place room controls so Photon property updates NEVER wipe active edits or close dropdowns!
+    TextField roomDisplayField, roomSeedField;
+    DropdownField roomMaxPlayersDropdown, roomWorldSizeDropdown, roomWorkersDropdown, roomVillagersDropdown;
+    DropdownField roomGoldDropdown, roomTimberDropdown, roomAbundanceDropdown, roomSpeedDropdown, roomDayDropdown;
+    DropdownField roomPrivateDropdown, roomDebugDropdown;
+    bool suppressControlCallbacks;
+
     static Room Room => PhotonNetwork.CurrentRoom;
     static bool Host => PhotonNetwork.IsMasterClient;
-    static bool IsReady(Player p) => p.IsMasterClient || p.CustomProperties["Ready"] is true;
+    static bool IsReady(Player p) => p != null && (p.IsMasterClient || p.CustomProperties[Keys.PlayerReady] is true);
     internal static bool AllReady() => PhotonNetwork.InRoom && PhotonNetwork.PlayerList.All(IsReady);
 
     static Voyage Open()
@@ -44,21 +56,35 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         var v = Open();
         v.menu = owner;
         v.lobby = null;
+        v.unreadChatCount = 0;
         owner.captain = PhotonNetwork.NickName;
         v.ResetVoyage();
-        if (v.travel <= 0) v.Page("home");
-        else v.pendingHome = true;
-        if (!string.IsNullOrEmpty(MainMenu.LastNoticeMessage)) v.notice.text = MainMenu.LastNoticeMessage;
+
+        string carryNotice = !string.IsNullOrEmpty(MainMenu.LastNoticeMessage) ? MainMenu.LastNoticeMessage : null;
+        if (v.travel <= 0)
+        {
+            v.Page("home");
+            if (!string.IsNullOrEmpty(carryNotice)) v.SetNoticeText(carryNotice);
+        }
+        else
+        {
+            v.pendingHome = true;
+            v.pendingNoticeText = carryNotice;
+            if (!string.IsNullOrEmpty(carryNotice)) v.SetNoticeText(carryNotice);
+        }
     }
 
     internal static void Show(LobbyManager owner)
     {
         var v = Open();
         v.pendingHome = false;
+        v.pendingNoticeText = null;
         v.lobby = owner;
+        v.unreadChatCount = 0;
+        v.lastRenderedChatCount = -1;
         v.readyCrew.Clear();
         foreach (var player in PhotonNetwork.PlayerList)
-            if (player.CustomProperties["Ready"] is true) v.readyCrew.Add(player.ActorNumber);
+            if (player.CustomProperties[Keys.PlayerReady] is true) v.readyCrew.Add(player.ActorNumber);
         v.NotifyCrew(Signal.Join);
         v.menu = null;
         if (v.travel >= 1) v.Page("room");
@@ -90,9 +116,10 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         heading = root.Q<Label>("heading");
         notice = root.Q<Label>("notice");
         notice.enableRichText = false;
+        SetNoticeText("");
         progress = root.Q<Label>("progress");
         painting = root.Q<Image>("painting");
-        painting.scaleMode = ScaleMode.StretchToFill;
+        painting.scaleMode = ScaleMode.ScaleAndCrop;
         root.RegisterCallback<GeometryChangedEvent>(e => Resize(e.newRect.width));
         main.RegisterCallback<GeometryChangedEvent>(e => main.style.translate = new Translate(-e.newRect.width / 2, -e.newRect.height / 2));
         SetupStage();
@@ -101,18 +128,32 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
 
     void Resize(float width)
     {
-        bool narrow = width <= 1080;
-        float w = narrow ? width * .58f : Mathf.Min(504, width * .32f);
-        main.style.left = width * (narrow ? .32f : .18f);
+        if (width <= 0f) return;
+        bool narrow = width <= 1080f;
+        float w = narrow ? width * .62f : Mathf.Min(532f, width * .34f);
+        main.style.left = width * (narrow ? .34f : .195f);
         main.style.width = w;
-        title.style.height = w * title.image.height / title.image.width;
-        fields.style.fontSize = Mathf.Min(19, w * .042f);
+        if (title != null && title.image != null && title.image.width > 0)
+            title.style.height = w * title.image.height / title.image.width;
+        fields.style.fontSize = Mathf.Min(18f, w * .038f);
+    }
+
+    void SetNoticeText(string text)
+    {
+        if (notice == null) return;
+        string clean = text ?? "";
+        notice.text = clean;
+        notice.EnableInClassList("empty-notice", string.IsNullOrWhiteSpace(clean));
     }
 
     Button ActionButton(string text, Action run, string style = null, VisualElement parent = null)
     {
-        var button = new Button(() => { Click(); run(); }) { text = text, enableRichText = style == "primary" };
-        if (style != null) button.AddToClassList(style);
+        var button = new Button(() => { Click(); run(); }) { text = text, enableRichText = true };
+        if (!string.IsNullOrEmpty(style))
+        {
+            foreach (string cls in style.Split(' '))
+                if (!string.IsNullOrEmpty(cls)) button.AddToClassList(cls);
+        }
         (parent ?? actions).Add(button);
         return button;
     }
@@ -128,159 +169,373 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         return row;
     }
 
-    TextField Entry(string label, string value, Action<string> change, bool enabled = true, bool delayed = false)
+    TextField Entry(string label, string value, Action<string> change, bool enabled = true, bool delayed = false, int maxLen = 18)
     {
-        var input = new TextField { maxLength = 16, value = value, isDelayed = delayed };
-        input.RegisterValueChangedCallback(e => change(e.newValue));
+        var input = new TextField { maxLength = maxLen, value = value ?? "", isDelayed = delayed };
+        input.RegisterValueChangedCallback(e => { if (!suppressControlCallbacks) change(e.newValue); });
         Row(label, input, enabled);
         return input;
     }
 
-    void Choice<T>(string label, T value, T[] values, Action<T> change, bool enabled = true)
+    static string FormatOption<T>(T x) => x switch
     {
-        string Format(T x) => x switch {
-            true => "On", false => "Off", "Kompakt" => "Small", "Standard" => "Medium",
-            "Gross" => "Large", _ => x.ToString()
-        };
-        var options = values.Select(Format).ToList();
+        true => "An",
+        false => "Aus",
+        "Kompakt" => "Kompakt",
+        "Standard" => "Standard",
+        "Gross" => "Groß",
+        "Low" => "Wenig",
+        "Normal" => "Normal",
+        "High" => "Reichlich",
+        float f when Mathf.Approximately(f, 0.5f) => "0.5x",
+        float f when Mathf.Approximately(f, 1f) => "1.0x",
+        float f when Mathf.Approximately(f, 1.5f) => "1.5x",
+        float f when Mathf.Approximately(f, 2f) => "2.0x",
+        float f when f >= 30f => $"{Mathf.RoundToInt(f)} Sek.",
+        _ => x?.ToString() ?? ""
+    };
+
+    DropdownField Choice<T>(string label, T value, T[] values, Action<T> change, bool enabled = true)
+    {
+        var options = values.Select(FormatOption).ToList();
         var pick = new DropdownField(options, Mathf.Max(0, Array.IndexOf(values, value)));
-        pick.RegisterValueChangedCallback(e => {
+        pick.RegisterValueChangedCallback(e =>
+        {
+            if (suppressControlCallbacks) return;
             int i = options.IndexOf(e.newValue);
-            if (i >= 0) { Click(true); change(values[i]); }
+            if (i >= 0 && i < values.Length) { Click(true); change(values[i]); }
         });
         Row(label, pick, enabled);
+        return pick;
     }
 
-    void Setting<T>(string label, string key, params T[] values)
+    DropdownField Setting<T>(string label, string key, params T[] values)
     {
-        Choice(label, lobby.GetRoomSetting(key, values[0]), values, x => lobby.SetRoomSetting(key, x), Host);
+        return Choice(label, lobby.GetRoomSetting(key, values[0]), values, x => lobby.SetRoomSetting(key, x), Host);
+    }
+
+    void AddSliderRow(string label, float initial, float min, float max, Func<float, string> fmt, Action<float> onChange)
+    {
+        var row = new VisualElement();
+        row.AddToClassList("slider-row");
+        row.Add(new Label(label));
+        var slider = new Slider(min, max) { value = Mathf.Clamp(initial, min, max) };
+        var valLabel = new Label(fmt(slider.value));
+        valLabel.AddToClassList("slider-val");
+        slider.RegisterValueChangedCallback(e =>
+        {
+            valLabel.text = fmt(e.newValue);
+            onChange(e.newValue);
+        });
+        row.Add(slider);
+        row.Add(valLabel);
+        fields.Add(row);
     }
 
     static readonly int[] Sizes = { 2, 3, 4, 5, 6, 7, 8 };
     static readonly bool[] Switches = { false, true };
+    static readonly string[] WorldSizeValues = { "Kompakt", "Standard", "Gross" };
+    static readonly int[] WorkerValues = { 1, 2, 3, 4, 5, 6 };
+    static readonly int[] VillagerValues = { 6, 10, 16 };
+    static readonly int[] GoldValues = { 10, 250, 500, 1000 };
+    static readonly int[] TimberValues = { 25, 50, 100, 200 };
+    static readonly string[] AbundanceValues = { "Low", "Normal", "High" };
+    static readonly float[] SpeedValues = { .5f, 1f, 1.5f, 2f };
+    static readonly float[] DayValues = { 60f, 90f, 150f };
+
+    void ClearRoomControlRefs()
+    {
+        roomDisplayField = roomSeedField = null;
+        roomMaxPlayersDropdown = roomWorldSizeDropdown = roomWorkersDropdown = roomVillagersDropdown = null;
+        roomGoldDropdown = roomTimberDropdown = roomAbundanceDropdown = roomSpeedDropdown = roomDayDropdown = null;
+        roomPrivateDropdown = roomDebugDropdown = null;
+        chatButton = null;
+    }
 
     void Page(string next, bool animate = true)
     {
         page = next;
         if (animate) rise = 0;
+        ClearRoomControlRefs();
+        bool isCard = page != "home";
+        section.EnableInClassList("card-surface", isCard);
         fields.EnableInClassList("table-form", page == "room");
         fields.Clear();
         actions.Clear();
-        notice.text = "";
+        if (!string.IsNullOrEmpty(pendingNoticeText) && page == "home")
+        {
+            SetNoticeText(pendingNoticeText);
+            pendingNoticeText = null;
+        }
+        else if (page != "home")
+        {
+            SetNoticeText("");
+        }
+
         browser = null;
+        chatScroll = null;
         ready = null;
         messages = null;
+        heading.enableRichText = true;
         title.style.display = page == "home" ? DisplayStyle.Flex : DisplayStyle.None;
         heading.style.display = page == "home" ? DisplayStyle.None : DisplayStyle.Flex;
         fields.style.display = page == "home" ? DisplayStyle.None : DisplayStyle.Flex;
-        void Link(string text, string destination, string style = null) =>
-            ActionButton(text, () => Page(destination), style);
-        if (page == "create" || page == "find")
-            Entry("Player name", menu.captain, x => menu.captain = x);
+
+        Button Link(string text, string destination, string style = null, VisualElement parent = null) =>
+            ActionButton(text, () => Page(destination), style, parent);
+
+        if ((page == "create" || page == "find") && menu != null)
+            Entry("Kapitänsname", menu.captain, x => menu.captain = x);
+
         switch (page)
         {
             case "home":
-                Link("<size=70%>✦</size>   Play   <size=70%>✦</size>", "create", "primary");
-                Link("Find Lobby", "find");
-                Link("Settings", "prefs");
-                Link("Credits", "credits");
-                Link("Quit", "quit");
+                Link("<size=72%>✦</size>   Spielen   <size=72%>✦</size>", "create", "primary");
+                ActionButton("Einzelspieler (Solo)", () => menu?.OnOfflineSoloClicked(), "secondary-gold");
+                Link("Lobby suchen", "find");
+                var homeSubRow = new VisualElement();
+                homeSubRow.AddToClassList("action-row");
+                actions.Add(homeSubRow);
+                Link("Einstellungen", "prefs", "small", homeSubRow);
+                Link("Mitwirkende", "credits", "small", homeSubRow);
+                Link("Beenden", "quit", "small danger");
                 return;
+
             case "create":
-                heading.text = "New Voyage";
-                Entry("Lobby name", menu.voyageName, x => menu.voyageName = x);
-                Choice("Lobby size", menu.selectedMaxPlayers, Sizes, x => menu.selectedMaxPlayers = x);
-                Choice("Private", menu.hidden, Switches, x => menu.hidden = x);
-                ActionButton("<size=70%>✦</size>   Create Lobby   <size=70%>✦</size>", menu.OnCreateRoomButtonClicked, "primary");
+                heading.text = "Neue Seefahrt";
+                if (menu != null)
+                {
+                    Entry("Lobby-Name", menu.voyageName, x => menu.voyageName = x, true, false, 24);
+                    Choice("Spielerzahl", menu.selectedMaxPlayers, Sizes, x => menu.selectedMaxPlayers = x);
+                    Choice("Kartengröße", menu.selectedWorldSize, WorldSizeValues, x => menu.selectedWorldSize = x);
+                    Choice("Privat", menu.hidden, Switches, x => menu.hidden = x);
+                    ActionButton("<size=72%>✦</size>   Lobby erstellen   <size=72%>✦</size>", menu.OnCreateRoomButtonClicked, "primary");
+                    var altRow = new VisualElement();
+                    altRow.AddToClassList("action-row");
+                    actions.Add(altRow);
+                    ActionButton("Solo-Spiel", menu.OnOfflineSoloClicked, "small secondary-gold", altRow);
+                    ActionButton("Test-Arena (Bot)", menu.OnTestLobbyButtonClicked, "small", altRow);
+                }
                 break;
+
             case "find":
-                heading.text = "Public Lobbies";
-                browser = new ScrollView();
-                browser.AddToClassList("list");
-                fields.Add(browser);
-                RefreshBrowser();
-                var roomId = Entry("Lobby name", "", _ => {});
-                roomId.maxLength = 64;
-                roomId.RegisterCallback<KeyDownEvent>(e => {
-                    if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
-                        menu.JoinRoomFromList(roomId.value.Trim());
-                });
-                ActionButton("Join by name", () => menu.JoinRoomFromList(roomId.value.Trim()), "small");
-                ActionButton("Join random", menu.OnJoinRandomButtonClicked, "small");
-                ActionButton("Refresh lobbies", menu.RefreshPublicRooms, "small");
+                heading.text = "Öffentliche Lobbys";
+                if (menu != null)
+                {
+                    var search = Entry("Suchen / Filtern", lobbySearchQuery, x => { lobbySearchQuery = x ?? ""; RefreshBrowser(); }, true, false, 32);
+                    browser = new ScrollView();
+                    browser.AddToClassList("list");
+                    fields.Add(browser);
+                    RefreshBrowser();
+
+                    var roomId = Entry("Direkt beitreten", "", _ => { }, true, false, 64);
+                    roomId.RegisterCallback<KeyDownEvent>(e =>
+                    {
+                        if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
+                            menu.JoinRoomFromList(roomId.value.Trim());
+                    });
+
+                    var findRow = new VisualElement();
+                    findRow.AddToClassList("action-row");
+                    actions.Add(findRow);
+                    ActionButton("Beitreten", () => menu.JoinRoomFromList(roomId.value.Trim()), "small secondary-gold", findRow);
+                    ActionButton("Zufällig", menu.OnJoinRandomButtonClicked, "small", findRow);
+                    ActionButton("Aktualisieren", menu.RefreshPublicRooms, "small", findRow);
+                }
                 break;
+
             case "prefs":
-                heading.text = "Settings";
-                ActionButton("Parallax · " + (parallax ? "On" : "Off"), () => { parallax = !parallax; Page("prefs", false); });
-                ActionButton("Fullscreen", () => Screen.fullScreen = !Screen.fullScreen);
-                ActionButton("Offline Solo", menu.OnOfflineSoloClicked, "small");
-                ActionButton("Test Lobby", menu.OnTestLobbyButtonClicked, "small");
-                ActionButton("Reconnect", menu.OnReconnectClicked, "small");
+                heading.text = "Einstellungen";
+                AddSliderRow("Gesamt-Ton", PlayerPrefs.GetFloat("Audio_Master", 0.85f), 0f, 1f,
+                    v => $"{Mathf.RoundToInt(v * 100)}%",
+                    v => { PlayerPrefs.SetFloat("Audio_Master", v); PlayerPrefs.Save(); RefreshAudioVolumes(); });
+                AddSliderRow("Umgebung", PlayerPrefs.GetFloat("Audio_Ambient", 0.65f), 0f, 1f,
+                    v => $"{Mathf.RoundToInt(v * 100)}%",
+                    v => { PlayerPrefs.SetFloat("Audio_Ambient", v); PlayerPrefs.Save(); RefreshAudioVolumes(); });
+                AddSliderRow("Effekte", PlayerPrefs.GetFloat("Audio_SFX", 0.90f), 0f, 1f,
+                    v => $"{Mathf.RoundToInt(v * 100)}%",
+                    v => { PlayerPrefs.SetFloat("Audio_SFX", v); PlayerPrefs.Save(); RefreshAudioVolumes(); });
+                AddSliderRow("Scroll-Tempo", UITheme.ScrollSensitivity, UITheme.MinScrollSensitivity, UITheme.MaxScrollSensitivity,
+                    v => $"{v:0.0}x",
+                    v => UITheme.SetScrollSensitivity(v));
+
+                bool schoolOn = PlayerPrefs.GetInt("SchoolMode.Enabled", 0) == 1;
+                var toggleRow1 = new VisualElement();
+                toggleRow1.AddToClassList("action-row");
+                actions.Add(toggleRow1);
+                ActionButton("Parallax: " + (parallax ? "An" : "Aus"), () => { parallax = !parallax; Page("prefs", false); }, "small", toggleRow1);
+                ActionButton("Vollbild: " + (Screen.fullScreen ? "An" : "Aus"), () => { Screen.fullScreen = !Screen.fullScreen; Page("prefs", false); }, "small", toggleRow1);
+
+                var toggleRow2 = new VisualElement();
+                toggleRow2.AddToClassList("action-row");
+                actions.Add(toggleRow2);
+                ActionButton("Schulmodus: " + (schoolOn ? "An" : "Aus"), () =>
+                {
+                    PlayerPrefs.SetInt("SchoolMode.Enabled", schoolOn ? 0 : 1);
+                    PlayerPrefs.Save();
+                    SchoolModeUI.Instance?.SetEnabled(!schoolOn);
+                    Page("prefs", false);
+                }, "small", toggleRow2);
+                ActionButton("Neu verbinden", () => menu?.OnReconnectClicked(), "small", toggleRow2);
                 break;
+
             case "credits":
-                heading.text = "Credits";
-                fields.Add(new Label("Isles of Wealth\n\nOriginal illustrations · OpenAI\nCinzel · Natanael Gama"));
+                heading.text = "Mitwirkende";
+                var creditLbl = new Label("Isles of Wealth\n\nEin 2D-Inselwirtschafts- & Echtzeitstrategie-Spiel\n\nGestaltung & Programmierung · Isles Team\nSchriftart Cinzel · Natanael Gama");
+                creditLbl.style.whiteSpace = WhiteSpace.Normal;
+                creditLbl.style.fontSize = 16;
+                creditLbl.style.color = new Color(0.95f, 0.90f, 0.78f);
+                creditLbl.style.paddingTop = 8;
+                creditLbl.style.paddingBottom = 12;
+                fields.Add(creditLbl);
                 break;
+
             case "quit":
-                heading.text = "Leave the Isles?";
-                ActionButton("Quit", menu.OnQuitClicked);
+                heading.text = "Die Inseln verlassen?";
+                var qLbl = new Label("Möchtest du Isles of Wealth wirklich beenden?");
+                qLbl.style.whiteSpace = WhiteSpace.Normal;
+                qLbl.style.fontSize = 17;
+                qLbl.style.paddingBottom = 10;
+                fields.Add(qLbl);
+                ActionButton("Spiel beenden", () => menu?.OnQuitClicked(), "danger");
                 break;
+
             case "chat":
-                heading.text = "Crew · " + Room.Name;
+                if (Room == null || lobby == null) { Page("home"); return; }
+                unreadChatCount = 0;
+                lastRenderedChatCount = -1;
+                string dispChat = lobby.GetRoomSetting(Keys.DisplayName, Room.Name);
                 heading.enableRichText = false;
+                heading.text = "Crew-Chat · " + dispChat;
+
+                chatScroll = new ScrollView();
+                chatScroll.AddToClassList("chat-scroll");
                 messages = new Label();
-                messages.style.whiteSpace = WhiteSpace.Normal;
-                messages.style.fontSize = 17;
-                fields.Add(messages);
-                var input = Entry("Message", "", _ => {});
-                input.maxLength = 140;
+                messages.AddToClassList("chat-log");
+                chatScroll.Add(messages);
+                fields.Add(chatScroll);
+                RefreshChatLog(force: true);
+
+                var input = Entry("Nachricht", "", _ => { }, true, false, 140);
                 void Send()
                 {
                     if (!string.IsNullOrWhiteSpace(input.value)) lobby.SendChat(input.value.Trim());
                     input.value = "";
                     input.Focus();
                 }
-                ActionButton("Send", Send);
-                Link("Back", "room");
+                input.RegisterCallback<KeyDownEvent>(e =>
+                {
+                    if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter)
+                    {
+                        e.StopPropagation();
+                        Send();
+                    }
+                });
+                var chatActions = new VisualElement();
+                chatActions.AddToClassList("action-row");
+                actions.Add(chatActions);
+                ActionButton("Senden", Send, "secondary-gold", chatActions);
+                Link("Zurück", "room", "small", chatActions);
                 return;
+
             case "room":
-                heading.text = "Captain’s Table";
-                Entry("Lobby name", lobby.GetRoomSetting("Display", Room.Name), x => {
-                    if (!string.IsNullOrWhiteSpace(x)) lobby.SetRoomSetting("Display", x.Trim());
-                }, Host, true);
-                Choice("Maximum players", (int)Room.MaxPlayers, Sizes.Where(n => n >= Room.PlayerCount).ToArray(),
+                if (Room == null || lobby == null) return;
+                heading.text = "Kapitänskajüte";
+                roomDisplayField = Entry("Lobby-Name", lobby.GetRoomSetting(Keys.DisplayName, Room.Name), x =>
+                {
+                    if (!string.IsNullOrWhiteSpace(x)) lobby.SetRoomSetting(Keys.DisplayName, x.Trim());
+                }, Host, true, 24);
+                roomMaxPlayersDropdown = Choice("Max. Spieler", (int)Room.MaxPlayers, Sizes.Where(n => n >= Room.PlayerCount).ToArray(),
                     n => { if (Host && n >= Room.PlayerCount) Room.MaxPlayers = (byte)n; }, Host);
-                Setting("Island size", Keys.WorldSize, "Kompakt", "Standard", "Gross");
-                Setting("Starting builders", Keys.StartWorkers, 1, 2, 3, 4, 5, 6);
-                Setting("Starting villagers", Keys.StartVillagers, 6, 10, 16);
-                Setting("Starting gold", "Gold", 10, 250, 500, 1000);
-                Setting("Starting resources", "Timber", 25, 50, 100, 200);
-                Setting("Resource abundance", "Abundance", "Normal", "Low", "High");
-                Entry("World seed", lobby.GetRoomSetting(Keys.MapSeed, 1).ToString(), x => {
-                    if (int.TryParse(x, out int seed)) lobby.SetRoomSetting(Keys.MapSeed, seed);
-                    else Page("room", false);
-                }, Host, true);
-                Setting("Game speed", Keys.GameSpeed, .5f, 1f, 1.5f, 2f);
-                Setting("Day length", Keys.DayLength, 60f, 90f, 150f);
-                Choice("Private lobby", !Room.IsVisible, Switches, x => { if (Host) Room.IsVisible = !x; }, Host);
-                Setting("Debug mode", Keys.DebugMode, false, true);
-                ready = ActionButton("", () => {
+                roomWorldSizeDropdown = Setting("Kartengröße", Keys.WorldSize, WorldSizeValues);
+                roomWorkersDropdown = Setting("Start-Bauarbeiter", Keys.StartWorkers, WorkerValues);
+                roomVillagersDropdown = Setting("Start-Bewohner", Keys.StartVillagers, VillagerValues);
+                roomGoldDropdown = Setting("Startgold", Keys.StartGold, GoldValues);
+                roomTimberDropdown = Setting("Startvorräte", Keys.StartTimber, TimberValues);
+                roomAbundanceDropdown = Setting("Vorkommen", Keys.ResourceAbundance, AbundanceValues);
+
+                // World Seed row with convenient Reroll button for Host
+                var seedRow = new VisualElement();
+                seedRow.AddToClassList("row");
+                seedRow.Add(new Label("Welt-Seed"));
+                var seedWrap = new VisualElement();
+                seedWrap.AddToClassList("seed-wrap");
+                roomSeedField = new TextField { maxLength = 9, value = lobby.GetRoomSetting(Keys.MapSeed, 1).ToString(), isDelayed = true };
+                roomSeedField.SetEnabled(Host);
+                roomSeedField.RegisterValueChangedCallback(e =>
+                {
+                    if (suppressControlCallbacks) return;
+                    if (int.TryParse(e.newValue, out int seed) && seed > 0) lobby.SetRoomSetting(Keys.MapSeed, seed);
+                    else SyncRoomControls();
+                });
+                seedWrap.Add(roomSeedField);
+                if (Host)
+                {
+                    ActionButton("Neu", () => lobby.SetRoomSetting(Keys.MapSeed, UnityEngine.Random.Range(1, 9999999)), "seed-btn", seedWrap);
+                }
+                seedRow.Add(seedWrap);
+                fields.Add(seedRow);
+
+                roomSpeedDropdown = Setting("Spieltempo", Keys.GameSpeed, SpeedValues);
+                roomDayDropdown = Setting("Tageslänge", Keys.DayLength, DayValues);
+                roomPrivateDropdown = Choice("Private Lobby", !Room.IsVisible, Switches, x => { if (Host) Room.IsVisible = !x; }, Host);
+                roomDebugDropdown = Setting("Debug-Modus", Keys.DebugMode, Switches);
+
+                ready = ActionButton("", () =>
+                {
                     if (Host) lobby.OnStartGameClicked();
-                    else PhotonNetwork.LocalPlayer.SetCustomProperties(new Props { { "Ready", !IsReady(PhotonNetwork.LocalPlayer) } });
+                    else PhotonNetwork.LocalPlayer.SetCustomProperties(new Props { { Keys.PlayerReady, !IsReady(PhotonNetwork.LocalPlayer) } });
                 }, "primary");
-                Link("Crew chat", "chat", "small");
-                ActionButton("Leave Lobby", lobby.OnLeaveLobbyClicked);
+
+                var roomFoot = new VisualElement();
+                roomFoot.AddToClassList("action-row");
+                actions.Add(roomFoot);
+                chatButton = Link(FormatChatButtonLabel(), "chat", "small", roomFoot);
+                ActionButton("Lobby verlassen", lobby.OnLeaveLobbyClicked, "small danger", roomFoot);
                 SyncReady();
                 return;
         }
-        Link("Back", "home");
-        if ((page == "find" || page == "create") && !PhotonNetwork.InLobby)
-            notice.text = PhotonNetwork.NetworkClientState.ToString();
+
+        Link("Zurück", "home", "small");
+        if ((page == "find" || page == "create") && !PhotonNetwork.InLobby && string.IsNullOrEmpty(notice.text))
+            SetNoticeText($"Netzwerkstatus: {PhotonNetwork.NetworkClientState}");
+    }
+
+    string FormatChatButtonLabel() => unreadChatCount > 0 ? $"Crew-Chat ({unreadChatCount})" : "Crew-Chat";
+
+    void OnIncomingChatMessage()
+    {
+        if (page == "chat")
+        {
+            RefreshChatLog(force: true);
+        }
+        else
+        {
+            unreadChatCount++;
+            if (chatButton != null) chatButton.text = FormatChatButtonLabel();
+        }
+    }
+
+    void RefreshChatLog(bool force = false)
+    {
+        if (messages == null || lobby == null) return;
+        int count = lobby.chatMessages.Count;
+        if (!force && count == lastRenderedChatCount) return;
+        lastRenderedChatCount = count;
+        messages.text = count == 0
+            ? "<color=#94A3B8><i>Noch keine Nachrichten. Schreib deiner Crew!</i></color>"
+            : string.Join("\n", lobby.chatMessages);
+        if (chatScroll != null)
+        {
+            chatScroll.schedule.Execute(() => chatScroll.scrollOffset = new Vector2(0, 99999f));
+        }
     }
 
     internal static void Status(string text)
     {
-        if (current && current.page != "home") current.notice.text = text;
+        if (!current) return;
+        if (current.pendingHome) current.pendingNoticeText = text;
+        current.SetNoticeText(text);
     }
 
     internal static void RefreshBrowser()
@@ -289,37 +544,135 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         var list = current.browser;
         var scroll = list.scrollOffset;
         list.Clear();
+        string q = (current.lobbySearchQuery ?? "").Trim();
+
         foreach (var r in current.menu.cachedRoomList.Values)
         {
-            if ((r.MaxPlayers > 0 && r.PlayerCount >= r.MaxPlayers) || r.CustomProperties[Keys.GameStarted] is true) continue;
-            var name = r.CustomProperties["Display"] ?? r.Name;
-            var host = r.CustomProperties["Captain"] ?? "";
-            current.ActionButton($"{name}\n{host}  ·  {r.PlayerCount} / {r.MaxPlayers}",
-                () => current.menu.JoinRoomFromList(r.Name), null, list);
+            if (r.MaxPlayers > 0 && r.PlayerCount >= r.MaxPlayers) continue;
+            string disp = r.CustomProperties != null && r.CustomProperties[Keys.DisplayName] is string dn && !string.IsNullOrWhiteSpace(dn) ? dn : r.Name;
+            string host = r.CustomProperties != null && r.CustomProperties[Keys.CaptainName] is string cn ? cn : "";
+            string worldSz = r.CustomProperties != null && r.CustomProperties[Keys.WorldSize] is string ws ? FormatOption(ws) : "Standard";
+            bool started = r.CustomProperties != null && r.CustomProperties[Keys.GameStarted] is bool st && st;
+
+            if (!string.IsNullOrEmpty(q) &&
+                disp.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
+                host.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
+                r.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
+            {
+                continue;
+            }
+
+            string badge = started ? "  ·  <color=#86EFAC>Läuft (Nachjoin)</color>" : "";
+            string sub = string.IsNullOrEmpty(host)
+                ? $"{worldSz}  ·  {r.PlayerCount} / {r.MaxPlayers}{badge}"
+                : $"Kapitän {host}  ·  {worldSz}  ·  {r.PlayerCount} / {r.MaxPlayers}{badge}";
+            string targetRoom = r.Name;
+            current.ActionButton($"<b>{disp}</b>\n<size=13><color=#CBB893>{sub}</color></size>",
+                () => current.menu.JoinRoomFromList(targetRoom), null, list);
         }
+
         if (list.contentContainer.childCount == 0)
-            list.Add(new Label(PhotonNetwork.InLobby ? $"No open lobbies · {PhotonNetwork.CloudRegion}" : "Connecting to lobby…"));
-        else list.scrollOffset = scroll;
+        {
+            string emptyMsg = PhotonNetwork.InLobby
+                ? (string.IsNullOrEmpty(q) ? $"Keine offenen Lobbys ({PhotonNetwork.CloudRegion})" : $"Keine Lobby passt zu „{q}“")
+                : "Verbinde mit Photon-Lobby …";
+            var emptyLbl = new Label(emptyMsg);
+            emptyLbl.style.paddingTop = 28;
+            emptyLbl.style.color = new Color(0.80f, 0.74f, 0.62f);
+            list.Add(emptyLbl);
+        }
+        else
+        {
+            list.scrollOffset = scroll;
+        }
     }
 
     void SyncReady()
     {
         if (ready == null || !PhotonNetwork.InRoom) return;
-        ready.text = "<size=70%>✦</size>   " + (Host ? "Start Game" : IsReady(PhotonNetwork.LocalPlayer) ? "Unready" : "Ready") + "   <size=70%>✦</size>";
-        ready.SetEnabled(!Host || AllReady());
+        bool all = AllReady();
+        string label = Host
+            ? (all ? "Spiel starten" : "Warte auf Crew …")
+            : (IsReady(PhotonNetwork.LocalPlayer) ? "Nicht bereit" : "Bereit melden");
+        ready.text = "<size=72%>✦</size>   " + label + "   <size=72%>✦</size>";
+        ready.SetEnabled(!Host || all);
     }
 
-    void RefreshTable()
+    // Updates Captain's Table fields IN-PLACE without closing open dropdowns or interrupting text input!
+    void SyncRoomControls()
+    {
+        if (Room == null || lobby == null || page != "room") return;
+        suppressControlCallbacks = true;
+        try
+        {
+            bool isHost = Host;
+            if (roomDisplayField != null)
+            {
+                roomDisplayField.SetEnabled(isHost);
+                if (root.focusController?.focusedElement != roomDisplayField)
+                    roomDisplayField.SetValueWithoutNotify(lobby.GetRoomSetting(Keys.DisplayName, Room.Name));
+            }
+            if (roomSeedField != null)
+            {
+                roomSeedField.SetEnabled(isHost);
+                if (root.focusController?.focusedElement != roomSeedField)
+                    roomSeedField.SetValueWithoutNotify(lobby.GetRoomSetting(Keys.MapSeed, 1).ToString());
+            }
+            void SyncDrop<T>(DropdownField d, T val)
+            {
+                if (d == null) return;
+                d.SetEnabled(isHost);
+                string formatted = FormatOption(val);
+                if (d.choices != null && d.choices.Contains(formatted) && d.value != formatted)
+                    d.SetValueWithoutNotify(formatted);
+            }
+            if (roomMaxPlayersDropdown != null)
+            {
+                roomMaxPlayersDropdown.SetEnabled(isHost);
+                var allowed = Sizes.Where(n => n >= Room.PlayerCount).Select(FormatOption).ToList();
+                roomMaxPlayersDropdown.choices = allowed;
+                string cur = FormatOption((int)Room.MaxPlayers);
+                if (allowed.Contains(cur)) roomMaxPlayersDropdown.SetValueWithoutNotify(cur);
+            }
+            SyncDrop(roomWorldSizeDropdown, lobby.GetRoomSetting(Keys.WorldSize, WorldSizeValues[0]));
+            SyncDrop(roomWorkersDropdown, lobby.GetRoomSetting(Keys.StartWorkers, WorkerValues[0]));
+            SyncDrop(roomVillagersDropdown, lobby.GetRoomSetting(Keys.StartVillagers, VillagerValues[0]));
+            SyncDrop(roomGoldDropdown, lobby.GetRoomSetting(Keys.StartGold, GoldValues[0]));
+            SyncDrop(roomTimberDropdown, lobby.GetRoomSetting(Keys.StartTimber, TimberValues[0]));
+            SyncDrop(roomAbundanceDropdown, lobby.GetRoomSetting(Keys.ResourceAbundance, AbundanceValues[0]));
+            SyncDrop(roomSpeedDropdown, lobby.GetRoomSetting(Keys.GameSpeed, SpeedValues[0]));
+            SyncDrop(roomDayDropdown, lobby.GetRoomSetting(Keys.DayLength, DayValues[0]));
+            SyncDrop(roomPrivateDropdown, !Room.IsVisible);
+            SyncDrop(roomDebugDropdown, lobby.GetRoomSetting(Keys.DebugMode, false));
+        }
+        finally
+        {
+            suppressControlCallbacks = false;
+        }
+        SyncReady();
+    }
+
+    void RefreshTable(bool rebuildIfRoleChanged = false)
     {
         if (!lobby || !PhotonNetwork.InRoom || Loading) return;
         SyncCast();
-        if (page == "room" && travel >= 1) Page("room", false);
+        if (page == "room" && travel >= 1)
+        {
+            if (rebuildIfRoleChanged) Page("room", false);
+            else SyncRoomControls();
+        }
+    }
+
+    bool IsTypingInToolkitField()
+    {
+        var focused = root?.focusController?.focusedElement;
+        return focused is TextField;
     }
 
     public override void OnPlayerPropertiesUpdate(Player p, Props changed)
     {
-        if (!lobby || Loading) return;
-        if (!p.IsMasterClient && changed["Ready"] is bool isReady)
+        if (!lobby || Loading || p == null) return;
+        if (!p.IsMasterClient && changed != null && changed[Keys.PlayerReady] is bool isReady)
         {
             bool transition = isReady ? readyCrew.Add(p.ActorNumber) : readyCrew.Remove(p.ActorNumber);
             if (transition) NotifyCrew(isReady ? Signal.Ready : Signal.Unready);
@@ -327,18 +680,20 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         SyncReady();
         SyncCast();
     }
+
     public override void OnPlayerEnteredRoom(Player p)
     {
-        if (lobby && !p.IsLocal) NotifyCrew(Signal.Join);
+        if (lobby && p != null && !p.IsLocal) NotifyCrew(Signal.Join);
         RefreshTable();
     }
 
     public override void OnPlayerLeftRoom(Player p)
     {
-        readyCrew.Remove(p.ActorNumber);
-        if (lobby && !p.IsLocal) NotifyCrew(Signal.Leave);
+        if (p != null) readyCrew.Remove(p.ActorNumber);
+        if (lobby && p != null && !p.IsLocal) NotifyCrew(Signal.Leave);
         RefreshTable();
     }
-    public override void OnMasterClientSwitched(Player p) => RefreshTable();
+
+    public override void OnMasterClientSwitched(Player p) => RefreshTable(rebuildIfRoleChanged: true);
     public override void OnRoomPropertiesUpdate(Props changed) => RefreshTable();
 }

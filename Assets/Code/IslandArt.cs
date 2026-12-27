@@ -130,8 +130,8 @@ internal static class IslandArt
                 float n=Mathf.PerlinNoise(x*.11f,y*.11f);
                 float r=Mathf.Sqrt((x-32)*(x-32)+(y-32)*(y-32));
                 float a=Mathf.Clamp01((26+5*n-r)*.18f);
-                int l=(int)(149+y*.86f+42*n);
-                Dot(x,y,(l<<16)+((l-9)<<8)+l-25,(byte)(255*a));
+                int l = Mathf.Clamp((int)(149 + y * .86f + 42 * n), 25, 255);
+                Dot(x, y, (l << 16) + ((l - 9) << 8) + (l - 25), (byte)(255 * a));
             }
         }
     }

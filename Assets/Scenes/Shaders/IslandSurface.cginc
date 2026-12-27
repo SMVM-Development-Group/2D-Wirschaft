@@ -44,6 +44,9 @@ half4 IslandSurface(float2 p, float2 coastUV, sampler2D shoreline, sampler2D ter
         + rock*(.18-.38*ridge + .33*clamp(slope/max(.04,fwidth(p.x)), -1, 1));
     half3 beach = lerp(half3(.86,.64,.34),half3(.44,.40,.32),rock);
     beach *= .73 + .26*detail + .17*grain + .1*patch;
+    // Wet-sand shoreline darkening synced subtly with incoming wave runup
+    float wetWave = 1 - smoothstep(0.0, 0.34 + 0.08*sin(_Time.y*1.12 + broad*5), d);
+    beach *= 1 - 0.16 * wetWave * (1 - lake);
     float width = .35 + 1.5*broad + .4*patch + .4*desert;
     beach = lerp(beach, half3(.19,.32,.085)*(.62+detail), lake);
     width = lerp(width,.38,lake);
@@ -58,14 +61,14 @@ half4 IslandSurface(float2 p, float2 coastUV, sampler2D shoreline, sampler2D ter
     land *= 1 - .12*(1-smoothstep(0,.85,min(edge.x,edge.y))) *
         (1-smoothstep(.04,.13,pixel.x));
 
-    half3 water = lerp(half3(.10,.34,.51),half3(.17,.61,.60),
+    half3 water = lerp(half3(.06,.50,.66),half3(.22,.82,.82),
         smoothstep(-2.4,0,d + .38*(broad-.5)));
     float ripple = sin(8*d + 3*patch - _Time.y*1.35);
     float runup = .11*sin(_Time.y*1.12 + broad*5);
     float breakers = smoothstep(.72,1,ripple) * smoothstep(-1.7,-.3,d) * (.2+.8*detail);
-    water += half3(.21,.33,.31)*breakers;
-    float foam = 1-smoothstep(.045,.15+aa,abs(d+.18+runup+.055*ripple));
-    water = lerp(water, half3(.87,.98,.91), foam*(.45+.53*detail));
+    water += half3(.24,.36,.36)*breakers;
+    float foam = 1-smoothstep(.045,.16+aa,abs(d+.18+runup+.055*ripple));
+    water = lerp(water, half3(.92,.99,.98), foam*(.52+.46*detail));
     float opacity = smoothstep(-3.2,-.55,d + .36*(patch-.5));
     float glint = smoothstep(.86,1,noise2d(p*float2(2,13)+_Time.y*.24));
     half3 fresh = lerp(half3(.015,.13,.21),half3(.08,.51,.43),

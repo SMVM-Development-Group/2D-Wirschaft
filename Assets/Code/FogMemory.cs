@@ -79,7 +79,11 @@ public class FogMemory : MonoBehaviour
 
     private void OnDestroy()
     {
-        HideGhosts();
+        // Only clear ghosts if the object was actually visible when destroyed;
+        // if it died/was demolished while in Fog Memory, leave the last-seen ghost standing
+        // until the player scouts that location again (FogGhostPurge cleans it up!).
+        if (state == FovState.Live) HideGhosts();
+        else ghosts.Clear();
     }
 
     private void Update()
@@ -91,7 +95,7 @@ public class FogMemory : MonoBehaviour
             SetSourcesEnabled(state == FovState.Live);
         }
 
-        pollTimer -= Time.deltaTime;
+        pollTimer -= Time.unscaledDeltaTime;
         if (pollTimer > 0f) return;
         pollTimer = PollInterval;
         Poll();
@@ -160,7 +164,8 @@ public class FogMemory : MonoBehaviour
     {
         if (r == null) return true;
         string n = r.gameObject.name;
-        if (n == "FogMask" || n == "MaskIndicator" || n == "RangeCircle" || n == "TowerAttackRange" || n == "SelectionRing") return true;
+        if (n == "FogMask" || n == "MaskIndicator" || n == "RangeCircle" || n == "TowerAttackRange" || n == "SelectionRing" ||
+            n == "NightLanternGlow" || n == "ShipCannonRange" || n == "ShipRouteLine") return true;
         if (r.gameObject.layer == 31 || r.gameObject.layer == 30) return true;
         return false;
     }
@@ -294,15 +299,12 @@ public class FogMemory : MonoBehaviour
 
         private void Update()
         {
-            timer -= Time.deltaTime;
+            timer -= Time.unscaledDeltaTime;
             if (timer > 0f) return;
             timer = GhostRevealCheckInterval;
 
-            // Erst aufloesen, wenn die Stelle DEUTLICH im Sichtfeld liegt (> 3 Zellen
-            // Abstand zum Sichtrand). Geister direkt AM Rand bleiben stehen – sonst
-            // wuerde der Snapshot genau in dem Moment geloescht, in dem er entsteht
-            // (die letzte gesehene Position liegt ja per Definition am Sichtrand).
-            if (FogProjector.VisibilityDepth(pos) > 3f) Destroy(gameObject);
+            // Clear stale memory ghost promptly once the spot enters clear live vision (> 0.85 tiles inside rim)
+            if (FogProjector.VisibilityDepth(pos) > 0.85f) Destroy(gameObject);
         }
     }
 

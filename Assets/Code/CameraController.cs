@@ -15,11 +15,13 @@ public class CameraController : MonoBehaviour
 {
     public static CameraController Instance { get; private set; }
 
+#pragma warning disable 0414
     [Header("Zoom Settings (Preserved Scene Bindings)")]
     [SerializeField] private float minZoom = 5f;
     [SerializeField] private float maxZoom = 120f;
     [SerializeField] private float zoomSpeed = 40f;
     [SerializeField] private float zoomSmoothing = 10f;
+#pragma warning restore 0414
 
     [Header("Pan Settings")]
     [SerializeField] private float panSpeed = 1.2f;
@@ -48,9 +50,29 @@ public class CameraController : MonoBehaviour
     private float effectiveMaxZoom = 110f;
     private float mapClampHalf = 340f;
 
+    // Micro camera shake for cannon explosions, collapses & island captures
+    private float shakeDuration;
+    private float shakeTimer;
+    private float shakeIntensity;
+    private Vector3 appliedShakeOffset;
+
     private void Awake()
     {
         if (Instance == null) Instance = this;
+        else if (Instance != this) { Destroy(this); return; }
+    }
+
+    private void OnDestroy()
+    {
+        if (Instance == this) Instance = null;
+    }
+
+    public void AddShake(float intensity, float duration = 0.25f)
+    {
+        if (intensity <= 0f || duration <= 0f) return;
+        shakeIntensity = Mathf.Max(shakeIntensity, Mathf.Clamp(intensity, 0.05f, 0.9f));
+        shakeDuration = Mathf.Max(shakeDuration, duration);
+        shakeTimer = Mathf.Max(shakeTimer, duration);
     }
 
     private void Start()
@@ -91,6 +113,13 @@ public class CameraController : MonoBehaviour
     {
         if (Voyage.Loading) return;
         if (cam == null) return;
+
+        // Undo previous frame's visual shake before camera math so shake never drifts position!
+        if (appliedShakeOffset.sqrMagnitude > 0f)
+        {
+            transform.position -= appliedShakeOffset;
+            appliedShakeOffset = Vector3.zero;
+        }
 
         // Cap deltaTime so frame spikes / GC pauses never cause camera jumps
         float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
@@ -161,6 +190,24 @@ public class CameraController : MonoBehaviour
         }
 
         ClampCameraPosition();
+
+        // Apply subtle decaying impact camera shake
+        if (shakeTimer > 0f)
+        {
+            shakeTimer -= dt;
+            float norm = shakeDuration > 0f ? Mathf.Clamp01(shakeTimer / shakeDuration) : 0f;
+            float mag = shakeIntensity * norm * norm * Mathf.Clamp(cam.orthographicSize / 24f, 0.45f, 1.35f);
+            appliedShakeOffset = new Vector3(
+                (Mathf.PerlinNoise(Time.unscaledTime * 38f, 0.5f) - 0.5f) * 2f * mag,
+                (Mathf.PerlinNoise(0.5f, Time.unscaledTime * 38f) - 0.5f) * 2f * mag,
+                0f);
+            transform.position += appliedShakeOffset;
+            if (shakeTimer <= 0f)
+            {
+                shakeIntensity = 0f;
+                shakeDuration = 0f;
+            }
+        }
     }
 
     private void HandleKeyboardPanAndShortcuts(float dt)
@@ -193,7 +240,8 @@ public class CameraController : MonoBehaviour
         {
             isJumpingToTarget = false;
             hasZoomAnchor = false;
-            float speed = cam.orthographicSize * 1.45f * Mathf.Max(0.6f, panSpeed);
+            float shiftBoost = (Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed) ? 1.85f : 1f;
+            float speed = cam.orthographicSize * 1.45f * Mathf.Max(0.6f, panSpeed) * shiftBoost;
             desiredVel = new Vector2(dx, dy).normalized * speed;
         }
 

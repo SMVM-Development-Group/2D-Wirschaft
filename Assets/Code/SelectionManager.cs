@@ -54,6 +54,8 @@ public class SelectionManager : MonoBehaviour
 
     private float lastClickTime;
     private Soldier lastClickedSoldier;
+    private float lastGroupRecallTime;
+    private int lastRecalledGroup = -1;
 
     public IReadOnlyList<Soldier> SelectedSoldiers => selectedSoldiers;
     public ArmyCommandMode PendingCommandMode => pendingCommandMode;
@@ -97,7 +99,7 @@ public class SelectionManager : MonoBehaviour
         hoverQuad.transform.localScale = new Vector3(1f, 1f, 1f);
         Destroy(hoverQuad.GetComponent<MeshCollider>());
         Renderer r = hoverQuad.GetComponent<Renderer>();
-        hoverMat = new Material(Shader.Find("Sprites/Default"));
+        hoverMat = new Material(UITheme.FindSafeShader("Sprites/Default", "Unlit/Color"));
         hoverMat.color = highlightColor;
         r.sharedMaterial = hoverMat;
         r.sortingOrder = 14;
@@ -109,7 +111,7 @@ public class SelectionManager : MonoBehaviour
         GameObject lineGO = new GameObject("ObserveGroupLine");
         lineGO.transform.SetParent(transform, false);
         observeLineRenderer = lineGO.AddComponent<LineRenderer>();
-        observeLineMat = new Material(Shader.Find("Sprites/Default"));
+        observeLineMat = new Material(UITheme.FindSafeShader("Sprites/Default", "Unlit/Color"));
         observeLineRenderer.material = observeLineMat;
         observeLineRenderer.useWorldSpace = true;
         observeLineRenderer.positionCount = 2;
@@ -164,13 +166,36 @@ public class SelectionManager : MonoBehaviour
         Vector3 mouseWorld3 = mainCam.ScreenToWorldPoint(mouseScreen);
         Vector2 mouseWorld = new Vector2(mouseWorld3.x, mouseWorld3.y);
 
-        // Update tile hover highlight cleanly
+        // Update tile hover highlight cleanly (skip impassable lakes/mountains, tint by active command!)
         if (hoverQuad != null)
         {
             Vector2Int g = BuildingManager.ToGrid(mouseWorld);
-            bool showHover = !overUI && FogProjector.IsExplored(g) && IslandManager.IsLand(g);
+            bool walkableTile = (IslandManager.IsLand(g) && !IslandManager.IsTerrainBlocked(g)) || BuildingManager.IsStegAt(g);
+            bool showHover = !overUI && FogProjector.IsExplored(g) && walkableTile;
             hoverQuad.SetActive(showHover);
-            if (showHover) hoverQuad.transform.position = new Vector3(g.x, g.y, -0.18f);
+            if (showHover)
+            {
+                hoverQuad.transform.position = new Vector3(g.x, g.y, -0.18f);
+                if (hoverMat != null)
+                {
+                    if (pendingCommandMode == ArmyCommandMode.AttackMove)
+                        hoverMat.color = new Color(0.95f, 0.28f, 0.25f, 0.36f);
+                    else if (pendingCommandMode == ArmyCommandMode.Move)
+                        hoverMat.color = new Color(0.28f, 0.90f, 0.48f, 0.34f);
+                    else if (pendingCommandMode == ArmyCommandMode.Observe)
+                        hoverMat.color = new Color(0.32f, 0.85f, 1.00f, 0.36f);
+                    else
+                        hoverMat.color = highlightColor;
+                }
+            }
+        }
+
+        // Live preview line when selecting the 2nd patrol point
+        if (observeLineRenderer != null && pendingCommandMode == ArmyCommandMode.Observe && waitingForObserveSecondPoint)
+        {
+            observeLineRenderer.enabled = true;
+            observeLineRenderer.SetPosition(0, new Vector3(observeFirstPoint.x, observeFirstPoint.y, -0.15f));
+            observeLineRenderer.SetPosition(1, new Vector3(mouseWorld.x, mouseWorld.y, -0.15f));
         }
 
         HandleLeftMouse(mouseScreen, mouseWorld, overUI);
@@ -264,19 +289,20 @@ public class SelectionManager : MonoBehaviour
 
     private static bool IsEnemyAt(Vector2 worldPos)
     {
+        if (!FogProjector.IsVisible(worldPos)) return false;
         Collider2D[] hits = Physics2D.OverlapPointAll(worldPos);
         int localActor = NetEvents.LocalActorNumber;
 
         for (int i = 0; i < hits.Length; i++)
         {
             Soldier s = hits[i].GetComponentInParent<Soldier>();
-            if (s != null && !s.IsDead && s.ownerActorNumber != localActor) return true;
+            if (s != null && !s.IsDead && !s.isEmbarked && s.ownerActorNumber != localActor && FogProjector.IsVisible(s.transform.position)) return true;
 
             Ship ship = hits[i].GetComponentInParent<Ship>();
-            if (ship != null && ship.ownerActorNumber != localActor) return true;
+            if (ship != null && ship.ownerActorNumber != localActor && FogProjector.IsVisible(ship.transform.position)) return true;
 
             BuildingInstance bld = hits[i].GetComponentInParent<BuildingInstance>();
-            if (bld != null && bld.ownerActorNumber != localActor) return true;
+            if (bld != null && bld.ownerActorNumber != localActor && FogProjector.IsVisible(bld.transform.position)) return true;
         }
         return false;
     }
@@ -285,21 +311,30 @@ public class SelectionManager : MonoBehaviour
     {
         if (Keyboard.current == null || UITheme.IsTypingInInputField()) return;
 
-        // Escape cancels pending command first, else clears selection
-        if (Keyboard.current.escapeKey.wasPressedThisFrame)
+        // Escape cancels pending command first, else clears active army selection
+        if (!UITheme.WasEscapeConsumedThisFrame && Keyboard.current.escapeKey.wasPressedThisFrame)
         {
             if (pendingCommandMode != ArmyCommandMode.None)
             {
+                UITheme.ConsumeEscapeThisFrame();
                 pendingCommandMode = ArmyCommandMode.None;
                 waitingForObserveSecondPoint = false;
+                if (observeLineRenderer != null) observeLineRenderer.enabled = false;
                 UpdateCommandHUD();
+                return;
+            }
+            if (selectedSoldiers.Count > 0)
+            {
+                UITheme.ConsumeEscapeThisFrame();
+                ClearSoldierSelection();
                 return;
             }
         }
 
         if (selectedSoldiers.Count > 0)
         {
-            if (Keyboard.current.aKey.wasPressedThisFrame)
+            // Rebound off WASD camera keys: [F] Attack-Move, [H] Hold Position, [X] Stop
+            if (Keyboard.current.fKey.wasPressedThisFrame)
             {
                 BeginAttackCommand();
             }
@@ -308,7 +343,7 @@ public class SelectionManager : MonoBehaviour
                 SetSelectedSoldiersStance(SoldierStance.HoldPosition);
                 NotificationManager.Instance?.Notify("stance_hold", "Einheiten halten Position.", 2f, NotificationType.Info);
             }
-            else if (Keyboard.current.sKey.wasPressedThisFrame)
+            else if (Keyboard.current.xKey.wasPressedThisFrame)
             {
                 StopSelectedSoldiers();
             }
@@ -399,6 +434,7 @@ public class SelectionManager : MonoBehaviour
             {
                 pendingCommandMode = ArmyCommandMode.None;
                 waitingForObserveSecondPoint = false;
+                if (observeLineRenderer != null) observeLineRenderer.enabled = false;
                 UpdateCommandHUD();
                 return;
             }
@@ -572,63 +608,75 @@ public class SelectionManager : MonoBehaviour
             }
         }
 
-        // Check enemy soldier
-        for (int i = 0; i < hits.Length; i++)
+        // Check enemy targets ONLY when currently visible in Fog of War (zero fog-click leak!)
+        if (FogProjector.IsVisible(worldPos))
         {
-            Soldier enemy = hits[i].GetComponentInParent<Soldier>();
-            if (enemy != null && !enemy.IsDead && enemy.ownerActorNumber != localActor)
+            // Check enemy soldier
+            for (int i = 0; i < hits.Length; i++)
             {
-                foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackSoldier(enemy);
-                FloatingCombatText.Spawn(enemy.transform.position + Vector3.up * 0.5f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
-                AudioManager.Instance?.PlaySelectSound();
-                return;
+                Soldier enemy = hits[i].GetComponentInParent<Soldier>();
+                if (enemy != null && !enemy.IsDead && !enemy.isEmbarked && enemy.ownerActorNumber != localActor && FogProjector.IsVisible(enemy.transform.position))
+                {
+                    if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+                    foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackSoldier(enemy);
+                    FloatingCombatText.Spawn(enemy.transform.position + Vector3.up * 0.5f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
+                    AudioManager.Instance?.PlaySelectSound();
+                    return;
+                }
+            }
+
+            // Check enemy ship
+            for (int i = 0; i < hits.Length; i++)
+            {
+                Ship enemyShip = hits[i].GetComponentInParent<Ship>();
+                if (enemyShip != null && enemyShip.ownerActorNumber != localActor && FogProjector.IsVisible(enemyShip.transform.position))
+                {
+                    if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+                    foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackShip(enemyShip);
+                    FloatingCombatText.Spawn(enemyShip.transform.position + Vector3.up * 0.5f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
+                    AudioManager.Instance?.PlaySelectSound();
+                    return;
+                }
+            }
+
+            // Check enemy building
+            for (int i = 0; i < hits.Length; i++)
+            {
+                BuildingInstance enemyBld = hits[i].GetComponentInParent<BuildingInstance>();
+                if (enemyBld != null && enemyBld.ownerActorNumber != localActor && FogProjector.IsVisible(enemyBld.transform.position))
+                {
+                    if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+                    foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackBuilding(enemyBld);
+                    FloatingCombatText.Spawn(enemyBld.transform.position + Vector3.up * 0.6f, "BELAGERN!", UITheme.AccentRedHi, 0.10f);
+                    AudioManager.Instance?.PlaySelectSound();
+                    return;
+                }
             }
         }
 
-        // Check enemy ship
-        for (int i = 0; i < hits.Length; i++)
-        {
-            Ship enemyShip = hits[i].GetComponentInParent<Ship>();
-            if (enemyShip != null && enemyShip.ownerActorNumber != localActor)
-            {
-                foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackShip(enemyShip);
-                FloatingCombatText.Spawn(enemyShip.transform.position + Vector3.up * 0.5f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
-                AudioManager.Instance?.PlaySelectSound();
-                return;
-            }
-        }
-
-        // Check enemy building
-        for (int i = 0; i < hits.Length; i++)
-        {
-            BuildingInstance enemyBld = hits[i].GetComponentInParent<BuildingInstance>();
-            if (enemyBld != null && enemyBld.ownerActorNumber != localActor)
-            {
-                foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackBuilding(enemyBld);
-                FloatingCombatText.Spawn(enemyBld.transform.position + Vector3.up * 0.6f, "BELAGERN!", UITheme.AccentRedHi, 0.10f);
-                AudioManager.Instance?.PlaySelectSound();
-                return;
-            }
-        }
-
-        // Otherwise move in neat grid formation
-        IssueFormationMove(worldPos, attackMove: false);
-        FloatingCombatText.Spawn(new Vector3(worldPos.x, worldPos.y, 0f), ">>", UITheme.AccentGold, 0.10f);
+        // Otherwise move in neat role-sorted formation
+        if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+        Vector2 safeDest = SnapToNearestWalkable(worldPos, 5);
+        IssueFormationMove(safeDest, attackMove: false);
+        FloatingCombatText.Spawn(new Vector3(safeDest.x, safeDest.y, 0f), ">>", UITheme.AccentGold, 0.10f);
         AudioManager.Instance?.PlaySelectSound();
     }
 
     private void ExecutePendingCommandAt(Vector2 worldPos)
     {
+        Vector2 safePos = SnapToNearestWalkable(worldPos, 5);
         if (pendingCommandMode == ArmyCommandMode.Move)
         {
-            IssueFormationMove(worldPos, attackMove: false);
+            if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+            IssueFormationMove(safePos, attackMove: false);
             pendingCommandMode = ArmyCommandMode.None;
             AudioManager.Instance?.PlaySelectSound();
         }
         else if (pendingCommandMode == ArmyCommandMode.AttackMove)
         {
-            IssueFormationMove(worldPos, attackMove: true);
-            FloatingCombatText.Spawn(new Vector3(worldPos.x, worldPos.y, 0f), "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
+            if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+            IssueFormationMove(safePos, attackMove: true);
+            FloatingCombatText.Spawn(new Vector3(safePos.x, safePos.y, 0f), "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
             pendingCommandMode = ArmyCommandMode.None;
             AudioManager.Instance?.PlaySelectSound();
         }
@@ -636,16 +684,16 @@ public class SelectionManager : MonoBehaviour
         {
             if (!waitingForObserveSecondPoint)
             {
-                observeFirstPoint = worldPos;
+                observeFirstPoint = safePos;
                 waitingForObserveSecondPoint = true;
             }
             else
             {
-                IssueFormationObserve(observeFirstPoint, worldPos);
+                IssueFormationObserve(observeFirstPoint, safePos);
                 if (observeLineRenderer != null)
                 {
                     observeLineRenderer.SetPosition(0, new Vector3(observeFirstPoint.x, observeFirstPoint.y, -0.15f));
-                    observeLineRenderer.SetPosition(1, new Vector3(worldPos.x, worldPos.y, -0.15f));
+                    observeLineRenderer.SetPosition(1, new Vector3(safePos.x, safePos.y, -0.15f));
                     observeLineRenderer.enabled = true;
                 }
                 waitingForObserveSecondPoint = false;
@@ -656,23 +704,77 @@ public class SelectionManager : MonoBehaviour
         UpdateCommandHUD();
     }
 
+    public void IssueMinimapOrder(Vector2 worldPos)
+    {
+        if (selectedSoldiers.Count == 0) return;
+        if (observeLineRenderer != null) observeLineRenderer.enabled = false;
+        Vector2 snapped = SnapToNearestWalkable(worldPos, 8);
+        IssueFormationMove(snapped, attackMove: false);
+        FloatingCombatText.Spawn(new Vector3(snapped.x, snapped.y, 0f), ">>", UITheme.AccentGold, 0.10f);
+        AudioManager.Instance?.PlaySelectSound();
+    }
+
+    private static Vector2 SnapToNearestWalkable(Vector2 pos, int maxRadius)
+    {
+        if (BuildingManager.IsWalkable(pos)) return pos;
+        Vector2Int origin = BuildingManager.ToGrid(pos);
+        for (int r = 1; r <= maxRadius; r++)
+        {
+            for (int dx = -r; dx <= r; dx++)
+            {
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                    Vector2 candidate = new Vector2(origin.x + dx, origin.y + dy);
+                    if (BuildingManager.IsWalkable(candidate)) return candidate;
+                }
+            }
+        }
+        return pos;
+    }
+
+    private static int GetFormationRank(SoldierType t)
+    {
+        switch (t)
+        {
+            case SoldierType.Shield: return 0; // Front line
+            case SoldierType.Sword:  return 1; // Vanguard
+            case SoldierType.Spear:  return 2; // Mid line
+            default:                 return 3; // Bow in back!
+        }
+    }
+
     private void IssueFormationMove(Vector2 center, bool attackMove)
     {
         int count = selectedSoldiers.Count;
+        if (count == 0) return;
+
+        // Sort so Shields stand front, Swords/Spears mid, Bows back
+        List<Soldier> ordered = new List<Soldier>(selectedSoldiers);
+        ordered.Sort((a, b) => GetFormationRank(a.soldierType).CompareTo(GetFormationRank(b.soldierType)));
+
+        Vector2 centroid = Vector2.zero;
+        for (int i = 0; i < count; i++) centroid += ordered[i].Position2D;
+        centroid /= count;
+        Vector2 forward = (center - centroid).sqrMagnitude > 0.25f ? (center - centroid).normalized : Vector2.up;
+        Vector2 right = new Vector2(forward.y, -forward.x);
+
         int cols = Mathf.CeilToInt(Mathf.Sqrt(count));
+        int rows = Mathf.CeilToInt((float)count / cols);
         const float spacing = 1.35f;
 
         for (int i = 0; i < count; i++)
         {
             int r = i / cols;
             int c = i % cols;
-            float ox = (c - (cols - 1) * 0.5f) * spacing;
-            float oy = (r - ((count - 1) / cols) * 0.5f) * spacing;
-            Vector2 slot = center + new Vector2(ox, oy);
+            float rightOff = (c - (cols - 1) * 0.5f) * spacing;
+            float fwdOff = ((rows - 1) * 0.5f - r) * spacing;
+            Vector2 slot = center + right * rightOff + forward * fwdOff;
+            if (!BuildingManager.IsWalkable(slot)) slot = SnapToNearestWalkable(slot, 2);
             if (!BuildingManager.IsWalkable(slot)) slot = center;
 
-            if (attackMove) selectedSoldiers[i].IssueAttackMoveOrder(slot);
-            else selectedSoldiers[i].IssueMoveOrder(slot);
+            if (attackMove) ordered[i].IssueAttackMoveOrder(slot);
+            else ordered[i].IssueMoveOrder(slot);
         }
     }
 
@@ -736,6 +838,7 @@ public class SelectionManager : MonoBehaviour
         }
         pendingCommandMode = ArmyCommandMode.None;
         waitingForObserveSecondPoint = false;
+        if (observeLineRenderer != null) observeLineRenderer.enabled = false;
         UpdateCommandHUD();
     }
 
@@ -760,8 +863,23 @@ public class SelectionManager : MonoBehaviour
         list.RemoveAll(s => s == null || s.IsDead);
         if (list.Count == 0) return;
 
+        bool doubleTap = lastRecalledGroup == groupIdx && (Time.unscaledTime - lastGroupRecallTime) < 0.42f;
+        lastRecalledGroup = groupIdx;
+        lastGroupRecallTime = Time.unscaledTime;
+
         ClearSoldierSelection();
-        foreach (Soldier s in list) AddSoldierToSelection(s);
+        Vector2 centroid = Vector2.zero;
+        foreach (Soldier s in list)
+        {
+            AddSoldierToSelection(s);
+            centroid += s.Position2D;
+        }
+        centroid /= list.Count;
+
+        if (doubleTap && CameraController.Instance != null)
+        {
+            CameraController.Instance.FocusOnWorldPosition(centroid);
+        }
         AudioManager.Instance?.PlaySelectSound();
         UpdateCommandHUD();
     }

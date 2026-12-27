@@ -4,18 +4,12 @@ using UnityEngine.InputSystem;
 using TMPro;
 
 /// <summary>
-/// Overhauled Right-Docked Building & House Inspector Panel.
-/// Improvements:
-/// - Clean UITheme styling with ZERO missing-glyph emoji squares!
-/// - Live HP Bar + 1-click Repair button when damaged
-/// - Live Construction Progress bar while building
-/// - Rich House Section: Beds occupied/reserved, Comfort rating, Growth progress & status,
-///   House Upgrade button (Tier 1 -> 2 -> 3 with costs & bonuses!), Builder Hut toggle!
-/// - Working Production Pause & Schedule controls
-/// - Polished Barracks Section: Material Tier pills (with power multipliers), 4 Unit order cards
-///   with Rock-Paper-Scissors counter hints, Auto-Recruit toggle, and clickable Queue cancel!
-/// - 2-click Demolish safety confirmation (hidden on Hauptlager)
-/// - Auto-hides immediately if the selected building is destroyed!
+/// Flagship Right-Docked Building & House Inspector Panel:
+/// - Safely anchored below ClockPanel (-148) and strictly above MinimapFrame (+232) at ALL aspect ratios (even 21:9!)
+/// - Building Portrait thumbnail (SettlementArt) + sculpted Sprite Stars for House tiers
+/// - Soldier Portrait icons on Barracks cards + Auto-Recruit unit-type toggles + clickable visual Training Queue!
+/// - Localized resource names everywhere, Demolish refund preview with 5s auto-reset confirm
+/// - Resets ScrollRect on building switch, enforces local-ownership check & consumes Escape cleanly
 /// </summary>
 public class BuildingInfoPanel : MonoBehaviour
 {
@@ -23,25 +17,30 @@ public class BuildingInfoPanel : MonoBehaviour
 
     private BuildingInstance currentBuilding;
     private RectTransform panelRoot;
+    private ScrollRect contentScroll;
     private float currentPosX;
     private float targetPosX;
     private bool isOpen;
     private bool pendingDemolishConfirm;
+    private float demolishConfirmExpiresAt;
     private float refreshTimer;
 
-    private const float PanelWidth = 400f;
-    private const float HiddenPosX = 430f;
+    private const float PanelWidth = 412f;
+    private const float HiddenPosX = 444f;
     private const float VisiblePosX = -16f;
 
     // Header & Core
+    private Image portraitImage;
     private TextMeshProUGUI txtName;
     private TextMeshProUGUI txtSubtitle;
+    private RectTransform starStrip;
+    private Image[] starIcons;
     private Image hpFill;
     private TextMeshProUGUI txtHP;
     private Button btnRepair;
     private TextMeshProUGUI txtRepairLabel;
 
-    // Progress Bar (Construction / Production / House Growth)
+    // Progress Bar
     private GameObject progressRowGO;
     private Image progressFill;
     private TextMeshProUGUI txtProgressLabel;
@@ -65,10 +64,15 @@ public class BuildingInfoPanel : MonoBehaviour
     private GameObject barracksSectionGO;
     private Button[] matButtons;
     private Button[] orderButtons;
+    private TextMeshProUGUI[] orderLabels;
     private Button btnAutoRecruit;
     private TextMeshProUGUI txtAutoRecruit;
+    private GameObject autoTypeRowGO;
+    private Button[] autoTypeButtons;
     private TextMeshProUGUI txtQueueStatus;
+    private RectTransform queueStrip;
     private Button btnCancelQueue;
+    private int lastQueueSignature = -1;
 
     // Footer Controls
     private Button btnPause;
@@ -80,15 +84,8 @@ public class BuildingInfoPanel : MonoBehaviour
 
     private void Awake()
     {
-        if (Instance == null)
-        {
-            Instance = this;
-        }
-        else
-        {
-            Destroy(gameObject);
-            return;
-        }
+        if (Instance == null) Instance = this;
+        else { Destroy(gameObject); return; }
     }
 
     private void OnDestroy()
@@ -103,18 +100,19 @@ public class BuildingInfoPanel : MonoBehaviour
 
     public void Show(BuildingInstance building)
     {
-        if (building == null) return;
+        if (building == null || !building.isLocal) return;
         EnsureUI();
         if (panelRoot == null) return;
 
-        // Hide previous tower range ring
         SetTowerRangeVisible(currentBuilding, false);
 
         currentBuilding = building;
         pendingDemolishConfirm = false;
+        lastQueueSignature = -1;
         isOpen = true;
         targetPosX = VisiblePosX;
         panelRoot.gameObject.SetActive(true);
+        if (contentScroll != null) contentScroll.verticalNormalizedPosition = 1f;
 
         SetTowerRangeVisible(currentBuilding, true);
         RefreshAll();
@@ -146,21 +144,20 @@ public class BuildingInfoPanel : MonoBehaviour
         if (Voyage.Loading) return;
         if (panelRoot == null) return;
 
-        if (isOpen && currentBuilding == null)
+        if (isOpen && (currentBuilding == null || !currentBuilding.isLocal))
         {
             Hide();
         }
 
-        // Smooth slide animation using unscaledDeltaTime
         if (panelRoot.gameObject.activeSelf)
         {
-            currentPosX = Mathf.Lerp(currentPosX, targetPosX, Mathf.Min(1f, Time.unscaledDeltaTime * 15f));
-            panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+            currentPosX = Mathf.Lerp(currentPosX, targetPosX, Mathf.Min(1f, Time.unscaledDeltaTime * 16f));
+            panelRoot.anchoredPosition = new Vector2(currentPosX, 0f);
 
             if (!isOpen && Mathf.Abs(currentPosX - HiddenPosX) < 4f)
             {
                 currentPosX = HiddenPosX;
-                panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+                panelRoot.anchoredPosition = new Vector2(currentPosX, 0f);
                 panelRoot.gameObject.SetActive(false);
                 return;
             }
@@ -168,11 +165,18 @@ public class BuildingInfoPanel : MonoBehaviour
 
         if (!isOpen || currentBuilding == null) return;
 
-        // Escape closes panel if no fullscreen modal is open
+        if (pendingDemolishConfirm && Time.unscaledTime >= demolishConfirmExpiresAt)
+        {
+            pendingDemolishConfirm = false;
+            UpdateDemolishButtonText();
+        }
+
         if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame &&
+            !UITheme.WasEscapeConsumedThisFrame &&
             !UITheme.IsTypingInInputField() &&
             (Player_UI.Instance == null || !Player_UI.Instance.IsBlockingModalOpen))
         {
+            UITheme.ConsumeEscapeThisFrame();
             Hide();
             return;
         }
@@ -199,19 +203,21 @@ public class BuildingInfoPanel : MonoBehaviour
             parent = canvas.transform;
         }
 
+        // Stretched vertically between ClockPanel (top -148) and MinimapFrame (bottom +232) -> ZERO overlap on ANY aspect ratio!
         panelRoot = UITheme.CreateRect("BuildingInfoPanel", parent);
-        panelRoot.anchorMin = new Vector2(1f, 1f);
+        panelRoot.anchorMin = new Vector2(1f, 0f);
         panelRoot.anchorMax = new Vector2(1f, 1f);
-        panelRoot.pivot = new Vector2(1f, 1f);
-        panelRoot.sizeDelta = new Vector2(PanelWidth, 720f);
+        panelRoot.pivot = new Vector2(1f, 0.5f);
+        panelRoot.sizeDelta = new Vector2(PanelWidth, -(148f + 232f));
         currentPosX = HiddenPosX;
         targetPosX = HiddenPosX;
-        panelRoot.anchoredPosition = new Vector2(currentPosX, -82f);
+        panelRoot.anchoredPosition = new Vector2(currentPosX, (232f - 148f) * 0.5f);
+        panelRoot.offsetMin = new Vector2(currentPosX - PanelWidth, 232f);
+        panelRoot.offsetMax = new Vector2(currentPosX, -148f);
 
         Image bg = UITheme.ApplyPanelStyle(panelRoot.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         bg.raycastTarget = true;
 
-        // Scrollable inner container so even Barracks never clips on smaller screens!
         RectTransform scrollRT = UITheme.CreateRect("Scroll", panelRoot);
         scrollRT.anchorMin = Vector2.zero;
         scrollRT.anchorMax = Vector2.one;
@@ -219,8 +225,8 @@ public class BuildingInfoPanel : MonoBehaviour
         scrollRT.offsetMax = new Vector2(0f, -10f);
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
-        ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
-        UITheme.ConfigureScrollRect(sr);
+        contentScroll = scrollRT.gameObject.AddComponent<ScrollRect>();
+        UITheme.ConfigureScrollRect(contentScroll);
 
         RectTransform content = UITheme.CreateRect("Content", scrollRT);
         content.anchorMin = new Vector2(0f, 1f);
@@ -230,40 +236,83 @@ public class BuildingInfoPanel : MonoBehaviour
         content.sizeDelta = Vector2.zero;
 
         VerticalLayoutGroup vlg = content.gameObject.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(18, 18, 12, 16);
-        vlg.spacing = 10f;
+        vlg.padding = new RectOffset(16, 16, 10, 14);
+        vlg.spacing = 9f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
 
         content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-        sr.viewport = scrollRT;
-        sr.content = content;
+        contentScroll.viewport = scrollRT;
+        contentScroll.content = content;
 
-        // 1. Header Row
+        // 1. Header Row with Portrait Thumbnail + Title + Sprite Stars + Close
         RectTransform hdrRow = UITheme.CreateRect("HeaderRow", content);
-        hdrRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+        hdrRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 56f;
         HorizontalLayoutGroup hhlg = hdrRow.gameObject.AddComponent<HorizontalLayoutGroup>();
-        hhlg.spacing = 8f;
+        hhlg.spacing = 10f;
+        hhlg.childAlignment = TextAnchor.MiddleLeft;
         hhlg.childControlWidth = true;
         hhlg.childControlHeight = true;
+        hhlg.childForceExpandWidth = false;
+
+        RectTransform portBox = UITheme.CreateRect("PortraitFrame", hdrRow);
+        LayoutElement pLE = portBox.gameObject.AddComponent<LayoutElement>();
+        pLE.preferredWidth = 52f;
+        pLE.minWidth = 52f;
+        pLE.preferredHeight = 52f;
+        UITheme.ApplyPanelStyle(portBox.gameObject, UITheme.PanelBgDeep, UITheme.BorderGoldSoft, true);
+        RectTransform pImgRT = UITheme.CreateRect("Portrait", portBox);
+        pImgRT.anchorMin = Vector2.zero;
+        pImgRT.anchorMax = Vector2.one;
+        pImgRT.offsetMin = new Vector2(4f, 4f);
+        pImgRT.offsetMax = new Vector2(-4f, -4f);
+        portraitImage = pImgRT.gameObject.AddComponent<Image>();
+        portraitImage.preserveAspect = true;
+        portraitImage.raycastTarget = false;
 
         RectTransform titleCol = UITheme.CreateRect("TitleCol", hdrRow);
         titleCol.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
         VerticalLayoutGroup tvlg = titleCol.gameObject.AddComponent<VerticalLayoutGroup>();
+        tvlg.spacing = 2f;
         tvlg.childControlWidth = true;
         tvlg.childControlHeight = true;
 
-        txtName = UITheme.CreateText(titleCol, "Name", "Gebäude", 20f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
-        txtSubtitle = UITheme.CreateText(titleCol, "Sub", "Aktiv", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        RectTransform nameStarRow = UITheme.CreateRect("NameStarRow", titleCol);
+        HorizontalLayoutGroup nshlg = nameStarRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        nshlg.spacing = 6f;
+        nshlg.childAlignment = TextAnchor.MiddleLeft;
+        nshlg.childControlWidth = false;
+        nshlg.childControlHeight = true;
 
-        Button closeBtn = UITheme.CreateButton(hdrRow, "Close", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 15f, Hide);
-        closeBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 34f;
+        txtName = UITheme.CreateText(nameStarRow, "Name", "Gebäude", 18.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        txtName.enableAutoSizing = true;
+        txtName.fontSizeMin = 14f;
+        txtName.fontSizeMax = 18.5f;
+        txtName.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        starStrip = UITheme.CreateRect("Stars", nameStarRow);
+        HorizontalLayoutGroup starHLG = starStrip.gameObject.AddComponent<HorizontalLayoutGroup>();
+        starHLG.spacing = 2f;
+        starHLG.childAlignment = TextAnchor.MiddleRight;
+        starHLG.childControlWidth = false;
+        starHLG.childControlHeight = false;
+        starIcons = new Image[3];
+        for (int i = 0; i < 3; i++)
+            starIcons[i] = UITheme.CreateIcon(starStrip, "Star_" + i, UITheme.GetUiIcon("icon_star_filled"), 15f);
+
+        txtSubtitle = UITheme.CreateText(titleCol, "Sub", "Aktiv", 12.5f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+
+        Button closeBtn = UITheme.CreateButton(hdrRow, "Close", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 14f, Hide);
+        LayoutElement closeLE = closeBtn.gameObject.AddComponent<LayoutElement>();
+        closeLE.preferredWidth = 34f;
+        closeLE.minWidth = 34f;
+        closeLE.preferredHeight = 34f;
 
         // 2. HP Bar + Repair Row
         RectTransform hpRow = UITheme.CreateRect("HPRow", content);
-        hpRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
+        hpRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 30f;
         HorizontalLayoutGroup hphlg = hpRow.gameObject.AddComponent<HorizontalLayoutGroup>();
         hphlg.spacing = 8f;
         hphlg.childControlWidth = true;
@@ -290,8 +339,8 @@ public class BuildingInfoPanel : MonoBehaviour
         txtHP.rectTransform.offsetMin = Vector2.zero;
         txtHP.rectTransform.offsetMax = Vector2.zero;
 
-        btnRepair = UITheme.CreateButton(hpRow, "RepairBtn", "Reparieren", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 12f, OnRepairClicked);
-        btnRepair.gameObject.AddComponent<LayoutElement>().preferredWidth = 126f;
+        btnRepair = UITheme.CreateButton(hpRow, "RepairBtn", "Reparieren", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 11.5f, OnRepairClicked);
+        btnRepair.gameObject.AddComponent<LayoutElement>().preferredWidth = 142f;
         txtRepairLabel = btnRepair.GetComponentInChildren<TextMeshProUGUI>();
 
         // 3. Progress Bar Row
@@ -322,9 +371,9 @@ public class BuildingInfoPanel : MonoBehaviour
         UITheme.ApplyPanelStyle(statsCard.gameObject, UITheme.CardBg, UITheme.BorderSubtle, true);
         VerticalLayoutGroup svlg = statsCard.gameObject.AddComponent<VerticalLayoutGroup>();
         svlg.padding = new RectOffset(12, 12, 10, 10);
-        txtStatsBody = UITheme.CreateText(statsCard, "StatsBody", "", 14f, UITheme.TextPrimary, TextAlignmentOptions.TopLeft);
+        txtStatsBody = UITheme.CreateText(statsCard, "StatsBody", "", 13.5f, UITheme.TextPrimary, TextAlignmentOptions.TopLeft);
 
-        // 5. House Section (Upgrade + Hut Type)
+        // 5. House Section
         RectTransform houseSec = UITheme.CreateRect("HouseSection", content);
         houseSectionGO = houseSec.gameObject;
         VerticalLayoutGroup hvlg = houseSec.gameObject.AddComponent<VerticalLayoutGroup>();
@@ -333,12 +382,12 @@ public class BuildingInfoPanel : MonoBehaviour
         hvlg.childControlHeight = true;
         hvlg.childForceExpandWidth = true;
 
-        btnUpgradeHouse = UITheme.CreateButton(houseSec, "UpgradeHouseBtn", "HAUS AUSBAUEN", UITheme.ButtonGold, UITheme.BorderGold, 14f, OnUpgradeHouseClicked);
-        btnUpgradeHouse.gameObject.AddComponent<LayoutElement>().preferredHeight = 42f;
+        btnUpgradeHouse = UITheme.CreateButton(houseSec, "UpgradeHouseBtn", "HAUS AUSBAUEN", UITheme.ButtonGold, UITheme.BorderGold, 13f, OnUpgradeHouseClicked);
+        btnUpgradeHouse.gameObject.AddComponent<LayoutElement>().preferredHeight = 52f;
         txtUpgradeHouse = btnUpgradeHouse.GetComponentInChildren<TextMeshProUGUI>();
 
-        btnToggleHutType = UITheme.CreateButton(houseSec, "HutTypeBtn", "Modus: Bewohner-Haus", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, OnToggleHutTypeClicked);
-        btnToggleHutType.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+        btnToggleHutType = UITheme.CreateButton(houseSec, "HutTypeBtn", "Modus: Bürger-Haus", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12.5f, OnToggleHutTypeClicked);
+        btnToggleHutType.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
         txtToggleHutType = btnToggleHutType.GetComponentInChildren<TextMeshProUGUI>();
 
         // 6. Production Schedule Section
@@ -350,8 +399,8 @@ public class BuildingInfoPanel : MonoBehaviour
         pvlg.childControlHeight = true;
         pvlg.childForceExpandWidth = true;
 
-        btnSchedule = UITheme.CreateButton(prodSec, "ScheduleBtn", "Arbeitszeit: Nur tagsüber", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, OnCycleScheduleClicked);
-        btnSchedule.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+        btnSchedule = UITheme.CreateButton(prodSec, "ScheduleBtn", "Schichtplan", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12.5f, OnCycleScheduleClicked);
+        btnSchedule.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
         txtSchedule = btnSchedule.GetComponentInChildren<TextMeshProUGUI>();
 
         // 7. Barracks Section
@@ -361,17 +410,17 @@ public class BuildingInfoPanel : MonoBehaviour
 
         // 8. Footer: Pause + Demolish
         RectTransform footerRow = UITheme.CreateRect("FooterActions", content);
-        footerRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+        footerRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 42f;
         HorizontalLayoutGroup fhlg = footerRow.gameObject.AddComponent<HorizontalLayoutGroup>();
         fhlg.spacing = 10f;
         fhlg.childControlWidth = true;
         fhlg.childControlHeight = true;
         fhlg.childForceExpandWidth = true;
 
-        btnPause = UITheme.CreateButton(footerRow, "PauseBtn", "PAUSIEREN", UITheme.AccentAmber, UITheme.BorderGoldSoft, 14f, OnTogglePauseClicked);
+        btnPause = UITheme.CreateButton(footerRow, "PauseBtn", "PAUSIEREN", UITheme.AccentAmber, UITheme.BorderGoldSoft, 13.5f, OnTogglePauseClicked);
         txtPause = btnPause.GetComponentInChildren<TextMeshProUGUI>();
 
-        btnDemolish = UITheme.CreateButton(footerRow, "DemolishBtn", "ABREISSEN", UITheme.ButtonDanger, UITheme.BorderSubtle, 14f, OnDemolishClicked);
+        btnDemolish = UITheme.CreateButton(footerRow, "DemolishBtn", "ABREISSEN", UITheme.ButtonDanger, UITheme.BorderSubtle, 13f, OnDemolishClicked);
         txtDemolish = btnDemolish.GetComponentInChildren<TextMeshProUGUI>();
 
         panelRoot.gameObject.SetActive(false);
@@ -382,16 +431,16 @@ public class BuildingInfoPanel : MonoBehaviour
         RectTransform bSec = UITheme.CreateRect("BarracksSection", parent);
         barracksSectionGO = bSec.gameObject;
         VerticalLayoutGroup bvlg = bSec.gameObject.AddComponent<VerticalLayoutGroup>();
-        bvlg.spacing = 8f;
+        bvlg.spacing = 7f;
         bvlg.childControlWidth = true;
         bvlg.childControlHeight = true;
         bvlg.childForceExpandWidth = true;
 
-        UITheme.CreateText(bSec, "MatHdr", "WAFFENMATERIAL (STÄRKE-MULTIPLIKATOR)", 12f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
+        UITheme.CreateText(bSec, "MatHdr", "WAFFENMATERIAL (STÄRKE-MULTIPLIKATOR)", 11.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
             .gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
 
         RectTransform matRow = UITheme.CreateRect("MatRow", bSec);
-        matRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 34f;
+        matRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
         HorizontalLayoutGroup mhlg = matRow.gameObject.AddComponent<HorizontalLayoutGroup>();
         mhlg.spacing = 6f;
         mhlg.childControlWidth = true;
@@ -399,46 +448,58 @@ public class BuildingInfoPanel : MonoBehaviour
         mhlg.childForceExpandWidth = true;
 
         string[] matLabels = { "Holz 0.8x", "Stein 1.0x", "Gold 1.25x", "Eisen 1.5x" };
+        string[] matResIds = { "holz", "stein", "gold", "eisen" };
         matButtons = new Button[4];
         for (int i = 0; i < 4; i++)
         {
             int idx = i;
-            matButtons[i] = UITheme.CreateButton(matRow, "Mat_" + i, matLabels[i], UITheme.ButtonNeutral, UITheme.BorderSubtle, 11f, () =>
+            Button mb = UITheme.CreateButton(matRow, "Mat_" + i, "", UITheme.ButtonNeutral, UITheme.BorderSubtle, 11f, () =>
             {
                 if (currentBuilding == null) return;
                 currentBuilding.selectedResource = (BuildingInstance.BarracksResource)idx;
                 RefreshAll();
             });
+            HorizontalLayoutGroup bHLG = mb.gameObject.AddComponent<HorizontalLayoutGroup>();
+            bHLG.padding = new RectOffset(4, 4, 2, 2);
+            bHLG.spacing = 4f;
+            bHLG.childAlignment = TextAnchor.MiddleCenter;
+            bHLG.childControlWidth = false;
+            bHLG.childControlHeight = true;
+            UITheme.CreateIcon(mb.transform, "Icon", UITheme.GetResourceIcon(matResIds[i]), 16f);
+            UITheme.CreateText(mb.transform, "Lbl", matLabels[i], 10.5f, UITheme.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
+            matButtons[i] = mb;
         }
 
-        UITheme.CreateText(bSec, "RecruitHdr", "SOLDATEN AUSBILDEN (KONTER-SYSTEM)", 12f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
+        UITheme.CreateText(bSec, "RecruitHdr", "SOLDATEN AUSBILDEN (KONTER-SYSTEM)", 11.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
             .gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
 
         orderButtons = new Button[4];
+        orderLabels = new TextMeshProUGUI[4];
         SoldierType[] types = { SoldierType.Spear, SoldierType.Shield, SoldierType.Sword, SoldierType.Bow };
-        string[] descriptions =
-        {
-            "Speerkämpfer  |  Kontert Schild (+35%)",
-            "Schildträger  |  Tank + Schild, -40% Bogen-Dmg",
-            "Schwertkämpfer  |  Kontert Speer & Gebäude (+35%)",
-            "Bogenschütze  |  Fernkampf, kontert Schwert (+25%)"
-        };
-
         for (int i = 0; i < 4; i++)
         {
             SoldierType st = types[i];
-            Button b = UITheme.CreateButton(bSec, "Order_" + st, descriptions[i], UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 12f, () =>
+            Button b = UITheme.CreateButton(bSec, "Order_" + st, "", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 12f, () =>
             {
-                if (currentBuilding != null && currentBuilding.OrderSoldier(st))
-                {
-                    RefreshAll();
-                }
+                if (currentBuilding != null && currentBuilding.OrderSoldier(st)) RefreshAll();
             });
-            b.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
+            b.gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
+            HorizontalLayoutGroup obHLG = b.gameObject.AddComponent<HorizontalLayoutGroup>();
+            obHLG.padding = new RectOffset(10, 10, 4, 4);
+            obHLG.spacing = 10f;
+            obHLG.childAlignment = TextAnchor.MiddleLeft;
+            obHLG.childControlWidth = true;
+            obHLG.childControlHeight = true;
+            obHLG.childForceExpandWidth = false;
+
+            UITheme.CreateIcon(b.transform, "UnitIcon", UITheme.GetSoldierIcon(st), 30f);
+            TextMeshProUGUI lbl = UITheme.CreateText(b.transform, "Desc", "", 12f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
+            lbl.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
             orderButtons[i] = b;
+            orderLabels[i] = lbl;
         }
 
-        btnAutoRecruit = UITheme.CreateButton(bSec, "AutoRecruitBtn", "Auto-Rekrutierung: AUS", UITheme.ButtonNeutral, UITheme.BorderSubtle, 13f, () =>
+        btnAutoRecruit = UITheme.CreateButton(bSec, "AutoRecruitBtn", "Auto-Rekrutierung: AUS", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12.5f, () =>
         {
             if (currentBuilding == null) return;
             currentBuilding.autoRecruit = !currentBuilding.autoRecruit;
@@ -447,18 +508,57 @@ public class BuildingInfoPanel : MonoBehaviour
         btnAutoRecruit.gameObject.AddComponent<LayoutElement>().preferredHeight = 34f;
         txtAutoRecruit = btnAutoRecruit.GetComponentInChildren<TextMeshProUGUI>();
 
-        txtQueueStatus = UITheme.CreateText(bSec, "QueueStatus", "Warteschlange: Leer", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
-        txtQueueStatus.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
+        // Auto-Recruit unit type selection pills (fixes Spearmen-only lock!)
+        RectTransform autoRow = UITheme.CreateRect("AutoTypesRow", bSec);
+        autoTypeRowGO = autoRow.gameObject;
+        autoRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 30f;
+        HorizontalLayoutGroup athlg = autoRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        athlg.spacing = 5f;
+        athlg.childControlWidth = true;
+        athlg.childControlHeight = true;
+        athlg.childForceExpandWidth = true;
+
+        string[] shortNames = { "Speer", "Schild", "Schwert", "Bogen" };
+        autoTypeButtons = new Button[4];
+        for (int i = 0; i < 4; i++)
+        {
+            int idx = i;
+            autoTypeButtons[i] = UITheme.CreateButton(autoRow, "AutoType_" + i, shortNames[i], UITheme.ButtonNeutral, UITheme.BorderSubtle, 11f, () =>
+            {
+                if (currentBuilding == null) return;
+                if (idx == 0) currentBuilding.spearSelected = !currentBuilding.spearSelected;
+                else if (idx == 1) currentBuilding.shieldSelected = !currentBuilding.shieldSelected;
+                else if (idx == 2) currentBuilding.swordSelected = !currentBuilding.swordSelected;
+                else currentBuilding.bowSelected = !currentBuilding.bowSelected;
+                RefreshAll();
+            });
+        }
+
+        txtQueueStatus = UITheme.CreateText(bSec, "QueueStatus", "Warteschlange: Leer", 12.5f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        txtQueueStatus.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+
+        // Visual Clickable Queue Icon Strip (click any icon to cancel & refund!)
+        queueStrip = UITheme.CreateRect("QueueStrip", bSec);
+        queueStrip.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+        HorizontalLayoutGroup qhlg = queueStrip.gameObject.AddComponent<HorizontalLayoutGroup>();
+        qhlg.spacing = 6f;
+        qhlg.childAlignment = TextAnchor.MiddleLeft;
+        qhlg.childControlWidth = false;
+        qhlg.childControlHeight = false;
 
         btnCancelQueue = UITheme.CreateButton(bSec, "CancelQueueBtn", "Letzten Auftrag abbrechen (Erstattung)", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12f, () =>
         {
-            if (currentBuilding != null && currentBuilding.recruitQueue.Count > 0)
+            if (currentBuilding != null)
             {
-                currentBuilding.CancelQueuedSoldier(currentBuilding.recruitQueue.Count - 1);
+                if (currentBuilding.recruitQueue.Count > 0)
+                    currentBuilding.CancelQueuedSoldier(currentBuilding.recruitQueue.Count - 1);
+                else
+                    currentBuilding.CancelActiveRecruit();
+                lastQueueSignature = -1;
                 RefreshAll();
             }
         });
-        btnCancelQueue.gameObject.AddComponent<LayoutElement>().preferredHeight = 30f;
+        btnCancelQueue.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
     }
 
     // ── Refresh Logic ────────────────────────────────────────────────────────
@@ -470,6 +570,27 @@ public class BuildingInfoPanel : MonoBehaviour
         BuildingData d = b.data;
 
         txtName.text = b.GetDisplayName();
+        if (portraitImage != null)
+        {
+            Sprite spr = SettlementArt.For(d);
+            portraitImage.sprite = spr ?? UITheme.GetUiIcon("icon_house");
+            portraitImage.color = Color.white;
+        }
+
+        // House Tier Sprite Stars
+        bool showStars = b.IsHouse && !b.isPreBuiltLodging && b.IsConstructed();
+        if (starStrip != null) starStrip.gameObject.SetActive(showStars);
+        if (showStars && starIcons != null)
+        {
+            int maxLvl = (d != null && d.sleepCapacity >= 4) ? 2 : 3;
+            Sprite filled = UITheme.GetUiIcon("icon_star_filled");
+            Sprite empty = UITheme.GetUiIcon("icon_star_empty");
+            for (int i = 0; i < starIcons.Length; i++)
+            {
+                starIcons[i].gameObject.SetActive(i < maxLvl);
+                starIcons[i].sprite = i < b.houseLevel ? filled : empty;
+            }
+        }
 
         // HP & Repair
         float hpPct = Mathf.Clamp01((float)b.currentHP / Mathf.Max(1, b.maxHP));
@@ -482,10 +603,20 @@ public class BuildingInfoPanel : MonoBehaviour
         if (canRepair)
         {
             b.GetRepairCost(out int rw, out int rs);
-            txtRepairLabel.text = $"Rep. ({rw} Holz{(rs > 0 ? $", {rs} Stein" : "")})";
-            bool afford = ResourceManager.Instance != null && ResourceManager.Instance.CanAfford(rw, rs, 0, 0);
-            btnRepair.interactable = afford;
-            UITheme.SetButtonBaseColor(btnRepair, afford ? UITheme.ButtonPrimary : UITheme.ButtonDisabled);
+            float cd = b.GetRepairCooldownRemaining();
+            if (cd > 0.1f)
+            {
+                txtRepairLabel.text = $"Rep. ({cd:0.0}s)";
+                btnRepair.interactable = false;
+                UITheme.SetButtonBaseColor(btnRepair, UITheme.ButtonDisabled);
+            }
+            else
+            {
+                txtRepairLabel.text = $"Rep. ({rw}H{(rs > 0 ? $" {rs}S" : "")})";
+                bool afford = ResourceManager.Instance != null && ResourceManager.Instance.CanAfford(rw, rs, 0, 0);
+                btnRepair.interactable = afford;
+                UITheme.SetButtonBaseColor(btnRepair, afford ? UITheme.ButtonPrimary : UITheme.ButtonDisabled);
+            }
         }
 
         // Construction State
@@ -499,7 +630,7 @@ public class BuildingInfoPanel : MonoBehaviour
             progressFill.color = UITheme.AccentBlueHi;
             txtProgressLabel.text = $"Baufortschritt: {Mathf.RoundToInt(b.ConstructionProgress * 100f)}%";
 
-            txtStatsBody.text = "Warte auf Fertigstellung durch Bauarbeiter...";
+            txtStatsBody.text = "Warte auf Fertigstellung durch Bauarbeiter.\nAbbruch erstattet 100% der Baukosten & schützt Vorkommen.";
             houseSectionGO.SetActive(false);
             productionSectionGO.SetActive(false);
             barracksSectionGO.SetActive(false);
@@ -513,10 +644,9 @@ public class BuildingInfoPanel : MonoBehaviour
         if (b.IsHouse)
         {
             int maxLvl = (d != null && d.sleepCapacity >= 4) ? 2 : 3;
-            string tierStars = b.isPreBuiltLodging ? "" : ("  " + BuildTierStars(b.houseLevel, maxLvl));
             txtSubtitle.text = b.isPreBuiltLodging
                 ? "Hauptquartier & Insel-Lager"
-                : $"Wohnhaus Stufe {b.houseLevel}/{maxLvl}{tierStars}  |  {(b.IsProductionPaused ? "Pausiert" : "Aktiv")}";
+                : $"Wohnhaus Stufe {b.houseLevel}/{maxLvl}  ·  {(b.IsProductionPaused ? "Pausiert" : "Aktiv")}";
             txtSubtitle.color = b.IsProductionPaused ? UITheme.TextWarning : UITheme.TextPositive;
 
             bool showGrowth = !b.isPreBuiltLodging;
@@ -531,7 +661,7 @@ public class BuildingInfoPanel : MonoBehaviour
             txtStatsBody.text =
                 $"<b>Schlafplätze:</b> {b.GetSleepingCount()} schlafend ({b.GetReservedCount()}/{b.GetSleepCapacity()} belegt)\n" +
                 $"<b>Bevölkerungs-Bonus:</b> +{b.GetHousePopCapBonus()} Max. Bewohner, +{b.GetHouseSoldierCapBonus()} Soldaten\n" +
-                $"<b>Komfort-Faktor:</b> {b.GetHouseComfortMultiplier():0.00}x  (+{b.GetSleepMoodRecovery() * 60f:0.0} Stimmung/Min Schlaf)\n" +
+                $"<b>Komfort-Faktor:</b> {b.GetHouseComfortMultiplier():0.00}x  (+{b.GetSleepMoodRecovery() * 60f:0.0} Stimmung/Min)\n" +
                 $"<b>Zuwachs gesamt:</b> {b.TotalProduced} neue Bürger";
 
             houseSectionGO.SetActive(!b.isPreBuiltLodging);
@@ -544,14 +674,15 @@ public class BuildingInfoPanel : MonoBehaviour
                     b.GetUpgradeCost(out int uw, out int us, out int ui);
                     string costStr = $"{uw} Holz, {us} Stein" + (ui > 0 ? $", {ui} Eisen" : "");
                     int bedGain = (d != null && d.sleepCapacity >= 4) ? 3 : 2;
-                    txtUpgradeHouse.text = $"AUSBAU ST. {b.houseLevel + 1} (+{bedGain} Betten, +75 HP)  [{costStr}]";
+                    txtUpgradeHouse.text = $"AUSBAU STUFE {b.houseLevel + 1} (+{bedGain} Betten, +75 HP)\n<size=11><color=#FFE299>Kosten: {costStr}</color></size>";
                     bool afford = ResourceManager.Instance != null && ResourceManager.Instance.CanAfford(uw, us, ui, 0);
+                    btnUpgradeHouse.interactable = afford;
                     UITheme.SetButtonBaseColor(btnUpgradeHouse, afford ? UITheme.ButtonGold : UITheme.ButtonDisabled);
                 }
 
                 txtToggleHutType.text = b.isBuilderHut
-                    ? "Ausrichtung: Bauarbeiter-Hütte (Klick zum Wechseln)"
-                    : "Ausrichtung: Bürger-Haus (Klick zum Wechseln)";
+                    ? "Modus: Bauarbeiter-Hütte  (Wechsel → Bürger, 1 Weizen)"
+                    : "Modus: Bürger-Haus  (Wechsel → Bauarbeiter, 1 Weizen)";
             }
 
             productionSectionGO.SetActive(false);
@@ -578,7 +709,7 @@ public class BuildingInfoPanel : MonoBehaviour
             int maxSol = Player_UI.Instance != null ? Player_UI.Instance.GetMaxResource("soldaten") : 5;
             txtStatsBody.text =
                 $"<b>Armee-Kapazität:</b> {curSol} / {maxSol} Soldaten\n" +
-                $"<b>Freie Bewohner zum Ausbilden:</b> {(Player_UI.Instance != null ? Player_UI.Instance.GetResource("dorfbewohner") : 0)}";
+                $"<b>Freie Bewohner:</b> {(Player_UI.Instance != null ? Player_UI.Instance.GetResource("dorfbewohner") : 0)}";
 
             houseSectionGO.SetActive(false);
             productionSectionGO.SetActive(false);
@@ -615,34 +746,36 @@ public class BuildingInfoPanel : MonoBehaviour
             progressRowGO.SetActive(hasProd);
             if (hasProd)
             {
+                string niceRes = UITheme.GetResourceDisplayName(d.productionResourceId);
                 progressFill.fillAmount = b.ProductionProgress;
                 progressFill.color = UITheme.AccentGold;
-                txtProgressLabel.text = $"Produktion ({d.productionResourceId}): {Mathf.RoundToInt(b.ProductionProgress * 100f)}%";
+                txtProgressLabel.text = $"Produktion ({niceRes}): {Mathf.RoundToInt(b.ProductionProgress * 100f)}%";
             }
 
             if (isTower)
             {
                 txtStatsBody.text =
-                    $"<b>Besatzung:</b> {workers} / {needed} Wachen\n" +
-                    $"<b>Reichweite:</b> {d.towerRange:0} Felder  |  <b>Schaden:</b> {d.towerDamage}\n" +
-                    $"<b>Feuerrate:</b> alle {d.towerAttackCooldown:0.0}s (Tag & Nacht aktiv!)";
+                    $"<b>Besatzung:</b> {workers} / {needed} Wache\n" +
+                    $"<b>Reichweite:</b> {d.towerRange:0} Felder  ·  <b>Schaden:</b> {d.towerDamage}\n" +
+                    $"<b>Feuerrate:</b> alle {d.towerAttackCooldown:0.0}s (Tag & Nacht aktiv)";
             }
             else if (isColonyWh)
             {
                 txtStatsBody.text =
                     $"<b>Insel-Kontrollzentrum</b>\n" +
-                    $"Ermöglicht den Bau weiterer Gebäude auf dieser Insel.\n" +
+                    $"Sichert diese Insel und ermöglicht den Bau weiterer Gebäude.\n" +
                     $"<b>Schlafplätze:</b> {b.GetSleepingCount()}/{b.GetSleepCapacity()}";
             }
             else if (hasProd)
             {
+                string niceOut = UITheme.GetResourceDisplayName(d.productionResourceId);
                 int effAmt = Mathf.Max(1, Mathf.RoundToInt(d.productionAmount * b.GetMoodEfficiency()));
                 string consLine = !string.IsNullOrEmpty(d.consumedResourceId) && d.consumedAmount > 0
-                    ? $"\n<b>Verbrauch:</b> {d.consumedAmount} {d.consumedResourceId} / Zyklus"
+                    ? $"\n<b>Verbrauch:</b> {d.consumedAmount} {UITheme.GetResourceDisplayName(d.consumedResourceId)} / Zyklus"
                     : "";
                 txtStatsBody.text =
                     $"<b>Arbeiter:</b> {workers} / {needed}\n" +
-                    $"<b>Ertrag:</b> +{effAmt} {d.productionResourceId} alle {d.productionInterval:0}s ({Mathf.RoundToInt(b.GetMoodEfficiency() * 100f)}% Effizienz){consLine}\n" +
+                    $"<b>Ertrag:</b> +{effAmt} {niceOut} alle {d.productionInterval:0}s ({Mathf.RoundToInt(b.GetMoodEfficiency() * 100f)}%){consLine}\n" +
                     $"<b>Gesamt produziert:</b> {b.TotalProduced}";
             }
             else
@@ -656,9 +789,9 @@ public class BuildingInfoPanel : MonoBehaviour
             {
                 txtSchedule.text = b.currentSchedule switch
                 {
-                    BuildingInstance.ScheduleMode.Continuous => "Schichtplan: 24/7 Dauerbetrieb (erschöpfend)",
-                    BuildingInstance.ScheduleMode.DayOnly    => "Schichtplan: Tagsüber 06:00-19:00 (Standard)",
-                    _                                        => "Schichtplan: Mit Mittagspause (+Stimmung)"
+                    BuildingInstance.ScheduleMode.Continuous => "Schicht: 24/7 Dauerbetrieb (erschöpfend)",
+                    BuildingInstance.ScheduleMode.DayOnly    => "Schicht: Tagsüber 06:00–19:00 (Standard)",
+                    _                                        => "Schicht: Mit Mittagspause (+Stimmung)"
                 };
             }
             barracksSectionGO.SetActive(false);
@@ -666,7 +799,6 @@ public class BuildingInfoPanel : MonoBehaviour
             btnDemolish.gameObject.SetActive(true);
         }
 
-        // Pause button state
         txtPause.text = b.IsProductionPaused ? "FORTSETZEN" : "PAUSIEREN";
         UITheme.SetButtonBaseColor(btnPause, b.IsProductionPaused ? UITheme.ButtonPrimary : UITheme.AccentAmber);
         UpdateDemolishButtonText();
@@ -694,34 +826,93 @@ public class BuildingInfoPanel : MonoBehaviour
         {
             "Kontert Schild (+35%)",
             "Tank + Schild, -40% Pfeile",
-            "Kontert Speer & Gebäude",
-            "Fernkampf, kontert Schwert"
+            "Kontert Speer & Gebäude (+35%)",
+            "Fernkampf, kontert Schwert (+25%)"
         };
 
         for (int i = 0; i < 4; i++)
         {
             bool canAfford = b.CanAffordSoldier(types[i]);
+            orderButtons[i].interactable = canAfford;
             UITheme.SetButtonBaseColor(orderButtons[i], canAfford ? UITheme.ButtonPrimary : UITheme.ButtonDisabled);
-            TextMeshProUGUI lbl = orderButtons[i].GetComponentInChildren<TextMeshProUGUI>();
-            if (lbl != null)
+            if (orderLabels[i] != null)
             {
-                lbl.text = $"{Soldier.GetGermanTypeName(types[i])} ({costs[i]} {matShort})  -  {counterHints[i]}";
+                orderLabels[i].text = $"<b>{Soldier.GetGermanTypeName(types[i])}</b>  <color=#FFE299>({costs[i]} {matShort})</color>\n<size=10.5><color=#CBD5E1>{counterHints[i]}</color></size>";
             }
         }
 
         txtAutoRecruit.text = b.autoRecruit ? "Auto-Rekrutierung: AN" : "Auto-Rekrutierung: AUS";
         UITheme.SetButtonBaseColor(btnAutoRecruit, b.autoRecruit ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        if (autoTypeRowGO != null) autoTypeRowGO.SetActive(b.autoRecruit);
+        if (b.autoRecruit && autoTypeButtons != null)
+        {
+            bool[] flags = { b.spearSelected, b.shieldSelected, b.swordSelected, b.bowSelected };
+            for (int i = 0; i < 4; i++)
+                UITheme.SetButtonBaseColor(autoTypeButtons[i], flags[i] ? UITheme.ButtonPrimary : UITheme.ButtonNeutral);
+        }
 
         int qCount = b.recruitQueue.Count;
-        txtQueueStatus.text = qCount > 0 ? $"Warteschlange: {qCount} Auftrag/Aufträge" : "Warteschlange: Leer";
-        btnCancelQueue.gameObject.SetActive(qCount > 0);
+        bool hasActive = b.currentRecruitingType.HasValue;
+        txtQueueStatus.text = (hasActive || qCount > 0)
+            ? $"Warteschlange: {(hasActive ? 1 : 0) + qCount} Auftrag/Aufträge  <size=10.5><color=#94A3B8>(Klick = Abbruch)</color></size>"
+            : "Warteschlange: Leer";
+
+        int sig = (hasActive ? ((int)b.currentRecruitingType.Value + 1) * 1000 : 0) + qCount * 17;
+        for (int i = 0; i < Mathf.Min(qCount, 6); i++) sig = sig * 31 + (int)b.recruitQueue[i];
+
+        if (queueStrip != null && sig != lastQueueSignature)
+        {
+            lastQueueSignature = sig;
+            for (int i = queueStrip.childCount - 1; i >= 0; i--) Destroy(queueStrip.GetChild(i).gameObject);
+
+            if (hasActive)
+            {
+                Button activeSlot = UITheme.CreateButton(queueStrip, "ActiveSlot", "", UITheme.ButtonGold, UITheme.BorderGold, 10f, () =>
+                {
+                    if (currentBuilding != null) { currentBuilding.CancelActiveRecruit(); lastQueueSignature = -1; RefreshAll(); }
+                });
+                activeSlot.GetComponent<RectTransform>().sizeDelta = new Vector2(36f, 36f);
+                Image ic = UITheme.CreateIcon(activeSlot.transform, "Icon", UITheme.GetSoldierIcon(b.currentRecruitingType.Value), 26f);
+                ic.rectTransform.anchorMin = ic.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            }
+
+            int shown = Mathf.Min(qCount, 7);
+            for (int i = 0; i < shown; i++)
+            {
+                int slotIdx = i;
+                Button qSlot = UITheme.CreateButton(queueStrip, "QSlot_" + i, "", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 10f, () =>
+                {
+                    if (currentBuilding != null && slotIdx < currentBuilding.recruitQueue.Count)
+                    {
+                        currentBuilding.CancelQueuedSoldier(slotIdx);
+                        lastQueueSignature = -1;
+                        RefreshAll();
+                    }
+                });
+                qSlot.GetComponent<RectTransform>().sizeDelta = new Vector2(36f, 36f);
+                Image ic = UITheme.CreateIcon(qSlot.transform, "Icon", UITheme.GetSoldierIcon(b.recruitQueue[i]), 26f);
+                ic.rectTransform.anchorMin = ic.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
+            }
+            queueStrip.gameObject.SetActive(hasActive || qCount > 0);
+        }
+
+        btnCancelQueue.gameObject.SetActive(hasActive || qCount > 0);
     }
 
     private void UpdateDemolishButtonText()
     {
-        if (txtDemolish == null) return;
-        txtDemolish.text = pendingDemolishConfirm ? "WIRKLICH ABREISSEN?" : "ABREISSEN";
-        UITheme.SetButtonBaseColor(btnDemolish, pendingDemolishConfirm ? UITheme.AccentRedHi : UITheme.ButtonDanger);
+        if (txtDemolish == null || currentBuilding == null) return;
+        if (pendingDemolishConfirm)
+        {
+            txtDemolish.text = "WIRKLICH ABREISSEN?";
+            UITheme.SetButtonBaseColor(btnDemolish, UITheme.AccentRedHi);
+        }
+        else
+        {
+            string refundNote = currentBuilding.IsConstructed() ? " (50%)" : " (100%)";
+            txtDemolish.text = "ABREISSEN" + refundNote;
+            UITheme.SetButtonBaseColor(btnDemolish, UITheme.ButtonDanger);
+        }
     }
 
     // ── Button Callbacks ─────────────────────────────────────────────────────
@@ -765,6 +956,7 @@ public class BuildingInfoPanel : MonoBehaviour
         if (!pendingDemolishConfirm)
         {
             pendingDemolishConfirm = true;
+            demolishConfirmExpiresAt = Time.unscaledTime + 5.0f;
             UpdateDemolishButtonText();
             return;
         }
@@ -772,15 +964,5 @@ public class BuildingInfoPanel : MonoBehaviour
         BuildingInstance toDestroy = currentBuilding;
         Hide();
         toDestroy.Demolish();
-    }
-
-    private static string BuildTierStars(int level, int maxLevel)
-    {
-        string s = "<color=#F5C84B>";
-        for (int i = 0; i < level; i++) s += "[*]";
-        s += "</color><color=#475569>";
-        for (int i = level; i < maxLevel; i++) s += "[ ]";
-        s += "</color>";
-        return s;
     }
 }

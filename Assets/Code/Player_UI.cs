@@ -51,6 +51,7 @@ public class Player_UI : MonoBehaviour
     [SerializeField] private List<MenuCategory> menuCategories = new List<MenuCategory>();
     [SerializeField] private List<MenuItem> menuItems = new List<MenuItem>();
 
+#pragma warning disable 0414
     [Header("Style Settings (Preserved Scene Bindings)")]
     [SerializeField] private Color barColor = new Color(0.08f, 0.10f, 0.14f, 0.95f);
     [SerializeField] private Color slotColor = new Color(0.12f, 0.15f, 0.20f, 0.94f);
@@ -61,6 +62,7 @@ public class Player_UI : MonoBehaviour
     [SerializeField] private float iconSize = 26f;
     [SerializeField] private float borderWidth = 2f;
     [SerializeField] private float slotWidth = 92f;
+#pragma warning restore 0414
 
     // Ordered Canvas Layers (created in Awake() so no other manager ever races for a Canvas!)
     public Canvas HudCanvas { get; private set; }
@@ -71,12 +73,13 @@ public class Player_UI : MonoBehaviour
     public Transform LayerTooltips { get; private set; }
     public Transform LayerToasts { get; private set; }
 
-    public bool IsSubMenuOpen => subMenuRoot != null && subMenuRoot.activeSelf;
+    public bool IsSubMenuOpen => subMenuAnimator != null ? subMenuAnimator.IsShowing : (subMenuRoot != null && subMenuRoot.activeSelf);
     public bool IsBlockingModalOpen =>
-        (statisticsModal != null && statisticsModal.activeSelf) ||
-        (pauseMenuModal != null && pauseMenuModal.activeSelf) ||
-        (gameOverModal != null && gameOverModal.activeSelf) ||
-        (TradingUI.Instance != null && TradingUI.Instance.IsOpen);
+        (statsAnimator != null ? statsAnimator.IsShowing : (statisticsModal != null && statisticsModal.activeSelf)) ||
+        (pauseAnimator != null ? pauseAnimator.IsShowing : (pauseMenuModal != null && pauseMenuModal.activeSelf)) ||
+        (gameOverAnimator != null ? gameOverAnimator.IsShowing : (gameOverModal != null && gameOverModal.activeSelf)) ||
+        (TradingUI.Instance != null && TradingUI.Instance.IsOpen) ||
+        (ShipCargoUI.Instance != null && ShipCargoUI.Instance.IsSubModalOpen);
 
     // Resource state
     private readonly Dictionary<string, int> values = new Dictionary<string, int>();
@@ -140,27 +143,34 @@ public class Player_UI : MonoBehaviour
 
     // Statistics Modal
     private GameObject statisticsModal;
-    internal bool StatisticsOpen => statisticsModal && statisticsModal.activeSelf;
+    internal bool StatisticsOpen => statsAnimator != null ? statsAnimator.IsShowing : (statisticsModal && statisticsModal.activeSelf);
     private UIPanelAnimator statsAnimator;
     private UI_LineChart lineChart;
     private TextMeshProUGUI statsSummaryText;
     private readonly List<Button> statsTabButtons = new List<Button>();
     private int activeStatsTab = 0;
+    private float statsLiveTimer;
 
     // Pause / Settings Modal
     private GameObject pauseMenuModal;
     private UIPanelAnimator pauseAnimator;
+    private Slider masterVolSlider, ambientVolSlider, sfxVolSlider, scrollSpeedSlider;
+    private Button returnMenuBtn;
+    private TextMeshProUGUI returnMenuBtnLabel;
+    private bool pendingReturnMenuConfirm;
 
     // Scoreboard Overlay
     private GameObject scoreboardPanel;
     private RectTransform scoreboardContent;
+    private float scoreboardRefreshTimer;
 
     // Victory / Defeat Modal
     private GameObject gameOverModal;
+    private UIPanelAnimator gameOverAnimator;
     private TextMeshProUGUI gameOverTitle;
     private TextMeshProUGUI gameOverBody;
 
-    // Interactive Minimap
+    // Interactive Minimap + Combat Alert Pings
     private RawImage minimapImage;
     private Texture2D minimapTex;
     private Color32[] minimapPixels;
@@ -170,8 +180,11 @@ public class Player_UI : MonoBehaviour
     private RectTransform minimapRect;
     private float minimapTimer;
     private const int MinimapRes = 128;
+    private readonly List<(Vector2 pos, Color color, float expiresAt)> minimapPings = new List<(Vector2, Color, float)>();
 
     private float buildCardAffordTimer;
+    private float armyLiveRefreshTimer;
+    private BuildingData activePlacementBannerData;
 
     private void Awake()
     {
@@ -242,14 +255,49 @@ public class Player_UI : MonoBehaviour
             }
         }
 
-        // Live affordability tint while build submenu is open
-        if (IsSubMenuOpen)
+        // Live affordability tint while build submenu or placement banner is open
+        if (IsSubMenuOpen || (placementBannerGO != null && placementBannerGO.activeSelf))
         {
             buildCardAffordTimer += Time.unscaledDeltaTime;
             if (buildCardAffordTimer >= 0.35f)
             {
                 buildCardAffordTimer = 0f;
-                RefreshVisibleBuildCardsAffordability();
+                if (IsSubMenuOpen) RefreshVisibleBuildCardsAffordability();
+                if (placementBannerGO != null && placementBannerGO.activeSelf && activePlacementBannerData != null)
+                    PopulateCostIconRow(placementBannerCostRow, activePlacementBannerData, null);
+            }
+        }
+
+        // Live 4Hz Army Command Bar HP & composition refresh
+        if (armyPanelGO != null && armyPanelGO.activeSelf)
+        {
+            armyLiveRefreshTimer += Time.unscaledDeltaTime;
+            if (armyLiveRefreshTimer >= 0.25f)
+            {
+                armyLiveRefreshTimer = 0f;
+                RefreshArmySquadLive();
+            }
+        }
+
+        // Live 1.5s Statistics modal refresh while open
+        if (StatisticsOpen)
+        {
+            statsLiveTimer += Time.unscaledDeltaTime;
+            if (statsLiveTimer >= 1.5f)
+            {
+                statsLiveTimer = 0f;
+                SelectStatsTab(activeStatsTab);
+            }
+        }
+
+        // Live 1Hz Scoreboard refresh while open
+        if (scoreboardPanel != null && scoreboardPanel.activeSelf)
+        {
+            scoreboardRefreshTimer += Time.unscaledDeltaTime;
+            if (scoreboardRefreshTimer >= 1.0f)
+            {
+                scoreboardRefreshTimer = 0f;
+                RefreshScoreboard();
             }
         }
 
@@ -262,41 +310,66 @@ public class Player_UI : MonoBehaviour
         }
     }
 
+    public void TriggerMinimapPing(Vector2 worldPos) => TriggerMinimapPing(worldPos, new Color(1f, 0.25f, 0.25f));
+
+    public void TriggerMinimapPing(Vector2 worldPos, Color color)
+    {
+        minimapPings.Add((worldPos, color, Time.unscaledTime + 5.5f));
+        if (minimapPings.Count > 8) minimapPings.RemoveAt(0);
+    }
+
     private void HandleGlobalShortcuts()
     {
         if (Keyboard.current == null || UITheme.IsTypingInInputField()) return;
 
-        // Tab toggles Scoreboard
-        if (Keyboard.current.tabKey.wasPressedThisFrame)
+        // Tab toggles Scoreboard only when no blocking modal is open
+        if (Keyboard.current.tabKey.wasPressedThisFrame && !IsBlockingModalOpen)
         {
             ToggleScoreboard();
         }
 
-        // Escape layered close: SubMenu -> Modals -> SidePanels -> Pause Menu
-        if (Keyboard.current.escapeKey.wasPressedThisFrame)
+        // Escape layered close with centralized consumption guard (zero double-close races!)
+        if (Keyboard.current.escapeKey.wasPressedThisFrame && !UITheme.WasEscapeConsumedThisFrame)
         {
+            if (gameOverModal != null && gameOverModal.activeSelf) return;
             if (PlacementManager.Instance != null && PlacementManager.Instance.IsPlacing) return;
             if (ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive()) return;
             if (SelectionManager.Instance != null && SelectionManager.Instance.PendingCommandMode != ArmyCommandMode.None) return;
 
             if (IsSubMenuOpen)
             {
+                UITheme.ConsumeEscapeThisFrame();
                 CloseSubMenu();
                 return;
             }
             if (TradingUI.Instance != null && TradingUI.Instance.IsOpen)
             {
+                UITheme.ConsumeEscapeThisFrame();
                 TradingUI.Instance.ClosePanel();
                 return;
             }
-            if (statisticsModal != null && statisticsModal.activeSelf)
+            if (StatisticsOpen)
             {
+                UITheme.ConsumeEscapeThisFrame();
                 CloseStatistics();
+                return;
+            }
+            if (ShipCargoUI.Instance != null && ShipCargoUI.Instance.IsSubModalOpen)
+            {
+                UITheme.ConsumeEscapeThisFrame();
+                ShipCargoUI.Instance.CloseSubModal();
                 return;
             }
             if (BuildingInfoPanel.Instance != null && BuildingInfoPanel.Instance.IsVisible) return;
             if (ShipCargoUI.Instance != null && ShipCargoUI.Instance.IsVisible) return;
+            if (IslandGuide.IsOpen)
+            {
+                UITheme.ConsumeEscapeThisFrame();
+                IslandGuide.HideIfOpen();
+                return;
+            }
 
+            UITheme.ConsumeEscapeThisFrame();
             TogglePauseMenu();
         }
     }
@@ -419,9 +492,19 @@ public class Player_UI : MonoBehaviour
             {
                 item.categoryId = "wasser";
             }
-            else if (item.buildingData.isWarehouseType)
+            else if (item.buildingData.isWarehouseType || item.buildingData.isBarracks || item.buildingData.isDefenseTower)
             {
                 item.categoryId = "andere";
+            }
+            else if (!string.IsNullOrEmpty(item.buildingData.productionResourceId) && item.buildingData.productionAmount > 0 && !item.buildingData.producesVillagers)
+            {
+                // Ensures Viehhof (Meat production) always appears in "Rohstoffe" instead of "Militär & Lager"!
+                item.categoryId = "ressourcen";
+                item.displayName = UITheme.GetLocalizedBuildingName(item.buildingData);
+            }
+            else
+            {
+                item.displayName = UITheme.GetLocalizedBuildingName(item.buildingData);
             }
         }
 
@@ -540,8 +623,7 @@ public class Player_UI : MonoBehaviour
     public Sprite GetIcon(string id)
     {
         if (string.IsNullOrEmpty(id)) return null;
-        if (icons.TryGetValue(id, out Sprite s) && s != null) return s;
-        return null;
+        return ResolveResourceIcon(id);
     }
 
     // ── Top Resource Bar ─────────────────────────────────────────────────────
@@ -554,18 +636,19 @@ public class Player_UI : MonoBehaviour
         bar.anchorMax = new Vector2(1f, 1f);
         bar.pivot = new Vector2(0.5f, 1f);
         bar.anchoredPosition = Vector2.zero;
-        bar.sizeDelta = new Vector2(0f, 60f);
+        bar.sizeDelta = new Vector2(0f, 62f);
 
         Image bg = bar.gameObject.AddComponent<Image>();
         bg.color = UITheme.PanelBgDeep;
 
-        // Bottom gold trim line
+        // Bottom gold trim line (ignoreLayout = true so HLG never crushes it!)
         RectTransform trim = UITheme.CreateRect("GoldTrim", bar);
         trim.anchorMin = new Vector2(0f, 0f);
         trim.anchorMax = new Vector2(1f, 0f);
         trim.pivot = new Vector2(0.5f, 0f);
         trim.anchoredPosition = Vector2.zero;
-        trim.sizeDelta = new Vector2(0f, 2f);
+        trim.sizeDelta = new Vector2(0f, 2.5f);
+        trim.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
         Image trimImg = trim.gameObject.AddComponent<Image>();
         trimImg.color = UITheme.BorderGold;
         trimImg.raycastTarget = false;
@@ -652,7 +735,10 @@ public class Player_UI : MonoBehaviour
         vlg.childControlHeight = true;
         vlg.spacing = 0f;
 
-        TextMeshProUGUI valTxt = UITheme.CreateText(col, "Val", "0", 15f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        TextMeshProUGUI valTxt = UITheme.CreateText(col, "Val", "0", 14.5f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        valTxt.enableAutoSizing = true;
+        valTxt.fontSizeMin = 10.5f;
+        valTxt.fontSizeMax = 14.5f;
         valTxt.textWrappingMode = TextWrappingModes.NoWrap;
         valueTexts[resId] = valTxt;
 
@@ -690,21 +776,11 @@ public class Player_UI : MonoBehaviour
 
     private Sprite ResolveResourceIcon(string id)
     {
+        // Prefer our unified HD Isles-of-Wealth icons first!
+        Sprite hd = UITheme.GetResourceIcon(id);
+        if (hd != null) return hd;
         if (icons.TryGetValue(id, out Sprite s) && s != null) return s;
-        switch (id)
-        {
-            case "holz":         return UITheme.LoadCachedSprite("Wood_Overlay");
-            case "stein":        return UITheme.LoadCachedSprite("Stone_Overlay");
-            case "eisen":        return UITheme.LoadCachedSprite("Iron_Overlay");
-            case "gold":         return UITheme.LoadCachedSprite("Gold_Overlay");
-            case "weizen":       return UITheme.LoadCachedSprite("Wheat_Overlay");
-            case "fleisch":      return UITheme.LoadCachedSprite("Meat_Overlay");
-            case "wüstenfrucht": return UITheme.LoadCachedSprite("Fruit_Overlay");
-            case "stimmung":     return UITheme.LoadCachedSprite("Textures/Gutemood");
-            case "soldaten":     return UITheme.LoadCachedSprite("Textures/schwertkämpfer");
-            case "bevolkerung":  return UITheme.LoadCachedSprite("Textures/dorfbewohner");
-            default:             return null;
-        }
+        return null;
     }
 
     private static Color GetFallbackResourceColor(string id)
@@ -773,14 +849,13 @@ public class Player_UI : MonoBehaviour
             }
             if (slotIcons.TryGetValue("stimmung", out Image moodImg) && moodImg != null)
             {
-                string path = cur >= 60 ? "Textures/Gutemood" : (cur >= 35 ? "Textures/okemood" : "Textures/schlechtemood");
-                Sprite mSpr = UITheme.LoadCachedSprite(path);
+                Sprite mSpr = UITheme.GetMoodIcon(cur);
                 if (mSpr != null) moodImg.sprite = mSpr;
             }
         }
         else
         {
-            valTxt.text = cur.ToString();
+            valTxt.text = UITheme.FormatCompact(cur);
             valTxt.color = UITheme.TextPrimary;
         }
     }
@@ -829,13 +904,16 @@ public class Player_UI : MonoBehaviour
         prodPerMin = 0f;
         consPerMin = 0f;
 
-        // Iterate static BuildingInstance.AllBuildings (ZERO FindObjectsByType allocations!)
+        // Iterate static BuildingInstance.AllBuildings (accounts for DayOnly night pause & missing inputs!)
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (b == null || !b.isLocal || !b.IsConstructed() || b.IsProductionPaused || b.data == null) continue;
             if (b.IsHouse || b.data.isBarracks) continue;
             if (b.GetOperatingWorkerCount() < b.data.workersNeeded) continue;
+            if (!b.IsCurrentlyWorkTime()) continue;
+            if (!string.IsNullOrEmpty(b.data.consumedResourceId) && b.data.consumedAmount > 0 &&
+                GetResource(b.data.consumedResourceId) < b.data.consumedAmount) continue;
 
             float cyclesPerMin = 60f / Mathf.Max(2f, b.data.productionInterval);
             if (b.data.productionResourceId == resourceId && b.data.productionAmount > 0)
@@ -852,15 +930,31 @@ public class Player_UI : MonoBehaviour
             }
         }
 
-        // Local citizen food consumption (uses LOCAL population only!)
-        if (resourceId == "weizen" && VillagerManager.Instance != null)
+        // Local citizen food & luxury consumption (matches VillagerManager accurately!)
+        if (VillagerManager.Instance != null)
         {
             int localPop = VillagerManager.Instance.GetLocalVillagerCount();
             if (localPop > 0)
             {
-                float foodCons = localPop * 0.18f;
-                consPerMin += foodCons;
-                breakdown?.Add($"<color=#F56B6B>-{foodCons:0.0}/m</color> Ernährung ({localPop} Bewohner)");
+                if (resourceId == "weizen")
+                {
+                    float foodCons = localPop * 0.18f;
+                    consPerMin += foodCons;
+                    breakdown?.Add($"<color=#F56B6B>-{foodCons:0.0}/m</color> Ernährung ({localPop} Bürger)");
+                }
+                else if (resourceId == "fleisch" || resourceId == "wüstenfrucht")
+                {
+                    int meat = GetResource("fleisch");
+                    int fruit = GetResource("wüstenfrucht");
+                    bool activeLux = (resourceId == "fleisch" && meat > 0 && meat >= fruit) ||
+                                     (resourceId == "wüstenfrucht" && fruit > 0 && fruit > meat);
+                    if (activeLux)
+                    {
+                        float luxCons = Mathf.Max(1f, Mathf.Ceil(localPop * 0.12f)) * (60f / 40f);
+                        consPerMin += luxCons;
+                        breakdown?.Add($"<color=#F56B6B>-{luxCons:0.0}/m</color> Luxus-Bedarf (+Stimmung)");
+                    }
+                }
             }
         }
     }
@@ -873,16 +967,22 @@ public class Player_UI : MonoBehaviour
         dock.anchorMin = new Vector2(0.5f, 0f);
         dock.anchorMax = new Vector2(0.5f, 0f);
         dock.pivot = new Vector2(0.5f, 0f);
-        dock.anchoredPosition = new Vector2(0f, 14f);
-        dock.sizeDelta = new Vector2(1040f, 64f);
+        dock.anchoredPosition = new Vector2(-18f, 14f);
+        dock.sizeDelta = new Vector2(840f, 60f);
         UITheme.ApplyPanelStyle(dock.gameObject, UITheme.PanelBg, UITheme.BorderGold);
 
         HorizontalLayoutGroup hlg = dock.gameObject.AddComponent<HorizontalLayoutGroup>();
-        hlg.padding = new RectOffset(12, 12, 8, 8);
-        hlg.spacing = 8f;
+        hlg.padding = new RectOffset(10, 10, 8, 8);
+        hlg.spacing = 6f;
+        hlg.childAlignment = TextAnchor.MiddleCenter;
         hlg.childControlWidth = true;
         hlg.childControlHeight = true;
-        hlg.childForceExpandWidth = true;
+        hlg.childForceExpandWidth = false;
+        hlg.childForceExpandHeight = true;
+
+        ContentSizeFitter csf = dock.gameObject.AddComponent<ContentSizeFitter>();
+        csf.horizontalFit = ContentSizeFitter.FitMode.PreferredSize;
+        csf.verticalFit = ContentSizeFitter.FitMode.Unconstrained;
 
         categoryDockButtons.Clear();
         foreach (var cat in menuCategories)
@@ -890,18 +990,60 @@ public class Player_UI : MonoBehaviour
             if (cat == null || string.IsNullOrEmpty(cat.id)) continue;
             string catId = cat.id;
             string label = string.IsNullOrEmpty(cat.displayName) ? cat.id : cat.displayName;
-            Button btn = UITheme.CreateButton(dock, "Cat_" + catId, label.ToUpperInvariant(), UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, () => ToggleBuildCategory(catId));
+            Sprite catIcon = catId switch
+            {
+                "ressourcen" => UITheme.GetUiIcon("icon_wood"),
+                "hauser"     => UITheme.GetUiIcon("icon_house"),
+                "wasser"     => UITheme.GetUiIcon("icon_anchor"),
+                _            => UITheme.GetUiIcon("icon_military")
+            };
+            Button btn = CreateDockIconButton(dock, "Cat_" + catId, label.ToUpperInvariant(), catIcon, UITheme.ButtonNeutral, UITheme.BorderGoldSoft, () => ToggleBuildCategory(catId));
             categoryDockButtons[catId] = btn;
         }
 
-        // Utility buttons on right side of dock
-        UITheme.CreateButton(dock, "MarketBtn", "MARKT", UITheme.ButtonGold, UITheme.BorderGold, 13f, () => TradingUI.Instance?.TogglePanel());
-        UITheme.CreateButton(dock, "StatsBtn", "STATISTIK", UITheme.AccentBlue, UITheme.BorderGoldSoft, 13f, ToggleStatistics);
-        UITheme.CreateButton(dock, "HomeBtn", "HEIMAT", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 13f, () =>
+        // Utility buttons with crisp maritime icons
+        CreateDockIconButton(dock, "MarketBtn", "MARKT", UITheme.GetUiIcon("icon_market"), UITheme.ButtonGold, UITheme.BorderGold, () => TradingUI.Instance?.TogglePanel());
+        CreateDockIconButton(dock, "StatsBtn", "STATISTIK", UITheme.GetUiIcon("icon_stats"), UITheme.AccentBlue, UITheme.BorderGoldSoft, ToggleStatistics);
+        CreateDockIconButton(dock, "HomeBtn", "HEIMAT", UITheme.GetUiIcon("icon_home"), UITheme.ButtonPrimary, UITheme.BorderGoldSoft, () =>
         {
             if (CameraController.Instance != null && GameManager.Instance != null)
                 CameraController.Instance.FocusOnWorldPosition(GameManager.Instance.LocalHomeIslandPos);
         });
+    }
+
+    private Button CreateDockIconButton(Transform parent, string name, string label, Sprite icon, Color baseCol, Color borderCol, UnityEngine.Events.UnityAction onClick)
+    {
+        Button btn = UITheme.CreateButton(parent, name, "", baseCol, borderCol, 12f, onClick);
+
+        // Detach immediately so the empty Label child never participates in HorizontalLayoutGroup on frame 0!
+        Transform defaultLbl = btn.transform.Find("Label");
+        if (defaultLbl != null)
+        {
+            defaultLbl.SetParent(null, false);
+            Destroy(defaultLbl.gameObject);
+        }
+
+        LayoutElement btnLe = btn.gameObject.AddComponent<LayoutElement>();
+        btnLe.minWidth = 92f;
+        btnLe.preferredHeight = 44f;
+
+        HorizontalLayoutGroup hlg = btn.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.padding = new RectOffset(11, 12, 4, 4);
+        hlg.spacing = 6f;
+        hlg.childAlignment = TextAnchor.MiddleCenter;
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
+        hlg.childForceExpandWidth = false;
+        hlg.childForceExpandHeight = false;
+
+        if (icon != null)
+        {
+            UITheme.CreateIcon(btn.transform, "Icon", icon, 20f);
+        }
+
+        TextMeshProUGUI txt = UITheme.CreateText(btn.transform, "Lbl", label, 11.5f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        txt.textWrappingMode = TextWrappingModes.NoWrap;
+        return btn;
     }
 
     private void BuildSubMenu()
@@ -912,7 +1054,7 @@ public class Player_UI : MonoBehaviour
         root.anchorMax = new Vector2(0.5f, 0f);
         root.pivot = new Vector2(0.5f, 0f);
         root.anchoredPosition = new Vector2(0f, 88f);
-        root.sizeDelta = new Vector2(820f, 256f);
+        root.sizeDelta = new Vector2(844f, 304f);
         UITheme.ApplyPanelStyle(root.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         subMenuAnimator = subMenuRoot.AddComponent<UIPanelAnimator>();
 
@@ -932,17 +1074,42 @@ public class Player_UI : MonoBehaviour
         cRT.anchoredPosition = new Vector2(-10f, -8f);
         cRT.sizeDelta = new Vector2(28f, 28f);
 
-        // Scrollable 4-column card grid
+        // Scrollable 4-column card grid + visible golden vertical scrollbar
         RectTransform scrollRT = UITheme.CreateRect("BuildScroll", root);
         scrollRT.anchorMin = Vector2.zero;
         scrollRT.anchorMax = Vector2.one;
         scrollRT.offsetMin = new Vector2(14f, 12f);
-        scrollRT.offsetMax = new Vector2(-14f, -44f);
+        scrollRT.offsetMax = new Vector2(-26f, -44f);
         UITheme.ApplyPanelStyle(scrollRT.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
         UITheme.ConfigureScrollRect(sr);
+
+        // Sleek Vertical Scrollbar on right edge of BuildSubMenu so Row 2 is ALWAYS obvious!
+        RectTransform sbRT = UITheme.CreateRect("BuildScrollbar", root);
+        sbRT.anchorMin = new Vector2(1f, 0f);
+        sbRT.anchorMax = new Vector2(1f, 1f);
+        sbRT.offsetMin = new Vector2(-20f, 14f);
+        sbRT.offsetMax = new Vector2(-10f, -46f);
+        Image sbBg = sbRT.gameObject.AddComponent<Image>();
+        sbBg.color = new Color(0.05f, 0.08f, 0.12f, 0.85f);
+        Scrollbar sb = sbRT.gameObject.AddComponent<Scrollbar>();
+        sb.direction = Scrollbar.Direction.BottomToTop;
+        RectTransform handleArea = UITheme.CreateRect("SlidingArea", sbRT);
+        handleArea.anchorMin = Vector2.zero; handleArea.anchorMax = Vector2.one;
+        handleArea.offsetMin = Vector2.zero; handleArea.offsetMax = Vector2.zero;
+        RectTransform handle = UITheme.CreateRect("Handle", handleArea);
+        handle.anchorMin = Vector2.zero; handle.anchorMax = Vector2.one;
+        handle.offsetMin = Vector2.zero; handle.offsetMax = Vector2.zero;
+        Image hImg = handle.gameObject.AddComponent<Image>();
+        hImg.sprite = UITheme.RoundedSmallSprite;
+        hImg.type = Image.Type.Sliced;
+        hImg.color = UITheme.BorderGold;
+        sb.handleRect = handle;
+        sb.targetGraphic = hImg;
+        sr.verticalScrollbar = sb;
+        sr.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
 
         subMenuGridContent = UITheme.CreateRect("GridContent", scrollRT);
         subMenuGridContent.anchorMin = new Vector2(0f, 1f);
@@ -952,7 +1119,7 @@ public class Player_UI : MonoBehaviour
         subMenuGridContent.sizeDelta = Vector2.zero;
 
         GridLayoutGroup glg = subMenuGridContent.gameObject.AddComponent<GridLayoutGroup>();
-        glg.cellSize = new Vector2(182f, 168f);
+        glg.cellSize = new Vector2(184f, 174f);
         glg.spacing = new Vector2(12f, 12f);
         glg.padding = new RectOffset(14, 14, 12, 12);
         glg.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
@@ -973,12 +1140,15 @@ public class Player_UI : MonoBehaviour
             return;
         }
 
+        // Prevent BuildSubMenu and ArmyCommandBar from ever stacking on top of each other!
+        if (armyPanelGO != null && armyPanelGO.activeSelf)
+            armyPanelGO.SetActive(false);
+
         activeCategoryId = categoryId;
         PopulateBuildCards(categoryId);
         if (subMenuAnimator != null) subMenuAnimator.ShowAnimated();
         else subMenuRoot.SetActive(true);
 
-        // Highlight active dock category
         foreach (var kvp in categoryDockButtons)
         {
             UITheme.SetButtonBaseColor(kvp.Value, kvp.Key == categoryId ? UITheme.ButtonGold : UITheme.ButtonNeutral);
@@ -1167,23 +1337,6 @@ public class Player_UI : MonoBehaviour
         }
     }
 
-    private string FormatCostString(BuildingData d)
-    {
-        List<string> parts = new List<string>();
-        void Add(int cost, string id, string label)
-        {
-            if (cost <= 0) return;
-            bool ok = GetResource(id) >= cost;
-            string col = ok ? "#6FE38B" : "#F56B6B";
-            parts.Add($"<color={col}>{cost} {label}</color>");
-        }
-        Add(d.woodCost, "holz", "Holz");
-        Add(d.stoneCost, "stein", "Stein");
-        Add(d.ironCost, "eisen", "Eisen");
-        Add(d.goldCost, "gold", "Gold");
-        return parts.Count > 0 ? string.Join("  ", parts) : "<color=#6FE38B>Kostenlos</color>";
-    }
-
     private static string GetBuildingShortRoleHint(BuildingData d)
     {
         if (d.isWarehouseType) return "Insel-Kontrolle + Lager";
@@ -1192,7 +1345,7 @@ public class Player_UI : MonoBehaviour
         if (d.placementRule == PlacementRule.Ship) return d.shipData != null && d.shipData.shipType == ShipType.Military ? "Kriegsschiff (Kanonen)" : "Transport- & Handelsschiff";
         if (d.placementRule == PlacementRule.Pier) return "Ziehen im Wasser (Dock)";
         if (d.sleepCapacity > 0 || d.producesVillagers) return $"+{Mathf.Max(2, d.sleepCapacity)} Betten & Zuwachs";
-        if (!string.IsNullOrEmpty(d.productionResourceId)) return $"+{d.productionAmount} {d.productionResourceId} / {d.productionInterval:0}s";
+        if (!string.IsNullOrEmpty(d.productionResourceId)) return $"+{d.productionAmount} {UITheme.GetResourceDisplayName(d.productionResourceId)} / {d.productionInterval:0}s";
         return $"{d.width}x{d.height}";
     }
 
@@ -1256,9 +1409,9 @@ public class Player_UI : MonoBehaviour
         chlg.childForceExpandWidth = true;
 
         btnCmdMove = UITheme.CreateButton(cmdRow, "CmdMove", "BEWEGEN", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginMoveCommand());
-        btnCmdAttack = UITheme.CreateButton(cmdRow, "CmdAttack", "ANGRIFF [A]", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginAttackCommand());
+        btnCmdAttack = UITheme.CreateButton(cmdRow, "CmdAttack", "ANGRIFF [F]", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginAttackCommand());
         btnCmdObserve = UITheme.CreateButton(cmdRow, "CmdObserve", "PATROUILLE", UITheme.AccentBlue, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginObserveCommand());
-        UITheme.CreateButton(cmdRow, "CmdStop", "STOP [S]", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12f, () => SelectionManager.Instance?.StopSelectedSoldiers());
+        UITheme.CreateButton(cmdRow, "CmdStop", "STOP [X]", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12f, () => SelectionManager.Instance?.StopSelectedSoldiers());
 
         // Stance Row
         RectTransform stRow = UITheme.CreateRect("StanceRow", panel);
@@ -1292,44 +1445,64 @@ public class Player_UI : MonoBehaviour
         UITheme.SetButtonBaseColor(btnCmdAttack, mode == ArmyCommandMode.AttackMove ? UITheme.AccentRedHi : UITheme.ButtonDanger);
         UITheme.SetButtonBaseColor(btnCmdObserve, mode == ArmyCommandMode.Observe ? UITheme.AccentBlueHi : UITheme.AccentBlue);
 
-        if (SelectionManager.Instance != null && SelectionManager.Instance.SelectedSoldiers.Count > 0)
+        RefreshArmySquadLive();
+    }
+
+    private void RefreshArmySquadLive()
+    {
+        if (SelectionManager.Instance == null || SelectionManager.Instance.SelectedSoldiers.Count == 0)
         {
-            var sel = SelectionManager.Instance.SelectedSoldiers;
-            SoldierStance st = sel[0].stance;
-            UITheme.SetButtonBaseColor(btnStanceDef, st == SoldierStance.Defensive ? UITheme.ButtonGold : UITheme.ButtonNeutral);
-            UITheme.SetButtonBaseColor(btnStanceAgg, st == SoldierStance.Aggressive ? UITheme.ButtonGold : UITheme.ButtonNeutral);
-            UITheme.SetButtonBaseColor(btnStanceHold, st == SoldierStance.HoldPosition ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+            if (armyPanelGO != null && armyPanelGO.activeSelf) armyPanelGO.SetActive(false);
+            return;
+        }
 
-            int spear = 0, shield = 0, sword = 0, bow = 0;
-            float hpSum = 0f, maxHpSum = 0f;
-            for (int i = 0; i < sel.Count; i++)
+        var sel = SelectionManager.Instance.SelectedSoldiers;
+        Soldier firstValid = null;
+        int spear = 0, shield = 0, sword = 0, bow = 0;
+        float hpSum = 0f, maxHpSum = 0f;
+        bool allSameStance = true;
+
+        for (int i = 0; i < sel.Count; i++)
+        {
+            Soldier s = sel[i];
+            if (s == null || s.IsDead) continue;
+            if (firstValid == null) firstValid = s;
+            else if (s.stance != firstValid.stance) allSameStance = false;
+
+            switch (s.soldierType)
             {
-                Soldier s = sel[i];
-                if (s == null) continue;
-                switch (s.soldierType)
-                {
-                    case SoldierType.Spear: spear++; break;
-                    case SoldierType.Shield: shield++; break;
-                    case SoldierType.Sword: sword++; break;
-                    case SoldierType.Bow: bow++; break;
-                }
-                hpSum += s.currentHealth;
-                maxHpSum += s.maxHealth;
+                case SoldierType.Spear: spear++; break;
+                case SoldierType.Shield: shield++; break;
+                case SoldierType.Sword: sword++; break;
+                case SoldierType.Bow: bow++; break;
             }
+            hpSum += s.currentHealth;
+            maxHpSum += s.maxHealth;
+        }
 
-            List<string> comp = new List<string>();
-            if (spear > 0) comp.Add($"<color=#F2C25C>Speer</color> x{spear}");
-            if (shield > 0) comp.Add($"<color=#64B5F6>Schild</color> x{shield}");
-            if (sword > 0) comp.Add($"<color=#F56B6B>Schwert</color> x{sword}");
-            if (bow > 0) comp.Add($"<color=#6FE38B>Bogen</color> x{bow}");
-            if (armyCompositionText != null) armyCompositionText.text = string.Join("   |   ", comp);
+        if (firstValid == null)
+        {
+            if (armyPanelGO != null) armyPanelGO.SetActive(false);
+            return;
+        }
 
-            if (armySquadHpFill != null)
-            {
-                float avgPct = maxHpSum > 0f ? Mathf.Clamp01(hpSum / maxHpSum) : 1f;
-                armySquadHpFill.fillAmount = avgPct;
-                armySquadHpFill.color = Color.Lerp(UITheme.AccentRedHi, UITheme.AccentGreenHi, avgPct);
-            }
+        SoldierStance st = firstValid.stance;
+        UITheme.SetButtonBaseColor(btnStanceDef, allSameStance && st == SoldierStance.Defensive ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        UITheme.SetButtonBaseColor(btnStanceAgg, allSameStance && st == SoldierStance.Aggressive ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        UITheme.SetButtonBaseColor(btnStanceHold, allSameStance && st == SoldierStance.HoldPosition ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+
+        List<string> comp = new List<string>();
+        if (spear > 0) comp.Add($"<color=#F2C25C>Speer</color> x{spear}");
+        if (shield > 0) comp.Add($"<color=#64B5F6>Schild</color> x{shield}");
+        if (sword > 0) comp.Add($"<color=#F56B6B>Schwert</color> x{sword}");
+        if (bow > 0) comp.Add($"<color=#6FE38B>Bogen</color> x{bow}");
+        if (armyCompositionText != null) armyCompositionText.text = string.Join("   ·   ", comp);
+
+        if (armySquadHpFill != null)
+        {
+            float avgPct = maxHpSum > 0f ? Mathf.Clamp01(hpSum / maxHpSum) : 1f;
+            armySquadHpFill.fillAmount = avgPct;
+            armySquadHpFill.color = Color.Lerp(UITheme.AccentRedHi, UITheme.AccentGreenHi, avgPct);
         }
     }
 
@@ -1390,12 +1563,13 @@ public class Player_UI : MonoBehaviour
     public void ShowPlacementBanner(BuildingData data)
     {
         if (placementBannerGO == null || data == null) return;
-        placementBannerTitle.text = $"BAUEN: {data.buildingName}";
+        activePlacementBannerData = data;
+        placementBannerTitle.text = $"BAUEN: {UITheme.GetLocalizedBuildingName(data)}";
         PopulateCostIconRow(placementBannerCostRow, data, null);
         bool isPier = data.placementRule == PlacementRule.Pier;
         placementBannerHint.text = isPier
-            ? "|  Ziehen im Wasser"
-            : "|  Tippen / LMB: Platzieren  |  [R] Drehen";
+            ? "·  Im Wasser ziehen (Rechtsklick-Ziehen = Kamera)"
+            : "·  LMB: Bauen  ·  [R] Drehen  ·  Rechtsklick = Abbruch";
         if (placementRotateBtnGO != null) placementRotateBtnGO.SetActive(!isPier);
         if (placementConfirmBtnGO != null) placementConfirmBtnGO.SetActive(!isPier);
         placementBannerGO.SetActive(true);
@@ -1403,6 +1577,7 @@ public class Player_UI : MonoBehaviour
 
     public void HidePlacementBanner()
     {
+        activePlacementBannerData = null;
         if (placementBannerGO != null) placementBannerGO.SetActive(false);
     }
 
@@ -1437,9 +1612,18 @@ public class Player_UI : MonoBehaviour
     public void UpdateTooltipHoverPosition(Vector2 screenPos)
     {
         if (tooltipRT == null || !tooltipRT.gameObject.activeSelf) return;
-        float x = Mathf.Clamp(screenPos.x + 14f, 10f, Screen.width - 330f);
-        float y = Mathf.Clamp(screenPos.y - 16f, 160f, Screen.height - 66f);
-        tooltipRT.position = new Vector3(x, y, 0f);
+        RectTransform layerRT = LayerTooltips as RectTransform;
+        if (layerRT == null) return;
+
+        if (RectTransformUtility.ScreenPointToLocalPointInRectangle(layerRT, screenPos, null, out Vector2 localPt))
+        {
+            Rect r = layerRT.rect;
+            float tipW = tooltipRT.rect.width > 10f ? tooltipRT.rect.width : 310f;
+            float tipH = tooltipRT.rect.height > 10f ? tooltipRT.rect.height : 120f;
+            float x = Mathf.Clamp(localPt.x + 16f, r.xMin + 10f, r.xMax - tipW - 10f);
+            float y = Mathf.Clamp(localPt.y - 16f, r.yMin + tipH + 10f, r.yMax - 68f);
+            tooltipRT.anchoredPosition = new Vector2(x, y);
+        }
     }
 
     public void HideTooltip()
@@ -1570,9 +1754,24 @@ public class Player_UI : MonoBehaviour
             {
                 var point = new Vector2(Mathf.Lerp(-half, half, (float)x / (MinimapRes - 1)),
                     Mathf.Lerp(-half, half, (float)y / (MinimapRes - 1)));
-                minimapTerrain[y * MinimapRes + x] = !FogProjector.IsExplored(point)
-                    ? new Color32(14, 19, 28, 255)
-                    : IslandManager.IsLand(point) ? new Color32(74, 118, 68, 255) : new Color32(22, 46, 78, 255);
+                if (!FogProjector.IsExplored(point))
+                {
+                    minimapTerrain[y * MinimapRes + x] = new Color32(13, 19, 29, 255);
+                }
+                else if (IslandManager.IsLake(point))
+                {
+                    minimapTerrain[y * MinimapRes + x] = new Color32(34, 112, 146, 255);
+                }
+                else if (IslandManager.IsLand(point))
+                {
+                    minimapTerrain[y * MinimapRes + x] = IslandManager.IsTerrainBlocked(Vector2Int.RoundToInt(point))
+                        ? new Color32(118, 120, 126, 255)
+                        : new Color32(78, 126, 72, 255);
+                }
+                else
+                {
+                    minimapTerrain[y * MinimapRes + x] = new Color32(20, 48, 82, 255);
+                }
             }
         }
         System.Array.Copy(minimapTerrain, minimapPixels, minimapTerrain.Length);
@@ -1589,13 +1788,32 @@ public class Player_UI : MonoBehaviour
             PlotMinimapDot(b.transform.position, half, c, rad);
         }
 
-        // Draw Soldiers (enemy soldiers ONLY visible when currently inside live vision!)
+        // Draw Ships (friendly + visible enemy fleets!)
+        for (int i = 0; i < Ship.ActiveShips.Count; i++)
+        {
+            Ship ship = Ship.ActiveShips[i];
+            if (ship == null || ship.currentHP <= 0) continue;
+            if (!ship.isLocal && !FogProjector.IsVisible(ship.transform.position)) continue;
+            Color sc = ship.isLocal ? new Color(0.98f, 0.86f, 0.36f) : new Color(1f, 0.38f, 0.28f);
+            PlotMinimapDot(ship.transform.position, half, sc, ship.shipLevel >= 3 ? 2 : 1);
+        }
+
+        // Draw Soldiers (skip embarked invisible units & enemy soldiers outside live sight!)
         for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
             Soldier s = Soldier.ActiveSoldiers[i];
-            if (s == null || s.IsDead) continue;
+            if (s == null || s.IsDead || s.isEmbarked) continue;
             if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(s.Position2D)) continue;
             PlotMinimapDot(s.Position2D, half, s.IsOwnedByLocalPlayer ? Color.white : Color.red, 1);
+        }
+
+        // Draw pulsing combat alert pings!
+        float now = Time.unscaledTime;
+        for (int i = minimapPings.Count - 1; i >= 0; i--)
+        {
+            if (now >= minimapPings[i].expiresAt) { minimapPings.RemoveAt(i); continue; }
+            bool bright = Mathf.FloorToInt(now * 5f) % 2 == 0;
+            if (bright) PlotMinimapDot(minimapPings[i].pos, half, minimapPings[i].color, 3);
         }
 
         // Draw crisp Camera Viewport Frame Rectangle on Minimap!
@@ -1673,16 +1891,21 @@ public class Player_UI : MonoBehaviour
         win.anchorMin = new Vector2(0.5f, 0.5f);
         win.anchorMax = new Vector2(0.5f, 0.5f);
         win.pivot = new Vector2(0.5f, 0.5f);
-        win.sizeDelta = new Vector2(1020f, 650f);
+        win.sizeDelta = new Vector2(1060f, 660f);
         Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         winImg.raycastTarget = true;
+        statsAnimator.windowTarget = win;
 
-        TextMeshProUGUI title = UITheme.CreateText(win, "Title", "WIRTSCHAFTS- & REICHSSTATISTIK", 24f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        Image statsIco = UITheme.CreateIcon(win, "StatsIco", UITheme.GetUiIcon("icon_stats"), 30f);
+        statsIco.rectTransform.anchorMin = new Vector2(0f, 1f); statsIco.rectTransform.anchorMax = new Vector2(0f, 1f);
+        statsIco.rectTransform.pivot = new Vector2(0f, 1f); statsIco.rectTransform.anchoredPosition = new Vector2(24f, -18f);
+
+        TextMeshProUGUI title = UITheme.CreateText(win, "Title", "WIRTSCHAFTS- & REICHSSTATISTIK", 23f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         title.rectTransform.anchorMin = new Vector2(0f, 1f);
         title.rectTransform.anchorMax = new Vector2(0.8f, 1f);
         title.rectTransform.pivot = new Vector2(0f, 1f);
-        title.rectTransform.anchoredPosition = new Vector2(26f, -18f);
-        title.rectTransform.sizeDelta = new Vector2(560f, 34f);
+        title.rectTransform.anchoredPosition = new Vector2(64f, -16f);
+        title.rectTransform.sizeDelta = new Vector2(560f, 36f);
 
         Button closeBtn = UITheme.CreateButton(win, "CloseStats", "X", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 15f, CloseStatistics);
         RectTransform cRT = closeBtn.GetComponent<RectTransform>();
@@ -1692,25 +1915,25 @@ public class Player_UI : MonoBehaviour
         cRT.anchoredPosition = new Vector2(-18f, -16f);
         cRT.sizeDelta = new Vector2(36f, 36f);
 
-        // Tabs row
+        // Tabs row (includes Food income charts too!)
         RectTransform tabRow = UITheme.CreateRect("StatsTabs", win);
         tabRow.anchorMin = new Vector2(0f, 1f);
         tabRow.anchorMax = new Vector2(1f, 1f);
         tabRow.pivot = new Vector2(0.5f, 1f);
         tabRow.anchoredPosition = new Vector2(0f, -66f);
-        tabRow.sizeDelta = new Vector2(-52f, 38f);
+        tabRow.sizeDelta = new Vector2(-48f, 38f);
         HorizontalLayoutGroup thlg = tabRow.gameObject.AddComponent<HorizontalLayoutGroup>();
-        thlg.spacing = 8f;
+        thlg.spacing = 6f;
         thlg.childControlWidth = true;
         thlg.childControlHeight = true;
         thlg.childForceExpandWidth = true;
 
-        string[] tabs = { "Bevölkerung", "Stimmung", "Armee", "Holz/m", "Stein/m", "Eisen/m", "Gold/m" };
+        string[] tabs = { "Bewohner", "Stimmung", "Armee", "Holz/m", "Stein/m", "Eisen/m", "Gold/m", "Weizen/m", "Fleisch/m", "Frucht/m" };
         statsTabButtons.Clear();
         for (int i = 0; i < tabs.Length; i++)
         {
             int idx = i;
-            Button tb = UITheme.CreateButton(tabRow, "Tab_" + idx, tabs[idx], idx == 0 ? UITheme.ButtonGold : UITheme.ButtonNeutral, UITheme.BorderSubtle, 13f, () => SelectStatsTab(idx));
+            Button tb = UITheme.CreateButton(tabRow, "Tab_" + idx, tabs[idx], idx == 0 ? UITheme.ButtonGold : UITheme.ButtonNeutral, UITheme.BorderSubtle, 11.5f, () => SelectStatsTab(idx));
             statsTabButtons.Add(tb);
         }
 
@@ -1791,13 +2014,19 @@ public class Player_UI : MonoBehaviour
             3 => d.woodIncomeHistory,
             4 => d.stoneIncomeHistory,
             5 => d.ironIncomeHistory,
-            _ => d.goldIncomeHistory
+            6 => d.goldIncomeHistory,
+            7 => d.wheatIncomeHistory,
+            8 => d.meatIncomeHistory,
+            _ => d.fruitIncomeHistory
         };
         Color col = idx switch
         {
             0 => UITheme.AccentBlueHi,
             1 => UITheme.AccentGreenHi,
             2 => UITheme.AccentRedHi,
+            7 => new Color(0.96f, 0.84f, 0.32f),
+            8 => new Color(0.95f, 0.48f, 0.44f),
+            9 => new Color(0.94f, 0.48f, 0.78f),
             _ => UITheme.AccentGold
         };
         lineChart.ShowGraph(series, col);
@@ -1822,13 +2051,14 @@ public class Player_UI : MonoBehaviour
         win.anchorMin = new Vector2(0.5f, 0.5f);
         win.anchorMax = new Vector2(0.5f, 0.5f);
         win.pivot = new Vector2(0.5f, 0.5f);
-        win.sizeDelta = new Vector2(560f, 595f);
+        win.sizeDelta = new Vector2(588f, 650f);
         Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         winImg.raycastTarget = true;
+        pauseAnimator.windowTarget = win;
 
         VerticalLayoutGroup vlg = win.gameObject.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(28, 28, 24, 24);
-        vlg.spacing = 12f;
+        vlg.padding = new RectOffset(28, 28, 22, 22);
+        vlg.spacing = 10f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
@@ -1839,18 +2069,16 @@ public class Player_UI : MonoBehaviour
 
         UITheme.CreateDivider(win);
 
-        // Audio Sliders
-        CreateVolumeSliderRow(win, "Gesamtlautstärke", AudioManager.Instance != null ? AudioManager.Instance.MasterVolume : 0.85f,
+        // Audio Sliders (re-synced every time Pause opens!)
+        masterVolSlider = CreateVolumeSliderRow(win, "Gesamtlautstärke", AudioManager.Instance != null ? AudioManager.Instance.MasterVolume : 0.85f,
             v => AudioManager.Instance?.SetVolumes(v, AudioManager.Instance.AmbientVolume, AudioManager.Instance.SfxVolume));
-        CreateVolumeSliderRow(win, "Umgebung / Natur", AudioManager.Instance != null ? AudioManager.Instance.AmbientVolume : 0.65f,
+        ambientVolSlider = CreateVolumeSliderRow(win, "Umgebung / Natur", AudioManager.Instance != null ? AudioManager.Instance.AmbientVolume : 0.65f,
             v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, v, AudioManager.Instance.SfxVolume));
-        CreateVolumeSliderRow(win, "Soundeffekte", AudioManager.Instance != null ? AudioManager.Instance.SfxVolume : 0.90f,
+        sfxVolSlider = CreateVolumeSliderRow(win, "Soundeffekte", AudioManager.Instance != null ? AudioManager.Instance.SfxVolume : 0.90f,
             v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, AudioManager.Instance.AmbientVolume, v));
 
-        // Menu Scroll Speed Setting (persisted & updates all menus live!)
-        CreateScrollSpeedSliderRow(win);
+        scrollSpeedSlider = CreateScrollSpeedSliderRow(win);
 
-        // Schulmodus (Accessibility Dwell-Click) Toggle
         btnSchoolModeToggle = UITheme.CreateButton(win, "SchoolModeToggleBtn", "Schulmodus (Auto-Klick): AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, () =>
         {
             SchoolModeUI.Instance?.Toggle();
@@ -1862,18 +2090,17 @@ public class Player_UI : MonoBehaviour
 
         UITheme.CreateDivider(win);
 
-        // Compact Controls Cheat-Sheet
         RectTransform helpBox = UITheme.CreateRect("ControlsCard", win);
         UITheme.ApplyPanelStyle(helpBox.gameObject, UITheme.CardBg, UITheme.BorderSubtle, true);
         VerticalLayoutGroup hvlg = helpBox.gameObject.AddComponent<VerticalLayoutGroup>();
         hvlg.padding = new RectOffset(14, 14, 10, 10);
         UITheme.CreateText(helpBox, "Controls",
-            "<color=#F2C25C><b>STEUERUNG</b></color>\n" +
-            "• <b>WASD / Rechtsklick ziehen:</b> Kamera bewegen   |   <b>Mausrad:</b> Zoom\n" +
-            "• <b>[Space]:</b> Zur Heimatinsel springen   |   <b>[T]:</b> Spiel-Chat   |   <b>[Tab]:</b> Spielerliste\n" +
-            "• <b>Linksklick / Ziehen:</b> Auswählen (+Shift erweitern, Doppelklick = gleicher Typ)\n" +
-            "• <b>Rechtsklick mit Armee:</b> Bewegen oder Feind/Gebäude angreifen\n" +
-            "• <b>[A]</b> Angriffsmarsch  |  <b>[H]</b> Position halten  |  <b>[S]</b> Stop  |  <b>[Ctrl+1..4]</b> Gruppen",
+            "<color=#F7D77F><b>STEUERUNG</b></color>\n" +
+            "• <b>WASD / Rechtsklick ziehen:</b> Kamera   ·   <b>Mausrad:</b> Zoom\n" +
+            "• <b>[Space]:</b> Heimatinsel   ·   <b>[T]:</b> Chat   ·   <b>[Tab]:</b> Spielerliste\n" +
+            "• <b>Linksklick / Rahmen:</b> Auswählen (+Shift erweitern, Doppelklick = Typ)\n" +
+            "• <b>Rechtsklick (Armee/Schiff/Minimap):</b> Bewegen, Segeln oder Angreifen\n" +
+            "• <b>[F]</b> Angriffsmarsch  ·  <b>[H]</b> Position halten  ·  <b>[X]</b> Stop  ·  <b>[Ctrl+1..4]</b> Gruppen",
             12f, UITheme.TextSecondary, TextAlignmentOptions.TopLeft);
 
         RectTransform sp = UITheme.CreateRect("Spacer", win);
@@ -1882,15 +2109,24 @@ public class Player_UI : MonoBehaviour
         UITheme.CreateButton(win, "ResumeBtn", "WEITERSPIELEN", UITheme.ButtonPrimary, UITheme.BorderGold, 16f, TogglePauseMenu)
             .gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
 
-        UITheme.CreateButton(win, "ReturnMenuBtn", "ZURÜCK ZUM HAUPTMENÜ", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 15f, () =>
+        returnMenuBtn = UITheme.CreateButton(win, "ReturnMenuBtn", "ZURÜCK ZUM HAUPTMENÜ", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 15f, () =>
         {
+            if (!pendingReturnMenuConfirm)
+            {
+                pendingReturnMenuConfirm = true;
+                if (returnMenuBtnLabel != null) returnMenuBtnLabel.text = "WIRKLICH VERLASSEN? (ERNEUT KLICKEN)";
+                UITheme.SetButtonBaseColor(returnMenuBtn, UITheme.AccentRedHi);
+                return;
+            }
             GameManager.Instance?.ReturnToMenu();
-        }).gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+        });
+        returnMenuBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
+        returnMenuBtnLabel = returnMenuBtn.GetComponentInChildren<TextMeshProUGUI>();
 
         pauseMenuModal.SetActive(false);
     }
 
-    private void CreateVolumeSliderRow(Transform parent, string label, float initialVal, System.Action<float> onChanged)
+    private Slider CreateVolumeSliderRow(Transform parent, string label, float initialVal, System.Action<float> onChanged)
     {
         RectTransform row = UITheme.CreateRect("Slider_" + label, parent);
         row.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
@@ -1926,6 +2162,7 @@ public class Player_UI : MonoBehaviour
         fill.offsetMin = Vector2.zero; fill.offsetMax = Vector2.zero;
         Image fillImg = fill.gameObject.AddComponent<Image>();
         fillImg.sprite = UITheme.RoundedSmallSprite;
+        fillImg.type = Image.Type.Sliced;
         fillImg.color = UITheme.AccentGold;
 
         RectTransform handleArea = UITheme.CreateRect("HandleArea", sliderRT);
@@ -1949,9 +2186,10 @@ public class Player_UI : MonoBehaviour
             pctTxt.text = $"{Mathf.RoundToInt(v * 100f)}%";
             onChanged?.Invoke(v);
         });
+        return slider;
     }
 
-    private void CreateScrollSpeedSliderRow(Transform parent)
+    private Slider CreateScrollSpeedSliderRow(Transform parent)
     {
         RectTransform row = UITheme.CreateRect("Slider_ScrollSpeed", parent);
         row.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
@@ -1987,6 +2225,7 @@ public class Player_UI : MonoBehaviour
         fill.offsetMin = Vector2.zero; fill.offsetMax = Vector2.zero;
         Image fillImg = fill.gameObject.AddComponent<Image>();
         fillImg.sprite = UITheme.RoundedSmallSprite;
+        fillImg.type = Image.Type.Sliced;
         fillImg.color = UITheme.AccentBlueHi;
 
         RectTransform handleArea = UITheme.CreateRect("HandleArea", sliderRT);
@@ -2010,15 +2249,27 @@ public class Player_UI : MonoBehaviour
             valTxt.text = $"{v:0.0}x";
             UITheme.SetScrollSensitivity(v);
         });
+        return slider;
     }
 
     public void TogglePauseMenu()
     {
         if (pauseMenuModal == null) return;
-        if (pauseMenuModal.activeSelf) pauseAnimator.HideAnimated();
+        bool open = pauseAnimator != null ? pauseAnimator.IsShowing : pauseMenuModal.activeSelf;
+        if (open) pauseAnimator.HideAnimated();
         else
         {
             CloseAllModalsExcept("pause");
+            pendingReturnMenuConfirm = false;
+            if (returnMenuBtnLabel != null) returnMenuBtnLabel.text = "ZURÜCK ZUM HAUPTMENÜ";
+            if (returnMenuBtn != null) UITheme.SetButtonBaseColor(returnMenuBtn, UITheme.ButtonDanger);
+            if (AudioManager.Instance != null)
+            {
+                if (masterVolSlider != null) masterVolSlider.SetValueWithoutNotify(AudioManager.Instance.MasterVolume);
+                if (ambientVolSlider != null) ambientVolSlider.SetValueWithoutNotify(AudioManager.Instance.AmbientVolume);
+                if (sfxVolSlider != null) sfxVolSlider.SetValueWithoutNotify(AudioManager.Instance.SfxVolume);
+            }
+            if (scrollSpeedSlider != null) scrollSpeedSlider.SetValueWithoutNotify(UITheme.ScrollSensitivity);
             RefreshSchoolModeButtonLabel();
             pauseAnimator.ShowAnimated();
         }
@@ -2043,26 +2294,48 @@ public class Player_UI : MonoBehaviour
         panel.anchorMax = new Vector2(1f, 1f);
         panel.pivot = new Vector2(1f, 1f);
         panel.anchoredPosition = new Vector2(-16f, -150f);
-        panel.sizeDelta = new Vector2(280f, 240f);
+        panel.sizeDelta = new Vector2(296f, 270f);
         UITheme.ApplyPanelStyle(scoreboardPanel, UITheme.PanelBg, UITheme.BorderGold, true);
 
         VerticalLayoutGroup vlg = scoreboardPanel.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(14, 14, 12, 12);
-        vlg.spacing = 8f;
+        vlg.padding = new RectOffset(12, 12, 10, 10);
+        vlg.spacing = 6f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
         vlg.childForceExpandHeight = false;
 
-        UITheme.CreateText(panel, "Title", "SPIELER IM MATCH", 14f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
-            .gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+        RectTransform hdrRow = UITheme.CreateRect("SBHeader", panel);
+        hdrRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 26f;
+        HorizontalLayoutGroup hlg = hdrRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        hlg.childControlWidth = true;
+        hlg.childControlHeight = true;
 
-        scoreboardContent = UITheme.CreateRect("Content", panel);
+        UITheme.CreateText(hdrRow, "Title", "SPIELER IM MATCH", 13.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
+            .gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+        Button closeSB = UITheme.CreateButton(hdrRow, "CloseSB", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 11f, ToggleScoreboard);
+        closeSB.gameObject.AddComponent<LayoutElement>().preferredWidth = 24f;
+
+        RectTransform scrollRT = UITheme.CreateRect("SBScroll", panel);
+        scrollRT.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+        scrollRT.gameObject.AddComponent<RectMask2D>();
+        ScrollRect sr = scrollRT.gameObject.AddComponent<ScrollRect>();
+        UITheme.ConfigureScrollRect(sr);
+
+        scoreboardContent = UITheme.CreateRect("Content", scrollRT);
+        scoreboardContent.anchorMin = new Vector2(0f, 1f);
+        scoreboardContent.anchorMax = new Vector2(1f, 1f);
+        scoreboardContent.pivot = new Vector2(0.5f, 1f);
+        scoreboardContent.anchoredPosition = Vector2.zero;
+        scoreboardContent.sizeDelta = Vector2.zero;
         VerticalLayoutGroup cvlg = scoreboardContent.gameObject.AddComponent<VerticalLayoutGroup>();
-        cvlg.spacing = 6f;
+        cvlg.spacing = 5f;
         cvlg.childControlWidth = true;
         cvlg.childControlHeight = true;
         cvlg.childForceExpandWidth = true;
+        scoreboardContent.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        sr.viewport = scrollRT;
+        sr.content = scoreboardContent;
 
         scoreboardPanel.SetActive(false);
     }
@@ -2081,7 +2354,7 @@ public class Player_UI : MonoBehaviour
         for (int i = scoreboardContent.childCount - 1; i >= 0; i--)
             Destroy(scoreboardContent.GetChild(i).gameObject);
 
-        if (PhotonNetwork.InRoom)
+        if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode)
         {
             foreach (Player p in PhotonNetwork.PlayerList)
             {
@@ -2092,7 +2365,8 @@ public class Player_UI : MonoBehaviour
         else
         {
             AddScoreboardRow(string.IsNullOrEmpty(PhotonNetwork.NickName) ? "Du" : PhotonNetwork.NickName, 1, true, true, CountWarehousesForActor(1));
-            AddScoreboardRow("Dummy-Gegner", 99, false, false, CountWarehousesForActor(99));
+            int enemyCount = CountWarehousesForActor(99);
+            if (enemyCount > 0) AddScoreboardRow("Insel-Gegner", 99, false, false, enemyCount);
         }
     }
 
@@ -2143,32 +2417,50 @@ public class Player_UI : MonoBehaviour
         root.anchorMax = Vector2.one;
         root.offsetMin = Vector2.zero;
         root.offsetMax = Vector2.zero;
-        root.gameObject.AddComponent<Image>().color = new Color(0.02f, 0.03f, 0.05f, 0.84f);
+        root.gameObject.AddComponent<Image>().color = new Color(0.02f, 0.03f, 0.06f, 0.86f);
+        gameOverAnimator = gameOverModal.AddComponent<UIPanelAnimator>();
 
         RectTransform card = UITheme.CreateRect("Card", root);
         card.anchorMin = new Vector2(0.5f, 0.5f);
         card.anchorMax = new Vector2(0.5f, 0.5f);
         card.pivot = new Vector2(0.5f, 0.5f);
-        card.sizeDelta = new Vector2(540f, 320f);
+        card.sizeDelta = new Vector2(580f, 390f);
         UITheme.ApplyPanelStyle(card.gameObject, UITheme.PanelBg, UITheme.BorderGold);
+        gameOverAnimator.windowTarget = card;
 
         VerticalLayoutGroup vlg = card.gameObject.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(32, 32, 28, 28);
-        vlg.spacing = 16f;
+        vlg.padding = new RectOffset(32, 32, 26, 26);
+        vlg.spacing = 14f;
         vlg.childControlWidth = true;
         vlg.childControlHeight = true;
         vlg.childForceExpandWidth = true;
 
-        gameOverTitle = UITheme.CreateText(card, "Title", "SIEG!", 40f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
-        gameOverTitle.gameObject.AddComponent<LayoutElement>().preferredHeight = 52f;
+        gameOverTitle = UITheme.CreateText(card, "Title", "SIEG!", 42f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold);
+        gameOverTitle.gameObject.AddComponent<LayoutElement>().preferredHeight = 56f;
 
-        gameOverBody = UITheme.CreateText(card, "Body", "", 17f, UITheme.TextPrimary, TextAlignmentOptions.Center);
+        UITheme.CreateDivider(card);
+
+        gameOverBody = UITheme.CreateText(card, "Body", "", 16f, UITheme.TextPrimary, TextAlignmentOptions.Center);
         gameOverBody.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
 
-        UITheme.CreateButton(card, "LeaveBtn", "ZURÜCK ZUM HAUPTMENÜ", UITheme.ButtonGold, UITheme.BorderGold, 16f, () =>
+        RectTransform btnRow = UITheme.CreateRect("GameOverBtns", card);
+        btnRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 48f;
+        HorizontalLayoutGroup bhlg = btnRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+        bhlg.spacing = 12f;
+        bhlg.childControlWidth = true;
+        bhlg.childControlHeight = true;
+        bhlg.childForceExpandWidth = true;
+
+        UITheme.CreateButton(btnRow, "ContinueBtn", "WEITERSPIELEN / ZUSCHAUEN", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 14f, () =>
+        {
+            if (gameOverAnimator != null) gameOverAnimator.HideAnimated();
+            else gameOverModal.SetActive(false);
+        });
+
+        UITheme.CreateButton(btnRow, "LeaveBtn", "HAUPTMENÜ", UITheme.ButtonGold, UITheme.BorderGold, 15f, () =>
         {
             GameManager.Instance?.ReturnToMenu();
-        }).gameObject.AddComponent<LayoutElement>().preferredHeight = 48f;
+        });
 
         gameOverModal.SetActive(false);
     }
@@ -2178,18 +2470,35 @@ public class Player_UI : MonoBehaviour
         if (gameOverModal == null) return;
         CloseAllModalsExcept("gameover");
 
-        gameOverTitle.text = victory ? "SIEG!" : "NIEDERLAGE";
+        int buildings = 0;
+        foreach (var b in BuildingInstance.AllBuildings) if (b != null && b.isLocal) buildings++;
+        int ships = 0;
+        foreach (var s in Ship.ActiveShips) if (s != null && s.isLocal) ships++;
+        int islands = WarehouseManager.Instance != null ? WarehouseManager.Instance.GetLocalWarehouseCount() : 0;
+
+        gameOverTitle.text = victory ? "GLORREICHER SIEG!" : "NIEDERLAGE";
         gameOverTitle.color = victory ? UITheme.TextGold : UITheme.AccentRedHi;
-        gameOverBody.text = $"{reason}\n\nErreichter Tag: {(DayNightManager.Instance != null ? DayNightManager.Instance.currentDay : 1)}   |   Bewohner: {GetResource("bevolkerung")}";
-        gameOverModal.SetActive(true);
+        gameOverBody.text =
+            $"{reason}\n\n" +
+            $"<color=#F7D77F>Tag:</color> <b>{(DayNightManager.Instance != null ? DayNightManager.Instance.currentDay : 1)}</b>   ·   " +
+            $"<color=#F7D77F>Bewohner:</color> <b>{GetResource("bevolkerung")}</b>   ·   " +
+            $"<color=#F7D77F>Armee:</color> <b>{GetResource("soldaten")}</b>\n" +
+            $"<color=#F7D77F>Gebäude:</color> <b>{buildings}</b>   ·   " +
+            $"<color=#F7D77F>Schiffe:</color> <b>{ships}</b>   ·   " +
+            $"<color=#F7D77F>Inseln:</color> <b>{islands}</b>";
+        if (gameOverAnimator != null) gameOverAnimator.ShowAnimated();
+        else gameOverModal.SetActive(true);
     }
 
     public void CloseAllModalsExcept(string keep)
     {
+        HideTooltip();
         if (keep != "submenu") CloseSubMenu();
         if (keep != "trading") TradingUI.Instance?.ClosePanel();
         if (keep != "stats") CloseStatistics();
-        if (keep != "pause" && pauseMenuModal != null && pauseMenuModal.activeSelf) pauseAnimator.HideAnimated();
+        if (keep != "shipsub") ShipCargoUI.Instance?.CloseSubModal();
+        if (keep != "pause" && pauseMenuModal != null && (pauseAnimator != null ? pauseAnimator.IsShowing : pauseMenuModal.activeSelf))
+            pauseAnimator.HideAnimated();
     }
 }
 
@@ -2229,27 +2538,64 @@ public class ResourceSlotHoverTrigger : MonoBehaviour, IPointerEnterHandler, IPo
 }
 
 /// <summary>
-/// Allows clicking or dragging anywhere on the Minimap to pan the camera smoothly!
+/// Left-click/drag on Minimap pans camera smoothly; Right-click sends selected soldiers or ship directly!
 /// </summary>
 public class MinimapClickHandler : MonoBehaviour, IPointerDownHandler, IDragHandler
 {
     public RectTransform minimapRect;
 
-    public void OnPointerDown(PointerEventData eventData) => JumpTo(eventData);
-    public void OnDrag(PointerEventData eventData) => JumpTo(eventData);
-
-    private void JumpTo(PointerEventData eventData)
+    public void OnPointerDown(PointerEventData eventData)
     {
-        if (minimapRect == null || CameraController.Instance == null) return;
+        if (!TryGetWorldPos(eventData, out Vector2 worldPos)) return;
+
+        if (eventData.button == PointerEventData.InputButton.Right)
+        {
+            if (SelectionManager.Instance != null && SelectionManager.Instance.SelectedSoldiers.Count > 0)
+            {
+                SelectionManager.Instance.IssueMinimapOrder(worldPos);
+                AudioManager.Instance?.PlaySelectSound();
+                return;
+            }
+            if (ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive())
+            {
+                Ship target = ShipSailingMode.Instance.GetTargetShip();
+                if (target != null)
+                {
+                    Vector2Int cell = BuildingManager.FindNearestWaterCell(BuildingManager.ToGrid(worldPos), 25);
+                    if (BuildingManager.IsNavigableWater(cell))
+                    {
+                        target.MoveTo(new Vector3(cell.x, cell.y, target.transform.position.z));
+                        ShipSailingMode.Instance.DisableSailingMode();
+                        AudioManager.Instance?.PlaySelectSound();
+                    }
+                }
+                return;
+            }
+        }
+
+        CameraController.Instance?.FocusOnWorldPosition(worldPos);
+    }
+
+    public void OnDrag(PointerEventData eventData)
+    {
+        if (eventData.button == PointerEventData.InputButton.Right) return;
+        if (TryGetWorldPos(eventData, out Vector2 worldPos))
+            CameraController.Instance?.FocusOnWorldPosition(worldPos);
+    }
+
+    private bool TryGetWorldPos(PointerEventData eventData, out Vector2 worldPos)
+    {
+        worldPos = Vector2.zero;
+        if (minimapRect == null) return false;
         if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(minimapRect, eventData.position, eventData.pressEventCamera, out Vector2 localPt))
-            return;
+            return false;
 
         Rect r = minimapRect.rect;
         float u = Mathf.Clamp01((localPt.x - r.xMin) / Mathf.Max(1f, r.width));
         float v = Mathf.Clamp01((localPt.y - r.yMin) / Mathf.Max(1f, r.height));
 
         float half = GridManager.Instance != null ? GridManager.Instance.HalfGridSize : 350f;
-        Vector2 worldPos = new Vector2(Mathf.Lerp(-half, half, u), Mathf.Lerp(-half, half, v));
-        CameraController.Instance.FocusOnWorldPosition(worldPos);
+        worldPos = new Vector2(Mathf.Lerp(-half, half, u), Mathf.Lerp(-half, half, v));
+        return true;
     }
 }

@@ -32,4 +32,5 @@ MonoBehaviour:
   consumedAmount: 3
   productionInterval: 60
   producesVillagers: 0
+  maxHP: 160
   ghostColor: {r: 0, g: 1, b: 0, a: 0.5}

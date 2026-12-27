@@ -27,9 +27,10 @@ MonoBehaviour:
   isWorkerHub: 0
   isBarracks: 0
   productionResourceId: gold
-  productionAmount: 2
+  productionAmount: 5
   consumedResourceId: 
   consumedAmount: 0
   productionInterval: 60
   producesVillagers: 0
+  maxHP: 220
   ghostColor: {r: 0, g: 1, b: 0, a: 0.5}

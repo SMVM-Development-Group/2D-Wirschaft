@@ -26,9 +26,7 @@ public sealed partial class Voyage
 
     void SetupSound()
     {
-        float master = Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_Master", 0.85f));
-        ambienceGain = master * Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_Ambient", 0.65f));
-        effectGain = master * Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_SFX", 0.90f));
+        RefreshAudioVolumes();
         waves = AddVoice(Resources.Load<AudioClip>("Sound/surf"));
         shoreBirds = AddVoice(Resources.Load<AudioClip>("Sound/outsideandbird"));
         tap = Resources.Load<AudioClip>("Sound/click");
@@ -41,23 +39,31 @@ public sealed partial class Voyage
         launchVoice = AddVoice();
     }
 
+    internal void RefreshAudioVolumes()
+    {
+        float master = Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_Master", 0.85f));
+        ambienceGain = master * Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_Ambient", 0.65f));
+        effectGain = master * Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_SFX", 0.90f));
+    }
+
     void MixHarbor()
     {
-        if (elapsed >= 4f)
+        if (waves == null || shoreBirds == null) return;
+        if (elapsed >= 2.6f)
         {
             if (waves.isPlaying) waves.Stop();
             if (shoreBirds.isPlaying) shoreBirds.Stop();
             return;
         }
         float gain = ambienceGain * Mathf.SmoothStep(0f, 1f, clock / 1.4f)
-            * (1f - Mathf.SmoothStep(0f, 1f, elapsed / 4f));
+            * (1f - Mathf.SmoothStep(0f, 1f, elapsed / 2.6f));
         waves.volume = gain * Mathf.Lerp(0.13f, 0.085f, travel);
         shoreBirds.volume = gain * Mathf.Lerp(0.65f, 0.38f, travel);
     }
 
     void Sound(AudioSource voice, AudioClip clip, float gain, float pitch)
     {
-        if (!clip || effectGain <= 0f) return;
+        if (!voice || !clip || effectGain <= 0f) return;
         voice.clip = clip;
         voice.volume = effectGain * gain;
         voice.pitch = pitch;
@@ -97,7 +103,7 @@ public sealed partial class Voyage
             case Signal.Ready: Sound(roomVoice, bell, 0.22f, 1.42f); break;
             case Signal.Unready: Sound(roomVoice, wood, 0.36f, 0.94f); break;
             case Signal.Error:
-                buttonVoice.Stop();
+                if (buttonVoice) buttonVoice.Stop();
                 Sound(roomVoice, wood, 0.5f, 0.72f);
                 break;
         }
@@ -110,6 +116,10 @@ public sealed partial class Voyage
 
     internal static void IncomingChat()
     {
-        if (current && current.lobby) current.NotifyCrew(Signal.Chat);
+        if (current && current.lobby)
+        {
+            current.NotifyCrew(Signal.Chat);
+            current.OnIncomingChatMessage();
+        }
     }
 }

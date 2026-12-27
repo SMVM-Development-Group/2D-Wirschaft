@@ -1,66 +1,122 @@
+using System.Collections.Generic;
 using UnityEngine;
+using TMPro;
 
 /// <summary>
-/// Lightweight world-space floating combat text for damage numbers, counter callouts, and heals.
+/// Pooled crisp world-space TextMeshPro SDF floating combat/economy text:
+/// - Sharp dark outline readable over bright desert/snow/plains terrain
+/// - Uses unscaledDeltaTime so numbers stay crisp even at 2x/4x GameSpeed!
+/// - Exponential drag + juicy punch scale pop-in
+/// - Respects Fog of War visibility so unseen fights never leak numbers!
 /// </summary>
 public class FloatingCombatText : MonoBehaviour
 {
-    private TextMesh textMesh;
+    private static readonly Stack<FloatingCombatText> pool = new Stack<FloatingCombatText>(48);
+    private static Transform poolRoot;
+
+    private TextMeshPro tmp;
     private float elapsed;
-    private float lifetime = 0.85f;
+    private float lifetime = 0.88f;
     private Vector3 velocity;
     private Color baseColor;
+    private float targetScale = 1f;
 
-    public static void Spawn(Vector3 worldPos, string text, Color color, float scale = 0.11f)
+    public static void Spawn(Vector3 worldPos, string text, Color color, float scale = 0.11f, bool requireVisibility = true)
     {
         if (string.IsNullOrEmpty(text)) return;
+        if (requireVisibility && !FogProjector.IsVisible(worldPos)) return;
 
-        GameObject go = new GameObject("CombatText");
-        go.transform.position = new Vector3(worldPos.x + Random.Range(-0.22f, 0.22f), worldPos.y + 0.35f, -0.55f);
-        go.transform.localScale = Vector3.one * scale;
-
-        FloatingCombatText fct = go.AddComponent<FloatingCombatText>();
-        fct.Initialize(text, color);
+        FloatingCombatText fct = Acquire();
+        fct.transform.position = new Vector3(
+            worldPos.x + Random.Range(-0.26f, 0.26f),
+            worldPos.y + 0.42f + Random.Range(-0.08f, 0.14f),
+            -0.60f);
+        fct.Initialize(text, color, scale);
     }
 
-    private void Initialize(string text, Color color)
+    private static FloatingCombatText Acquire()
     {
+        while (pool.Count > 0)
+        {
+            FloatingCombatText item = pool.Pop();
+            if (item != null)
+            {
+                item.gameObject.SetActive(true);
+                return item;
+            }
+        }
+
+        if (poolRoot == null)
+        {
+            GameObject root = new GameObject("FloatingCombatText_Pool");
+            poolRoot = root.transform;
+        }
+
+        GameObject go = new GameObject("CombatText");
+        go.transform.SetParent(poolRoot, false);
+        FloatingCombatText fct = go.AddComponent<FloatingCombatText>();
+        fct.SetupRenderer();
+        return fct;
+    }
+
+    private void SetupRenderer()
+    {
+        tmp = gameObject.AddComponent<TextMeshPro>();
+        tmp.alignment = TextAlignmentOptions.Center;
+        tmp.fontStyle = FontStyles.Bold;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        tmp.fontSize = 4.2f;
+        tmp.outlineWidth = 0.24f;
+        tmp.outlineColor = new Color32(14, 10, 8, 235);
+        tmp.sortingOrder = 65;
+        RectTransform rt = tmp.rectTransform;
+        rt.sizeDelta = new Vector2(6f, 1.4f);
+    }
+
+    private void Initialize(string text, Color color, float scale)
+    {
+        if (tmp == null) SetupRenderer();
+        elapsed = 0f;
         baseColor = color;
-        velocity = new Vector3(Random.Range(-0.35f, 0.35f), 1.35f, 0f);
+        targetScale = Mathf.Clamp(scale / 0.11f, 0.72f, 1.55f);
+        velocity = new Vector3(Random.Range(-0.36f, 0.36f), 1.48f, 0f);
 
-        textMesh = gameObject.AddComponent<TextMesh>();
-        textMesh.text = text;
-        textMesh.fontSize = 36;
-        textMesh.fontStyle = FontStyle.Bold;
-        textMesh.alignment = TextAlignment.Center;
-        textMesh.anchor = TextAnchor.MiddleCenter;
-        textMesh.color = color;
-
-        MeshRenderer mr = GetComponent<MeshRenderer>();
-        if (mr != null) mr.sortingOrder = 60;
+        tmp.text = text;
+        tmp.color = color;
+        transform.localScale = Vector3.one * (targetScale * 0.65f);
     }
 
     private void Update()
     {
-        elapsed += Time.deltaTime;
+        float dt = Mathf.Min(Time.unscaledDeltaTime, 0.05f);
+        elapsed += dt;
         if (elapsed >= lifetime)
         {
-            Destroy(gameObject);
+            gameObject.SetActive(false);
+            if (pool.Count < 80) pool.Push(this);
+            else Destroy(gameObject);
             return;
         }
 
-        transform.position += velocity * Time.deltaTime;
-        velocity.y *= (1f - Time.deltaTime * 1.6f);
+        transform.position += velocity * dt;
+        velocity.y *= Mathf.Exp(-1.9f * dt);
 
-        float alpha = elapsed < lifetime * 0.55f
+        // Juicy punch pop-in during first 0.14s
+        float popT = Mathf.Clamp01(elapsed / 0.14f);
+        float sc = popT < 0.65f
+            ? Mathf.Lerp(0.65f, 1.18f, popT / 0.65f)
+            : Mathf.Lerp(1.18f, 1.0f, (popT - 0.65f) / 0.35f);
+        transform.localScale = Vector3.one * (targetScale * sc);
+
+        float alpha = elapsed < lifetime * 0.58f
             ? 1f
-            : Mathf.Lerp(1f, 0f, (elapsed - lifetime * 0.55f) / (lifetime * 0.45f));
+            : Mathf.Lerp(1f, 0f, (elapsed - lifetime * 0.58f) / (lifetime * 0.42f));
 
-        if (textMesh != null)
+        if (tmp != null)
         {
             Color c = baseColor;
             c.a = alpha;
-            textMesh.color = c;
+            tmp.color = c;
         }
     }
 }

@@ -230,6 +230,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         steg.Initialize(new Vector3(grid.x, grid.y, -0.22f));
         occupiedBuildingCells.Add(grid);
         if (!isLocal) FogMemory.Add(go);
+        else CombatVFX.SpawnPlacementBurst(new Vector3(grid.x, grid.y, 0f), isWater: true);
         return true;
     }
 
@@ -365,12 +366,13 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         if (name == "Lagerhaus") return GetOrCreateColonyWarehouseData();
         if (name == "Hauptlager") return GetOrCreateMainWarehouseData();
 
-        BuildingData[] allData = Resources.FindObjectsOfTypeAll<BuildingData>();
-        foreach (var d in allData)
-            if (d != null && d.buildingName == name) return d;
-
+        // Always prefer canonical Resources/BuildingData assets FIRST (prevents legacy ship prefab desync!)
         BuildingData[] resourceData = Resources.LoadAll<BuildingData>("BuildingData");
         foreach (var d in resourceData)
+            if (d != null && d.buildingName == name) return d;
+
+        BuildingData[] allData = Resources.FindObjectsOfTypeAll<BuildingData>();
+        foreach (var d in allData)
             if (d != null && d.buildingName == name) return d;
 
         return null;
@@ -386,7 +388,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             runtimeMainWarehouseData.width = 3;
             runtimeMainWarehouseData.height = 3;
             runtimeMainWarehouseData.buildTime = 1f;
-            runtimeMainWarehouseData.sleepCapacity = 6;
+            runtimeMainWarehouseData.sleepCapacity = 10;
             runtimeMainWarehouseData.maxHP = 2000;
             runtimeMainWarehouseData.isWarehouseType = true;
             runtimeMainWarehouseData.fogRevealRadius = 16f;
@@ -519,7 +521,9 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             warehouse.maxHealth = data.maxHP > 0 ? data.maxHP : 1200;
             warehouse.currentHealth = warehouse.maxHealth;
             warehouse.storageCapacity = 100;
-            WarehouseManager.Instance?.RegisterWarehouse(warehouse);
+            // Only register colony warehouse ownership once constructed (prevents 0% blueprint exploit!)
+            if (startConstructed)
+                WarehouseManager.Instance?.RegisterWarehouse(warehouse);
         }
 
         if (data.placementRule == PlacementRule.Pier)
@@ -555,12 +559,22 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             int lvl = shComp != null ? shComp.shipLevel : 1;
             revealRad = lvl >= 3 ? 12f : (lvl == 2 ? 10f : 9f);
         }
-        else if (data.isDefenseTower) revealRad = 14f;
-        else if (data.isWarehouseType) revealRad = 15f;
+        else if (data.isDefenseTower) revealRad = data.fogRevealRadius > 0f ? data.fogRevealRadius : 20f;
+        else if (data.isWarehouseType) revealRad = data.fogRevealRadius > 0f ? data.fogRevealRadius : 15f;
         else revealRad = Mathf.Clamp(data.fogRevealRadius > 0f ? data.fogRevealRadius : 7f, 5f, 12f);
 
         FogRevealer revealer = UITheme.GetOrAdd<FogRevealer>(building);
-        revealer.Configure(resolvedLocal, revealRad);
+        // Disable BEFORE Configure on unbuilt blueprints so 0% blueprints NEVER scout Fog of War!
+        if (!startConstructed)
+        {
+            revealer.enabled = false;
+            revealer.radius = revealRad;
+            revealer.isLocalPlayer = resolvedLocal;
+        }
+        else
+        {
+            revealer.Configure(resolvedLocal, revealRad);
+        }
 
         if (!resolvedLocal)
         {
@@ -568,6 +582,11 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
 
         instance.ApplyOwnerVisualTint();
+        instance.PlayPlacementBounce();
+        if (resolvedLocal)
+        {
+            CombatVFX.SpawnPlacementBurst(position, data.placementRule == PlacementRule.Ship || data.placementRule == PlacementRule.WaterOnly);
+        }
         RegisterOccupancy(position, occupiedWidth, occupiedHeight);
         return instance;
     }
@@ -671,8 +690,11 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         Vector2Int startGrid = ToGrid(start);
         Vector2Int destGrid = ToGrid(destination);
 
+        if (!IsWalkable(startGrid)) startGrid = FindNearestWalkableCell(startGrid, 2);
+        if (!IsWalkable(destGrid)) destGrid = FindNearestWalkableCell(destGrid, 2);
+
         if (!IsWalkable(startGrid) || !IsWalkable(destGrid)) return empty;
-        if (startGrid == destGrid) { empty.Add(destination); return empty; }
+        if (startGrid == destGrid) { empty.Add(new Vector2(destGrid.x, destGrid.y)); return empty; }
 
         MinHeap frontier = new MinHeap();
         frontier.Push(startGrid, 0f);
@@ -716,6 +738,24 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     }
 
     public static bool IsNavigableWater(Vector2 pos) => IsNavigableWater(ToGrid(pos));
+
+    public static Vector2Int FindNearestWalkableCell(Vector2Int from, int maxRadius = 4)
+    {
+        if (IsWalkable(from)) return from;
+        for (int r = 1; r <= maxRadius; r++)
+        {
+            for (int dx = -r; dx <= r; dx++)
+            {
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                    Vector2Int n = new Vector2Int(from.x + dx, from.y + dy);
+                    if (IsWalkable(n)) return n;
+                }
+            }
+        }
+        return from;
+    }
 
     /// <summary>
     /// BFS to snap a land or pier coordinate to the nearest reachable open water cell!

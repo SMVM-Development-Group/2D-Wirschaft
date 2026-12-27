@@ -92,11 +92,11 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         PhotonNetwork.IsMessageQueueRunning = true;
 
         EnsureRequiredManagers();
-        ApplyLobbyGameSpeed();
         ParseIslandAssignments();
 
         if (Voyage.Loading)
         {
+            Time.timeScale = 1f;
             LocalIslandIndex = GetIslandIndexForActor(NetEvents.LocalActorNumber);
             PhotonNetwork.IsMessageQueueRunning = false;
             try { yield return IslandManager.Instance.GenerateSteps(); }
@@ -109,6 +109,10 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         Voyage.Spawned();
         UpdateStatusText();
         TryBuildGameChatUI();
+
+        // Apply lobby GameSpeed only once the voyage intro transition has finished
+        while (Voyage.Loading) yield return null;
+        ApplyLobbyGameSpeed();
     }
 
     private void LateUpdate()
@@ -135,6 +139,16 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         if (!chatBuilt) TryBuildGameChatUI();
 
+        // Escape closes open in-game chat first
+        if (!Voyage.Loading && chatPanelRoot != null && chatPanelRoot.gameObject.activeSelf &&
+            !UITheme.WasEscapeConsumedThisFrame && Keyboard.current != null &&
+            Keyboard.current.escapeKey.wasPressedThisFrame)
+        {
+            UITheme.ConsumeEscapeThisFrame();
+            CloseChatPanel();
+            return;
+        }
+
         // Toggle chat with T ONLY when not typing in any input field and no modal is open
         if (!Voyage.Loading && Keyboard.current != null &&
             Keyboard.current.tKey.wasPressedThisFrame &&
@@ -144,8 +158,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             ToggleChatPanel();
         }
 
-        // Periodic victory/defeat check
-        if (!IsMatchEnded)
+        // Periodic victory/defeat check (never during loading screen)
+        if (!IsMatchEnded && !Voyage.Loading)
         {
             matchEndCheckTimer += Time.unscaledDeltaTime;
             if (matchEndCheckTimer >= 2.0f)
@@ -312,14 +326,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             mainCam.transform.rotation = Quaternion.identity;
         }
 
-        // Determine if this client is a genuine late-joiner (match already running > 5s)
+        // Determine if this client is a genuine late-joiner (match already running > 12s)
         bool isLateJoiner = false;
         if (PhotonNetwork.InRoom && !PhotonNetwork.IsMasterClient &&
             PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.GameStartTime, out object startTimeObj))
         {
             double startTime = System.Convert.ToDouble(startTimeObj);
             double elapsed = PhotonNetwork.Time - startTime;
-            if (elapsed > 5.0) isLateJoiner = true;
+            if (elapsed > 12.0) isLateJoiner = true;
         }
 
         // Spawn main warehouses for all current players (using deterministic ActorNumber -> IslandIndex!)
@@ -376,13 +390,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             foreach (Vector2Int cell in islandCells)
             {
                 FogProjector.RegisterSingleCell(cell);
-                // Add tight 3-tile coastal margin around shore cells only (fast!)
+                // Reveal a generous 8.5-tile coastal sea margin around the home island so the bright
+                // painterly turquoise ocean & wave crests are immediately visible around your shores!
                 if (!IslandManager.IsLand(new Vector2(cell.x + 1, cell.y)) ||
                     !IslandManager.IsLand(new Vector2(cell.x - 1, cell.y)) ||
                     !IslandManager.IsLand(new Vector2(cell.x, cell.y + 1)) ||
                     !IslandManager.IsLand(new Vector2(cell.x, cell.y - 1)))
                 {
-                    FogProjector.RegisterExploration(new Vector2(cell.x, cell.y), 3.2f);
+                    FogProjector.RegisterExploration(new Vector2(cell.x, cell.y), 8.5f);
                 }
             }
         }
@@ -403,16 +418,39 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         BuildingData woodData = BuildingManager.Instance.GetBuildingDataByName("Holzhütte");
         if (woodData != null)
         {
-            Vector2 buildPos = dummyPos + new Vector2(0f, 4f);
-            if (IslandManager.IsLand(buildPos))
+            Vector2 buildPos = FindSafeDummyCell(dummyPos + new Vector2(0f, 4f));
+            if (IslandManager.IsLand(buildPos) && !IslandManager.IsTerrainBlocked(Vector2Int.RoundToInt(buildPos)) && !BuildingManager.IsOccupied(buildPos))
             {
                 BuildingManager.Instance.SpawnBuilding(woodData, buildPos, false, 0, -1, -1, dummyActor, 990001, true);
             }
         }
 
-        // Spawn 2 dummy guard soldiers near dummy warehouse so solo players can test combat!
-        SpawnSoldierFromNetwork(990101, SoldierType.Spear, WeaponMaterial.Wood, dummyActor, dummyPos + new Vector2(-3f, -2f));
-        SpawnSoldierFromNetwork(990102, SoldierType.Sword, WeaponMaterial.Wood, dummyActor, dummyPos + new Vector2(3f, -2f));
+        // Spawn 2 dummy guard soldiers near dummy warehouse on guaranteed walkable tiles
+        Vector2 guard1 = FindSafeDummyCell(dummyPos + new Vector2(-3f, -2f));
+        Vector2 guard2 = FindSafeDummyCell(dummyPos + new Vector2(3f, -2f));
+        SpawnSoldierFromNetwork(990101, SoldierType.Spear, WeaponMaterial.Wood, dummyActor, guard1);
+        SpawnSoldierFromNetwork(990102, SoldierType.Sword, WeaponMaterial.Wood, dummyActor, guard2);
+    }
+
+    private static Vector2 FindSafeDummyCell(Vector2 preferred)
+    {
+        Vector2Int p = BuildingManager.ToGrid(preferred);
+        if (IslandManager.IsLand(p) && !IslandManager.IsTerrainBlocked(p) && !BuildingManager.IsOccupied(p))
+            return new Vector2(p.x, p.y);
+        for (int r = 1; r <= 6; r++)
+        {
+            for (int dx = -r; dx <= r; dx++)
+            {
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                    Vector2Int c = new Vector2Int(p.x + dx, p.y + dy);
+                    if (IslandManager.IsLand(c) && !IslandManager.IsTerrainBlocked(c) && !BuildingManager.IsOccupied(c))
+                        return new Vector2(c.x, c.y);
+                }
+            }
+        }
+        return preferred;
     }
 
     private void BroadcastLocalPopulation()
@@ -703,6 +741,11 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         bool isCannon = data.Length >= 5 && System.Convert.ToBoolean(data[4]);
         bool isFireBolt = data.Length >= 6 && System.Convert.ToBoolean(data[5]);
         ArrowProjectile.SpawnVisualOnly(from, to, isCannon, isFireBolt);
+        if (FogProjector.IsVisible(from) || FogProjector.IsVisible(to))
+        {
+            if (isCannon) AudioManager.Instance?.PlayCannonSound(from);
+            else AudioManager.Instance?.PlayBowSound(from);
+        }
     }
 
     private void ReceiveSoldierHeal(object[] data)
@@ -969,8 +1012,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                     bData, new Vector2(x, y), ownerActor == localActor, rot, w, h, ownerActor, netId, constructed);
                 if (bi != null)
                 {
-                    bi.currentHP = Mathf.Clamp(hp, 1, bi.maxHP);
+                    // Apply house upgrade FIRST so maxHP includes the upgrade bonus before clamping HP!
                     if (lvl > 1) bi.ApplyNetworkUpgrade(lvl);
+                    bi.currentHP = Mathf.Clamp(hp, 1, bi.maxHP);
                     bi.UpdateHealthBar();
                 }
             }
@@ -1041,9 +1085,21 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 BuildingInstance mbi = BuildingInstance.FindByNetId(mNetId);
                 if (mbi != null)
                 {
+                    bool newLocal = mOwner == localActor;
                     mbi.ownerActorNumber = mOwner;
-                    mbi.isLocal = mOwner == localActor;
+                    mbi.isLocal = newLocal;
                     mbi.currentHP = Mathf.Clamp(mHp, 1, mbi.maxHP);
+                    Warehouse wh = mbi.GetComponent<Warehouse>();
+                    if (wh != null)
+                    {
+                        wh.currentHealth = mbi.currentHP;
+                        wh.SetOwner(newLocal, mOwner);
+                    }
+                    FogRevealer fr = mbi.GetComponent<FogRevealer>();
+                    if (fr != null) fr.Configure(newLocal, fr.radius > 0f ? fr.radius : 16f);
+                    FogMemory fm = mbi.GetComponent<FogMemory>();
+                    if (newLocal && fm != null) Destroy(fm);
+                    else if (!newLocal && fm == null) FogMemory.Add(mbi.gameObject);
                     mbi.ApplyOwnerVisualTint();
                     mbi.UpdateHealthBar();
                 }
@@ -1186,12 +1242,12 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
         chatBuilt = true;
 
-        // Chat Panel (Bottom-Left)
+        // Chat Panel (Bottom-Left, safely above BottomCommandDock on all resolutions!)
         chatPanelRoot = UITheme.CreateRect("GameChatPanel", hudParent);
         chatPanelRoot.anchorMin = new Vector2(0f, 0f);
         chatPanelRoot.anchorMax = new Vector2(0f, 0f);
         chatPanelRoot.pivot = new Vector2(0f, 0f);
-        chatPanelRoot.anchoredPosition = new Vector2(16f, 16f);
+        chatPanelRoot.anchoredPosition = new Vector2(16f, 84f);
         chatPanelRoot.sizeDelta = new Vector2(390f, 250f);
         UITheme.ApplyPanelStyle(chatPanelRoot.gameObject, UITheme.PanelBg, UITheme.BorderGoldSoft);
 
@@ -1328,12 +1384,13 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     private void SubmitChatInput()
     {
         if (chatInputField == null) return;
-        string msg = chatInputField.text.Trim();
+        string msg = LobbyManager.SanitizeRichText(chatInputField.text.Trim());
         if (string.IsNullOrEmpty(msg)) return;
 
         int actor = NetEvents.LocalActorNumber;
         string hex = PlayerColorUtility.GetHexForActor(actor, true);
-        string sender = string.IsNullOrEmpty(PhotonNetwork.NickName) ? $"Spieler {actor}" : PhotonNetwork.NickName;
+        string rawName = string.IsNullOrEmpty(PhotonNetwork.NickName) ? $"Spieler {actor}" : PhotonNetwork.NickName;
+        string sender = LobbyManager.SanitizeRichText(rawName);
         string formatted = $"<color=#{hex}><b>{sender}:</b></color> {msg}";
 
         if (PhotonNetwork.InRoom)

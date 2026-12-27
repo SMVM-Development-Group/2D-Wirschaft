@@ -21,6 +21,7 @@ public class VillagerManager : MonoBehaviour
 
     private readonly List<Villager> activeVillagers = new List<Villager>();
     private readonly List<BuildingInstance> pendingBuildings = new List<BuildingInstance>();
+    private readonly List<Villager> workerCandidatesScratch = new List<Villager>(16);
 
     public IReadOnlyList<Villager> ActiveVillagers => activeVillagers;
 
@@ -28,6 +29,7 @@ public class VillagerManager : MonoBehaviour
     private float luxuryConsumptionAccum;
     private float hudRefreshTimer;
     private float alertTimer;
+    private float workerAssignTimer;
     private float cachedFoodMoodEffect;
 
     private void Awake()
@@ -55,7 +57,12 @@ public class VillagerManager : MonoBehaviour
     {
         activeVillagers.RemoveAll(v => v == null);
 
-        TryAssignWorkers();
+        workerAssignTimer += Time.deltaTime;
+        if (workerAssignTimer >= 0.45f)
+        {
+            workerAssignTimer = 0f;
+            TryAssignWorkers();
+        }
         UpdateFoodAndMood();
 
         hudRefreshTimer += Time.unscaledDeltaTime;
@@ -158,6 +165,21 @@ public class VillagerManager : MonoBehaviour
                 return c;
             }
         }
+        // Deterministic concentric ring fallback (never spawns villagers in lakes/mountains/water!)
+        Vector2Int origin = BuildingManager.ToGrid(center);
+        for (int r = 1; r <= 12; r++)
+        {
+            for (int dx = -r; dx <= r; dx++)
+            {
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                    Vector2Int cell = new Vector2Int(origin.x + dx, origin.y + dy);
+                    if (IslandManager.IsLand(cell) && !BuildingManager.IsOccupied(cell))
+                        return new Vector2(cell.x, cell.y);
+                }
+            }
+        }
         return center + new Vector2(2f, -2f);
     }
 
@@ -217,26 +239,32 @@ public class VillagerManager : MonoBehaviour
             int targetIsland = ResolveBuildingIslandId(b);
             Vector2 accessPos = b.GetNearestWalkableAccessPoint(b.transform.position);
 
-            // Gather all free local workers (preferring same island), sorted closest first,
-            // so one unreachable worker NEVER blocks other reachable workers from building ships!
-            List<Villager> candidates = new List<Villager>();
+            // Gather all free local workers on the same island (including workers standing on piers!)
+            workerCandidatesScratch.Clear();
             for (int w = 0; w < activeVillagers.Count; w++)
             {
                 Villager v = activeVillagers[w];
                 if (v == null || !v.isLocal || v.role != Villager.Role.Worker || v.IsBusy()) continue;
-                if (targetIsland >= 0 && IslandManager.GetIslandIdAt(v.transform.position) != targetIsland) continue;
-                candidates.Add(v);
+                if (targetIsland >= 0 && ResolveEntityIslandId(v.transform.position) != targetIsland) continue;
+                workerCandidatesScratch.Add(v);
             }
 
-            candidates.Sort((a, c) =>
+            workerCandidatesScratch.Sort((a, c) =>
                 Vector2.SqrMagnitude((Vector2)a.transform.position - accessPos)
                     .CompareTo(Vector2.SqrMagnitude((Vector2)c.transform.position - accessPos)));
 
-            for (int cIdx = 0; cIdx < candidates.Count && b.NeedsMoreWorkers(); cIdx++)
+            for (int cIdx = 0; cIdx < workerCandidatesScratch.Count && b.NeedsMoreWorkers(); cIdx++)
             {
-                candidates[cIdx].AssignToBuild(b);
+                workerCandidatesScratch[cIdx].AssignToBuild(b);
             }
         }
+    }
+
+    private static int ResolveEntityIslandId(Vector2 pos)
+    {
+        int direct = IslandManager.GetIslandIdAt(pos);
+        if (direct >= 0) return direct;
+        return BuildingManager.GetPierConnectedIslandId(BuildingManager.ToGrid(pos));
     }
 
     private static int ResolveBuildingIslandId(BuildingInstance b)
@@ -257,7 +285,8 @@ public class VillagerManager : MonoBehaviour
 
     public Villager GetAvailableVillager(Vector2 nearPos, bool preferSameIsland = true)
     {
-        int targetIsland = preferSameIsland ? IslandManager.GetIslandIdAt(nearPos) : -1;
+        int targetIsland = preferSameIsland ? ResolveEntityIslandId(nearPos) : -1;
+        bool useDist = nearPos != Vector2.zero;
         Villager best = null;
         float bestDist = float.MaxValue;
 
@@ -265,9 +294,9 @@ public class VillagerManager : MonoBehaviour
         {
             Villager v = activeVillagers[i];
             if (v == null || !v.isLocal || v.role != Villager.Role.Villager || v.IsBusy()) continue;
-            if (targetIsland >= 0 && IslandManager.GetIslandIdAt(v.transform.position) != targetIsland) continue;
+            if (targetIsland >= 0 && ResolveEntityIslandId(v.transform.position) != targetIsland) continue;
 
-            float d = preferSameIsland ? Vector2.Distance(v.transform.position, nearPos) : 0f;
+            float d = useDist ? Vector2.Distance(v.transform.position, nearPos) : 0f;
             if (d < bestDist)
             {
                 bestDist = d;
@@ -281,7 +310,8 @@ public class VillagerManager : MonoBehaviour
 
     public Villager GetAvailableWorker(Vector2 nearPos, bool preferSameIsland = true)
     {
-        int targetIsland = preferSameIsland ? IslandManager.GetIslandIdAt(nearPos) : -1;
+        int targetIsland = preferSameIsland ? ResolveEntityIslandId(nearPos) : -1;
+        bool useDist = nearPos != Vector2.zero;
         Villager best = null;
         float bestDist = float.MaxValue;
 
@@ -289,9 +319,9 @@ public class VillagerManager : MonoBehaviour
         {
             Villager v = activeVillagers[i];
             if (v == null || !v.isLocal || v.role != Villager.Role.Worker || v.IsBusy()) continue;
-            if (targetIsland >= 0 && IslandManager.GetIslandIdAt(v.transform.position) != targetIsland) continue;
+            if (targetIsland >= 0 && ResolveEntityIslandId(v.transform.position) != targetIsland) continue;
 
-            float d = preferSameIsland ? Vector2.Distance(v.transform.position, nearPos) : 0f;
+            float d = useDist ? Vector2.Distance(v.transform.position, nearPos) : 0f;
             if (d < bestDist)
             {
                 bestDist = d;
@@ -340,10 +370,12 @@ public class VillagerManager : MonoBehaviour
         int curWheat = Player_UI.Instance.GetResource("weizen");
         int curMeat = Player_UI.Instance.GetResource("fleisch");
         int curFruit = Player_UI.Instance.GetResource("wüstenfrucht");
+        bool hadMeat = curMeat > 0;
+        bool hadFruit = curFruit > 0;
 
         // Luxury food consumption (Meat / Fruit) boosts mood!
         float luxuryPerSec = (localPop * 0.10f) / 60f;
-        if (curMeat > 0 || curFruit > 0)
+        if (hadMeat || hadFruit)
         {
             luxuryConsumptionAccum += luxuryPerSec * Time.deltaTime;
             if (luxuryConsumptionAccum >= 1f)
@@ -359,8 +391,8 @@ public class VillagerManager : MonoBehaviour
         if (curWheat <= 0) foodEffect -= 0.12f;
         else if (curWheat >= localPop) foodEffect += 0.04f;
 
-        if (curMeat > 0) foodEffect += 0.04f;
-        if (curFruit > 0) foodEffect += 0.03f;
+        if (hadMeat) foodEffect += 0.04f;
+        if (hadFruit) foodEffect += 0.03f;
 
         cachedFoodMoodEffect = foodEffect;
     }

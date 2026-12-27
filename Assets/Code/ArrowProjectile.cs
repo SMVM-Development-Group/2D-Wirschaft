@@ -17,6 +17,10 @@ public class ArrowProjectile : MonoBehaviour
     private bool isFireBolt;
     private float trailTimer;
     private Action onImpact;
+    private SpriteRenderer mainSr;
+    private SpriteRenderer shadowSr;
+    private Transform shadowTrans;
+    private Vector3 baseScale;
 
     public static void Spawn(Vector3 from, Vector3 to)
     {
@@ -57,31 +61,47 @@ public class ArrowProjectile : MonoBehaviour
         duration = Mathf.Clamp(dist / speed, 0.08f, 1.35f);
         arcHeight = Mathf.Clamp(dist * (isCannon ? 0.18f : 0.11f), 0.15f, 2.4f);
 
-        SpriteRenderer sr = gameObject.AddComponent<SpriteRenderer>();
-        sr.sortingOrder = 35;
+        mainSr = gameObject.AddComponent<SpriteRenderer>();
+        mainSr.sortingOrder = 35;
 
         if (isCannon)
         {
             Sprite spr = CombatVFX.LoadVfxSprite("cannonball_proj");
-            sr.sprite = spr != null ? spr : UITheme.CircleSprite;
-            sr.color = Color.white;
-            transform.localScale = new Vector3(0.55f, 0.55f, 1f);
+            mainSr.sprite = spr != null ? spr : UITheme.CircleSprite;
+            mainSr.color = Color.white;
+            baseScale = new Vector3(0.55f, 0.55f, 1f);
             CombatVFX.SpawnCannonMuzzleFlash(from, to);
         }
         else if (isFireBolt)
         {
             Sprite spr = CombatVFX.LoadVfxSprite("firebolt_proj");
-            sr.sprite = spr != null ? spr : UITheme.CircleSprite;
-            sr.color = Color.white;
-            transform.localScale = new Vector3(1.15f, 1.15f, 1f);
+            mainSr.sprite = spr != null ? spr : UITheme.CircleSprite;
+            mainSr.color = Color.white;
+            baseScale = new Vector3(1.15f, 1.15f, 1f);
         }
         else
         {
             Sprite spr = CombatVFX.LoadVfxSprite("arrow_proj");
-            sr.sprite = spr != null ? spr : UITheme.CircleSprite;
-            sr.color = Color.white;
-            transform.localScale = new Vector3(1.05f, 1.05f, 1f);
+            mainSr.sprite = spr != null ? spr : UITheme.CircleSprite;
+            mainSr.color = Color.white;
+            baseScale = new Vector3(1.05f, 1.05f, 1f);
         }
+        transform.localScale = baseScale;
+
+        // Ground shadow follows linear path beneath the arced projectile!
+        GameObject shadowGO = new GameObject("ProjShadow");
+        shadowTrans = shadowGO.transform;
+        shadowTrans.position = new Vector3(startPos.x, startPos.y, -0.20f);
+        shadowTrans.localScale = isCannon ? new Vector3(0.45f, 0.24f, 1f) : new Vector3(0.32f, 0.14f, 1f);
+        shadowSr = shadowGO.AddComponent<SpriteRenderer>();
+        shadowSr.sprite = UITheme.CircleSprite;
+        shadowSr.color = new Color(0.02f, 0.03f, 0.05f, 0.38f);
+        shadowSr.sortingOrder = 19;
+
+        // Respect Fog of War immediately on spawn
+        bool visible = FogProjector.IsVisible(startPos);
+        mainSr.enabled = visible;
+        shadowSr.enabled = visible;
 
         // Initial orientation toward target
         Vector2 initDir = (Vector2)(targetPos - startPos);
@@ -89,6 +109,11 @@ public class ArrowProjectile : MonoBehaviour
         {
             transform.rotation = Quaternion.Euler(0f, 0f, Mathf.Atan2(initDir.y, initDir.x) * Mathf.Rad2Deg);
         }
+    }
+
+    private void OnDestroy()
+    {
+        if (shadowTrans != null) Destroy(shadowTrans.gameObject);
     }
 
     private void Update()
@@ -117,19 +142,31 @@ public class ArrowProjectile : MonoBehaviour
         }
 
         transform.position = nextPos;
+        // Subtle 2.5D height swell at arc apex
+        transform.localScale = baseScale * (1f + arc * 0.12f);
+
+        bool visible = FogProjector.IsVisible(linear);
+        if (mainSr != null && mainSr.enabled != visible) mainSr.enabled = visible;
+        if (shadowTrans != null)
+        {
+            shadowTrans.position = new Vector3(linear.x, linear.y, -0.20f);
+            if (shadowSr != null && shadowSr.enabled != visible) shadowSr.enabled = visible;
+        }
 
         // Live motion trail puffs!
         trailTimer -= Time.deltaTime;
         if (trailTimer <= 0f)
         {
             trailTimer = isCannonball ? 0.045f : (isFireBolt ? 0.055f : 0.08f);
-            CombatVFX.SpawnTrailPuff(nextPos, isCannonball, isFireBolt);
+            if (visible) CombatVFX.SpawnTrailPuff(nextPos, isCannonball, isFireBolt);
         }
 
         if (t >= 1f)
         {
             if (isCannonball)
                 CombatVFX.SpawnCannonExplosion(targetPos);
+            else if (!IslandManager.IsLand(targetPos))
+                CombatVFX.SpawnWaterSplash(targetPos, 0.72f);
             else
                 CombatVFX.SpawnArrowImpact(targetPos, isFireBolt);
 

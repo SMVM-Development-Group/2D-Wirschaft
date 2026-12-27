@@ -2,14 +2,15 @@ Shader "Custom/CloudFogShader"
 {
     Properties
     {
-        _MainTex ("Cloud Texture (Fog1)", 2D) = "white" {}
-        _DetailTex ("Detail Texture (Fog2)", 2D) = "white" {}
+        _MainTex ("Cloud Texture (Unused Legacy)", 2D) = "white" {}
+        _DetailTex ("Detail Texture (Unused Legacy)", 2D) = "white" {}
         _MaskTex ("Current Visibility Mask", 2D) = "white" {}
         _ExploredTex ("Explored Mask", 2D) = "black" {}
-        _CloudColor ("Cloud Color", Color) = (0.9, 0.9, 0.9, 1)
-        _ShroudColor ("Shroud Color", Color) = (0.2, 0.2, 0.2, 0.5)
-        _Speed ("Speed", Float) = 0.05
+        _CloudColor ("Cloud Color", Color) = (0.94, 0.97, 0.99, 1)
+        _ShroudColor ("Shroud Color", Color) = (0.28, 0.52, 0.66, 0.16)
+        _Speed ("Speed", Float) = 0.035
         _Scale ("Scale", Float) = 15.0
+        _MapSize ("Playable Map Size", Float) = 805.0
     }
     SubShader
     {
@@ -24,64 +25,119 @@ Shader "Custom/CloudFogShader"
             #pragma fragment frag
             #include "UnityCG.cginc"
 
-            struct appdata { float4 vertex : POSITION; float2 uv : TEXCOORD0; };
-            struct v2f { float2 uv : TEXCOORD0; float4 vertex : SV_POSITION; };
+            struct appdata
+            {
+                float4 vertex : POSITION;
+                float2 uv : TEXCOORD0;
+            };
 
-            sampler2D _MainTex;
-            sampler2D _DetailTex;
+            struct v2f
+            {
+                float2 worldPos : TEXCOORD0;
+                float2 uv : TEXCOORD1;
+                float4 vertex : SV_POSITION;
+            };
+
             sampler2D _MaskTex;
             sampler2D _ExploredTex;
             fixed4 _CloudColor;
             fixed4 _ShroudColor;
             float _Speed;
             float _Scale;
+            float _MapSize;
+            half4 _DayLightTint;
 
-            v2f vert (appdata v) {
+            float hash21(float2 p)
+            {
+                float3 q = frac(p.xyx * float3(0.1031, 0.1030, 0.0973));
+                q += dot(q, q.yzx + 33.33);
+                return frac((q.x + q.y) * q.z);
+            }
+
+            float vnoise(float2 p)
+            {
+                float2 i = floor(p);
+                float2 f = frac(p);
+                float2 u = f * f * (3.0 - 2.0 * f);
+                float a = hash21(i);
+                float b = hash21(i + float2(1.0, 0.0));
+                float c = hash21(i + float2(0.0, 1.0));
+                float d = hash21(i + float2(1.0, 1.0));
+                return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+            }
+
+            float fbmCloud(float2 p)
+            {
+                float v = 0.0;
+                float a = 0.52;
+                float2x2 rot = float2x2(0.80, 0.60, -0.60, 0.80);
+                v += a * vnoise(p); p = mul(rot, p) * 2.02 + float2(17.3, 9.1); a *= 0.50;
+                v += a * vnoise(p); p = mul(rot, p) * 2.04 + float2(5.7, 23.4); a *= 0.50;
+                v += a * vnoise(p); p = mul(rot, p) * 2.01 + float2(13.1, 4.8); a *= 0.50;
+                v += a * vnoise(p);
+                return v;
+            }
+
+            v2f vert (appdata v)
+            {
                 v2f o;
                 o.vertex = UnityObjectToClipPos(v.vertex);
+                float4 wp = mul(unity_ObjectToWorld, v.vertex);
+                o.worldPos = wp.xy;
                 o.uv = v.uv;
                 return o;
             }
 
             fixed4 frag (v2f i) : SV_Target
             {
-                // Sample exploration / visibility masks (naturally smooth due to bilinear filtering)
-                float visible = tex2D(_MaskTex, i.uv).r;
-                float explored = tex2D(_ExploredTex, i.uv).r;
-                
-                float2 uv = i.uv * float2(1,1.41) * max(4,_Scale);
-                float t = _Time.y * min(.018,_Speed);
-                float2 wind = float2(t,t*.36);
-                float2 warp = tex2D(_DetailTex,uv*.69-wind*.31).rg - .5;
-                float2 q = uv + wind + warp*.26;
-                float body = tex2D(_MainTex,q).r;
-                float wisps = tex2D(_DetailTex,q*2.8 - wind*1.6).r;
-                float backlight = tex2D(_MainTex,q + float2(-.018,.024)).r;
-                // The source cloud textures have a narrow midtone range.
-                #ifdef UNITY_COLORSPACE_GAMMA
-                float density = smoothstep(.49,.73,body*.66+wisps*.34);
-                #else
-                float density = smoothstep(.20,.49,body*.66+wisps*.34);
-                #endif
-                float relief = clamp((body-backlight)*1.25,-.2,.22);
-                half3 shadowColor = _CloudColor.rgb * half3(.62,.72,.84);
-                half3 sunlit = _CloudColor.rgb * half3(1.43,1.38,1.29);
-                fixed4 unexploredCol = fixed4(lerp(shadowColor,sunlit,density)+relief*.38,1);
+                // World-space mask lookup lets ONE seamless cloud sheet extend far past map borders
+                float mapSpan = max(100.0, _MapSize);
+                float2 mapUV = (i.worldPos / mapSpan) + 0.5;
+                float inBounds = step(0.0, mapUV.x) * step(mapUV.x, 1.0) *
+                                 step(0.0, mapUV.y) * step(mapUV.y, 1.0);
 
-                // Explored-but-invisible shroud: einmal aufgedeckte Gebiete bleiben
-                // dauerhaft aufgedeckt — KEINE animierten Wolken mehr darueber (die
-                // rollende Wolkendecke sah aus wie frisch zurueckkommender Nebel).
-                // Nur ein leichter, statischer Dunstschleier, damit das Terrain klar
-                // erkennbar ist und sich sichtbar von unexplored unterscheidet.
-                float shroudAlpha = 0.22f;
-                fixed4 shroudCol = fixed4(0.53, 0.65, 0.75, shroudAlpha);
-                
-                // Smooth interpolation between unexplored clouds and explored shroud
-                fixed4 baseCloud = lerp(unexploredCol, shroudCol, saturate(explored));
-                
-                // Smoothly fade out fog to transparent inside the visible sight range
-                fixed4 finalCol = lerp(baseCloud, fixed4(0, 0, 0, 0), saturate(visible));
-                
+                float visible  = tex2D(_MaskTex, saturate(mapUV)).r * inBounds;
+                float explored = tex2D(_ExploredTex, saturate(mapUV)).r * inBounds;
+
+                // Bright, airy, sunlit tropical cumulus clouds (inviting Anno/Settlers feel, zero creepy dark fog!)
+                float t = _Time.y * clamp(_Speed, 0.005, 0.045);
+                float2 wind = float2(t * 0.36, t * 0.14);
+                float2 wp = i.worldPos * 0.020;
+
+                float warpX = fbmCloud(wp * 0.62 - wind * 0.40);
+                float warpY = fbmCloud(wp * 0.62 + float2(31.7, 19.2) - wind * 0.30);
+                float2 q = wp + wind + (float2(warpX, warpY) - 0.5) * 0.95;
+
+                float body = fbmCloud(q);
+                float puffs = vnoise(q * 2.6 - wind * 1.2);
+                float sunSample = fbmCloud(q + float2(-0.20, 0.25));
+
+                float density = smoothstep(0.24, 0.80, body * 0.78 + puffs * 0.22);
+                float relief  = clamp((body - sunSample) * 1.45, -0.14, 0.22);
+
+                // Warm sunlit ivory-white cloud tops over airy pastel sky-turquoise mist (bright even at night!)
+                half3 dayTint = (_DayLightTint.r + _DayLightTint.g + _DayLightTint.b) > 0.01
+                    ? lerp(half3(1, 1, 1), _DayLightTint.rgb, 0.42)
+                    : half3(1, 1, 1);
+
+                half3 mistBase   = half3(0.42, 0.68, 0.79) * dayTint;
+                half3 cloudShade = half3(0.66, 0.82, 0.89) * dayTint;
+                half3 cloudTop   = half3(0.95, 0.97, 0.99) * dayTint;
+
+                half3 cloudRGB = lerp(mistBase, cloudShade, smoothstep(0.08, 0.54, density));
+                cloudRGB = lerp(cloudRGB, cloudTop, smoothstep(0.46, 0.92, density));
+                cloudRGB += relief * half3(0.16, 0.15, 0.12) * dayTint;
+
+                fixed4 unexploredCol = fixed4(cloudRGB, 1.0);
+
+                // Fluffy feathered cloud rim along explored coastline/water edge
+                float edgeSoft = smoothstep(0.0, 0.92, explored + (body - 0.5) * 0.18 * step(0.02, explored));
+
+                // Explored-but-out-of-sight shroud: subtle crisp sky-blue veil so tropical ocean stays bright & vivid!
+                fixed4 shroudCol = fixed4(0.26 * dayTint.r, 0.50 * dayTint.g, 0.62 * dayTint.b, 0.15);
+
+                fixed4 baseCloud = lerp(unexploredCol, shroudCol, saturate(edgeSoft));
+                fixed4 finalCol  = lerp(baseCloud, fixed4(0, 0, 0, 0), saturate(visible));
                 return finalCol;
             }
             ENDCG

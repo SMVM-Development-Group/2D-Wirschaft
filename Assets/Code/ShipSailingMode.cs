@@ -12,15 +12,22 @@ public class ShipSailingMode : MonoBehaviour
 {
     public static ShipSailingMode Instance { get; private set; }
 
-    public Color sailIndicatorColor = new Color(0.25f, 0.78f, 1f, 0.7f);
-    public float indicatorSize = 1.15f;
-    public float maxClickDistance = 200f;
+    public Color sailIndicatorColor = new Color(0.28f, 0.84f, 1f, 0.85f);
+    public float indicatorSize = 1.45f;
+    public float maxClickDistance = 600f;
 
     private Ship targetShip;
     private bool isActive;
     private GameObject indicatorObj;
-    private Renderer indicatorRenderer;
+    private SpriteRenderer indicatorSr;
+    private LineRenderer ringLine;
+    private LineRenderer previewRouteLine;
     private Material indicatorMat;
+
+    private bool isRightMouseDown;
+    private Vector2 rightDownScreen;
+    private Vector2Int lastHoverRawGrid = new Vector2Int(int.MinValue, int.MinValue);
+    private Vector2Int cachedSnappedWaterGrid;
 
     private bool isTouchDown;
     private bool touchStartedOnUI;
@@ -57,8 +64,11 @@ public class ShipSailingMode : MonoBehaviour
 
         targetShip = ship;
         isActive = true;
+        isRightMouseDown = false;
+        lastHoverRawGrid = new Vector2Int(int.MinValue, int.MinValue);
         EnsureIndicator();
         if (indicatorObj != null) indicatorObj.SetActive(true);
+        if (previewRouteLine != null) previewRouteLine.enabled = true;
 
         NotificationManager.Instance?.Notify("sail_mode", "Segel-Modus: Linksklick auf Wasser zum Losfahren (Rechtsklick = Abbrechen).", 3f, NotificationType.Info);
     }
@@ -66,22 +76,50 @@ public class ShipSailingMode : MonoBehaviour
     public void DisableSailingMode()
     {
         isActive = false;
+        isRightMouseDown = false;
         targetShip = null;
         if (indicatorObj != null) indicatorObj.SetActive(false);
+        if (previewRouteLine != null) previewRouteLine.enabled = false;
     }
 
     private void EnsureIndicator()
     {
         if (indicatorObj != null) return;
-        indicatorObj = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        indicatorObj.name = "SailTargetIndicator";
-        indicatorObj.transform.localScale = new Vector3(indicatorSize, indicatorSize, 1f);
-        Destroy(indicatorObj.GetComponent<MeshCollider>());
-        indicatorRenderer = indicatorObj.GetComponent<Renderer>();
-        indicatorMat = new Material(Shader.Find("Sprites/Default"));
-        indicatorMat.color = sailIndicatorColor;
-        indicatorRenderer.sharedMaterial = indicatorMat;
-        indicatorRenderer.sortingOrder = 36;
+        Shader s = UITheme.FindSafeShader("Sprites/Default", "Unlit/Color");
+        indicatorMat = new Material(s);
+
+        indicatorObj = new GameObject("SailTargetIndicator");
+        indicatorSr = indicatorObj.AddComponent<SpriteRenderer>();
+        indicatorSr.sprite = UITheme.CircleSprite;
+        indicatorSr.color = new Color(sailIndicatorColor.r, sailIndicatorColor.g, sailIndicatorColor.b, 0.28f);
+        indicatorSr.sortingOrder = 35;
+
+        GameObject ringGO = new GameObject("SailWaypointRing");
+        ringGO.transform.SetParent(indicatorObj.transform, false);
+        ringLine = ringGO.AddComponent<LineRenderer>();
+        ringLine.useWorldSpace = false;
+        ringLine.loop = true;
+        ringLine.positionCount = 36;
+        ringLine.startWidth = 0.14f;
+        ringLine.endWidth = 0.14f;
+        ringLine.sharedMaterial = indicatorMat;
+        ringLine.sortingOrder = 36;
+        for (int i = 0; i < 36; i++)
+        {
+            float a = i * Mathf.PI * 2f / 36f;
+            ringLine.SetPosition(i, new Vector3(Mathf.Cos(a) * 0.72f, Mathf.Sin(a) * 0.72f, 0f));
+        }
+
+        GameObject routeGO = new GameObject("SailRoutePreview");
+        routeGO.transform.SetParent(transform, false);
+        previewRouteLine = routeGO.AddComponent<LineRenderer>();
+        previewRouteLine.useWorldSpace = true;
+        previewRouteLine.positionCount = 2;
+        previewRouteLine.startWidth = 0.12f;
+        previewRouteLine.endWidth = 0.12f;
+        previewRouteLine.sharedMaterial = indicatorMat;
+        previewRouteLine.sortingOrder = 34;
+        previewRouteLine.enabled = false;
     }
 
     private void Update()
@@ -98,11 +136,31 @@ public class ShipSailingMode : MonoBehaviour
         if (Camera.main == null) return;
         if (Mouse.current == null && Touchscreen.current == null) return;
 
-        if ((Mouse.current != null && Mouse.current.rightButton.wasPressedThisFrame) ||
-            (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame))
+        // Escape cancels sailing mode cleanly (consuming Escape so Pause doesn't also open!)
+        if (!UITheme.WasEscapeConsumedThisFrame && Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
         {
+            UITheme.ConsumeEscapeThisFrame();
             DisableSailingMode();
             return;
+        }
+
+        // Right-click cancels ONLY on a clean click (<= 8px drag) so right-drag camera panning works!
+        if (Mouse.current != null)
+        {
+            if (Mouse.current.rightButton.wasPressedThisFrame)
+            {
+                isRightMouseDown = true;
+                rightDownScreen = Mouse.current.position.ReadValue();
+            }
+            else if (isRightMouseDown && Mouse.current.rightButton.wasReleasedThisFrame)
+            {
+                isRightMouseDown = false;
+                if (Vector2.Distance(rightDownScreen, Mouse.current.position.ReadValue()) <= 8f)
+                {
+                    DisableSailingMode();
+                    return;
+                }
+            }
         }
 
         if (HandleTouchSailing()) return;
@@ -110,21 +168,43 @@ public class ShipSailingMode : MonoBehaviour
 
         bool overUI = UITheme.IsPointerOverUI();
         if (indicatorObj != null) indicatorObj.SetActive(!overUI);
+        if (previewRouteLine != null) previewRouteLine.enabled = !overUI;
         if (overUI) return;
 
         Vector3 mouseWorld = Camera.main.ScreenToWorldPoint(Mouse.current.position.ReadValue());
         mouseWorld.z = -0.3f;
-        Vector2Int grid = BuildingManager.ToGrid(mouseWorld);
-        if (!BuildingManager.IsNavigableWater(grid))
+        Vector2Int rawGrid = BuildingManager.ToGrid(mouseWorld);
+        if (rawGrid != lastHoverRawGrid)
         {
-            grid = BuildingManager.FindNearestWaterCell(grid, 25);
+            lastHoverRawGrid = rawGrid;
+            cachedSnappedWaterGrid = BuildingManager.IsNavigableWater(rawGrid)
+                ? rawGrid
+                : BuildingManager.FindNearestWaterCell(rawGrid, 25);
         }
+        Vector2Int grid = cachedSnappedWaterGrid;
 
         bool validWater = BuildingManager.IsNavigableWater(grid) && Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
+        float pulse = 1.0f + 0.14f * Mathf.Sin(Time.unscaledTime * 5.5f);
+        Color col = validWater ? sailIndicatorColor : new Color(0.95f, 0.28f, 0.26f, 0.80f);
+
         if (indicatorObj != null)
         {
             indicatorObj.transform.position = new Vector3(grid.x, grid.y, -0.3f);
-            indicatorMat.color = validWater ? sailIndicatorColor : new Color(0.95f, 0.25f, 0.25f, 0.65f);
+            indicatorObj.transform.localScale = Vector3.one * (indicatorSize * pulse);
+            if (indicatorSr != null) indicatorSr.color = new Color(col.r, col.g, col.b, 0.28f);
+            if (ringLine != null)
+            {
+                ringLine.startColor = col;
+                ringLine.endColor = col;
+            }
+        }
+        if (previewRouteLine != null)
+        {
+            previewRouteLine.SetPosition(0, new Vector3(targetShip.transform.position.x, targetShip.transform.position.y, -0.28f));
+            previewRouteLine.SetPosition(1, new Vector3(grid.x, grid.y, -0.28f));
+            Color lineCol = new Color(col.r, col.g, col.b, 0.55f);
+            previewRouteLine.startColor = lineCol;
+            previewRouteLine.endColor = lineCol;
         }
 
         if (Mouse.current.leftButton.wasPressedThisFrame)

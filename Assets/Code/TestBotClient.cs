@@ -68,7 +68,8 @@ public class TestBotClient : MonoBehaviour
         if (botClient == null) return;
         botClient.Service();
 
-        if (!isConnectedAndInRoom) return;
+        if (!isConnectedAndInRoom || Voyage.Loading) return;
+        if (IslandManager.Instance == null || !IslandManager.Instance.IsGenerated) return;
 
         actionTimer += Time.deltaTime;
         if (!baseBuilt && actionTimer >= 2.0f)
@@ -131,30 +132,58 @@ public class TestBotClient : MonoBehaviour
         botClient.OpRaiseEvent(code, payload, opts, send);
     }
 
+    private static Vector2 FindSafeBotLand(Vector2 preferred)
+    {
+        Vector2Int p = BuildingManager.ToGrid(preferred);
+        if (IslandManager.IsLand(p) && !IslandManager.IsTerrainBlocked(p) && !BuildingManager.IsOccupied(p))
+            return new Vector2(p.x, p.y);
+        for (int r = 1; r <= 10; r++)
+        {
+            for (int dx = -r; dx <= r; dx++)
+            {
+                for (int dy = -r; dy <= r; dy++)
+                {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                    Vector2Int c = new Vector2Int(p.x + dx, p.y + dy);
+                    if (IslandManager.IsLand(c) && !IslandManager.IsTerrainBlocked(c) && !BuildingManager.IsOccupied(c))
+                        return new Vector2(c.x, c.y);
+                }
+            }
+        }
+        return preferred;
+    }
+
     private void BuildBotBaseAndArmy()
     {
-        // Spawn a house, barracks, tower, and 4 soldiers using exact NetEvents payload schemas!
-        SpawnBotBuilding("Kleines Haus", botIslandCenter + new Vector2(4f, 0f), 1, 1);
-        SpawnBotBuilding("Kaserne", botIslandCenter + new Vector2(-4f, 0f), 2, 1);
-        SpawnBotBuilding("Turm", botIslandCenter + new Vector2(0f, 5f), 1, 2);
+        if (IslandManager.Instance != null)
+        {
+            playerIslandCenter = IslandManager.Instance.GetIslandPosition(0);
+            botIslandCenter = IslandManager.Instance.GetIslandPosition(1);
+        }
 
-        // Spawn 4 bot villagers
+        // Spawn a house, barracks, tower on guaranteed valid land cells using exact NetEvents schemas!
+        SpawnBotBuilding("Kleines Haus", FindSafeBotLand(botIslandCenter + new Vector2(4f, 0f)), 1, 1);
+        SpawnBotBuilding("Kaserne", FindSafeBotLand(botIslandCenter + new Vector2(-4f, 0f)), 2, 1);
+        SpawnBotBuilding("Turm", FindSafeBotLand(botIslandCenter + new Vector2(0f, 5f)), 1, 1);
+
+        // Spawn 4 bot villagers on valid land
         List<object> vPayload = new List<object> { botActorNumber };
         for (int i = 0; i < 4; i++)
         {
+            Vector2 vPos = FindSafeBotLand(botIslandCenter + new Vector2((i - 1.5f) * 1.5f, -3f));
             vPayload.Add(AllocBotNetId());
             vPayload.Add((int)(i == 0 ? Villager.Role.Worker : Villager.Role.Villager));
-            vPayload.Add(botIslandCenter.x + (i - 1.5f) * 1.5f);
-            vPayload.Add(botIslandCenter.y - 3f);
+            vPayload.Add(vPos.x);
+            vPayload.Add(vPos.y);
         }
         RaiseBotEvent(NetEvents.VillagerSpawn, vPayload.ToArray(), true);
 
-        // Spawn 4 bot soldiers
+        // Spawn 4 bot soldiers on valid land
         SoldierType[] types = { SoldierType.Spear, SoldierType.Shield, SoldierType.Sword, SoldierType.Bow };
         for (int i = 0; i < types.Length; i++)
         {
             int sid = AllocBotNetId();
-            Vector2 pos = botIslandCenter + new Vector2((i - 1.5f) * 1.8f, -5f);
+            Vector2 pos = FindSafeBotLand(botIslandCenter + new Vector2((i - 1.5f) * 1.8f, -5f));
             botSoldiers.Add(new BotSoldier { netId = sid, type = types[i], pos = pos });
             // Exact NetEvents.SoldierSpawn order: { netId, type, material, ownerActor, x, y }
             RaiseBotEvent(NetEvents.SoldierSpawn, new object[]
@@ -163,7 +192,7 @@ public class TestBotClient : MonoBehaviour
             }, true);
         }
 
-        // Spawn a bot ship near shore
+        // Spawn a constructed bot ship near shore
         Vector2Int shoreWater = BuildingManager.FindNearestWaterCell(BuildingManager.ToGrid(botIslandCenter), 60);
         botShipPos = new Vector2(shoreWater.x, shoreWater.y);
         botShipNetId = SpawnBotBuilding("Small Ship", botShipPos, 1, 2);
@@ -173,23 +202,32 @@ public class TestBotClient : MonoBehaviour
     private int SpawnBotBuilding(string bName, Vector2 pos, int w, int h)
     {
         int id = AllocBotNetId();
-        // Exact NetEvents.BuildingSpawn schema: { name, Vector2 pos, rot, w, h, ownerActor, netId }
-        RaiseBotEvent(NetEvents.BuildingSpawn, new object[] { bName, pos, 0, w, h, botActorNumber, id }, true);
+        // Exact NetEvents.BuildingSpawn schema: { name, Vector2 pos, rot, w, h, ownerActor, netId, waitForOwner }
+        RaiseBotEvent(NetEvents.BuildingSpawn, new object[] { bName, pos, 0, w, h, botActorNumber, id, true }, true);
+        RaiseBotEvent(NetEvents.ConstructionPhase, new object[] { id, true }, true);
         return id;
     }
 
     private void StepBotUnitsAndCombat()
     {
-        // Patrol bot ship slightly toward player island over water
+        // Patrol bot ship slightly toward player island over water (only while alive!)
         if (botShipNetId > 0)
         {
-            Vector2 dir = (playerIslandCenter - botShipPos).normalized;
-            Vector2 next = botShipPos + dir * 0.4f;
-            if (!IslandManager.IsLand(next))
+            Ship liveShip = Ship.FindByNetId(botShipNetId);
+            if (liveShip == null || liveShip.currentHP <= 0)
             {
-                botShipPos = next;
-                float rot = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg - 90f;
-                RaiseBotEvent(NetEvents.ShipSync, new object[] { botShipNetId, botShipPos.x, botShipPos.y, rot }, false);
+                botShipNetId = 0;
+            }
+            else if (liveShip.IsConstructed())
+            {
+                Vector2 dir = (playerIslandCenter - botShipPos).normalized;
+                Vector2 next = botShipPos + dir * 0.4f;
+                if (BuildingManager.IsNavigableWater(next))
+                {
+                    botShipPos = next;
+                    float rot = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg - 90f;
+                    RaiseBotEvent(NetEvents.ShipSync, new object[] { botShipNetId, botShipPos.x, botShipPos.y, rot }, false);
+                }
             }
         }
 
@@ -210,7 +248,7 @@ public class TestBotClient : MonoBehaviour
             for (int j = 0; j < Soldier.ActiveSoldiers.Count; j++)
             {
                 Soldier s = Soldier.ActiveSoldiers[j];
-                if (s == null || s.IsDead || s.ownerActorNumber == botActorNumber) continue;
+                if (s == null || s.IsDead || s.isEmbarked || s.ownerActorNumber == botActorNumber) continue;
                 float d = Vector2.Distance(bs.pos, s.Position2D);
                 if (d < bestD) { bestD = d; targetSol = s; }
             }
@@ -219,8 +257,12 @@ public class TestBotClient : MonoBehaviour
             {
                 if (bestD <= (bs.type == SoldierType.Bow ? 12f : 2.0f))
                 {
-                    // Exact NetEvents.SoldierDamage schema: { netId, amount, attackerActor }
+                    // Exact NetEvents.SoldierDamage + VFX!
                     RaiseBotEvent(NetEvents.SoldierDamage, new object[] { targetSol.netId, 6f, botActorNumber }, true);
+                    if (bs.type == SoldierType.Bow)
+                        RaiseBotEvent(NetEvents.SoldierAttackVfx, new object[] { bs.pos.x, bs.pos.y, targetSol.Position2D.x, targetSol.Position2D.y, false, false }, false);
+                    else
+                        RaiseBotEvent(NetEvents.MeleeSlashVfx, new object[] { bs.pos.x, bs.pos.y, targetSol.Position2D.x, targetSol.Position2D.y, (int)bs.type, false }, false);
                 }
                 else
                 {

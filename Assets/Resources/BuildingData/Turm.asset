@@ -17,7 +17,7 @@ MonoBehaviour:
   placementRule: 0
   requiredResourceType: 7
   width: 1
-  height: 2
+  height: 1
   woodCost: 12
   stoneCost: 18
   ironCost: 4

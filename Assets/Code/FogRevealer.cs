@@ -12,10 +12,21 @@ public class FogRevealer : MonoBehaviour
     public bool isLocalPlayer = false;
 
     private GameObject maskObj;
-    private Material maskMat;
     private Vector2 lastExploredPos;
     private bool hasExploredInitial;
     private static Texture2D maskCircleTexture;
+    private static Material sharedMaskMat;
+
+    private static Material GetSharedMaskMaterial()
+    {
+        if (sharedMaskMat != null) return sharedMaskMat;
+        Shader maskShader = UITheme.FindSafeShader("Unlit/Transparent", "Sprites/Default");
+        sharedMaskMat = new Material(maskShader);
+        sharedMaskMat.mainTexture = GetMaskCircleTexture();
+        sharedMaskMat.color = Color.white;
+        sharedMaskMat.renderQueue = 3000;
+        return sharedMaskMat;
+    }
 
     /// <summary>
     /// Safely configures ownership and vision radius without ever leaking enemy terrain.
@@ -105,12 +116,7 @@ public class FogRevealer : MonoBehaviour
 
         Destroy(maskObj.GetComponent<MeshCollider>());
         Renderer rend = maskObj.GetComponent<Renderer>();
-        Shader maskShader = UITheme.FindSafeShader("Unlit/Transparent", "Sprites/Default");
-        maskMat = new Material(maskShader);
-        maskMat.mainTexture = GetMaskCircleTexture();
-        maskMat.color = Color.white;
-        maskMat.renderQueue = 3000;
-        rend.sharedMaterial = maskMat;
+        rend.sharedMaterial = GetSharedMaskMaterial();
 
         UpdateMaskScale();
     }
@@ -168,6 +174,6 @@ public class FogRevealer : MonoBehaviour
 
     private void OnDestroy()
     {
-        if (maskMat != null) Destroy(maskMat);
+        FogProjector.RemoveRevealer(this);
     }
 }

@@ -16,6 +16,7 @@ public class GridManager : MonoBehaviour
     private Transform mainCamTransform;
     private Material runtimeBorderMat;
     private Material runtimeFallbackGridMat;
+    private Material runtimeGridMat;
 
     public float HalfGridSize => gridSize * 0.5f;
 
@@ -82,7 +83,8 @@ public class GridManager : MonoBehaviour
         Renderer gridRenderer = gridObj.GetComponent<Renderer>();
         if (gridMaterial != null)
         {
-            gridRenderer.material = gridMaterial;
+            runtimeGridMat = new Material(gridMaterial);
+            gridRenderer.sharedMaterial = runtimeGridMat;
         }
         else
         {
@@ -97,6 +99,7 @@ public class GridManager : MonoBehaviour
     {
         if (runtimeBorderMat != null) Destroy(runtimeBorderMat);
         if (runtimeFallbackGridMat != null) Destroy(runtimeFallbackGridMat);
+        if (runtimeGridMat != null) Destroy(runtimeGridMat);
         if (Instance == this) Instance = null;
     }
 
@@ -125,7 +128,7 @@ public class GridManager : MonoBehaviour
             new Vector3(thickness, gridSize, 1f)
         };
 
-        runtimeBorderMat = new Material(Shader.Find("Sprites/Default"));
+        runtimeBorderMat = new Material(UITheme.FindSafeShader("Sprites/Default", "Unlit/Color"));
         runtimeBorderMat.color = borderColor;
 
         for (int i = 0; i < 4; i++)

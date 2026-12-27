@@ -9,9 +9,11 @@ using UnityEngine;
 public class CombatVFX : MonoBehaviour
 {
     private static readonly Dictionary<string, Sprite> spriteCache = new Dictionary<string, Sprite>();
+    private static readonly Stack<VfxSpriteRunner> runnerPool = new Stack<VfxSpriteRunner>(128);
     private static Transform vfxRoot;
     private static int activeParticleCount;
-    private const int MaxSimultaneousVfx = 220;
+    private const int MaxSimultaneousVfx = 240;
+    private const int LowPriorityVfxCap = 190;
 
     private static Transform GetRoot()
     {
@@ -19,6 +21,8 @@ public class CombatVFX : MonoBehaviour
         {
             GameObject go = new GameObject("CombatVFX_Root");
             vfxRoot = go.transform;
+            runnerPool.Clear();
+            activeParticleCount = 0;
         }
         return vfxRoot;
     }
@@ -30,23 +34,29 @@ public class CombatVFX : MonoBehaviour
             return cached;
 
         string path = "VFX/" + fileNameWithoutExt;
-        Sprite spr = Resources.Load<Sprite>(path);
-        if (spr == null)
+        Texture2D tex = Resources.Load<Texture2D>(path);
+        Sprite spr = null;
+        if (tex != null)
         {
-            Texture2D tex = Resources.Load<Texture2D>(path);
-            if (tex != null)
-            {
-                spr = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f), 100f);
-            }
+            int maxDim = Mathf.Max(tex.width, tex.height);
+            // Large 512px Kenney particle textures use normalized world PPU (~320) instead of 100
+            // (fixes 5.12x oversized VFX explosions!), while compact projectile sprites keep 100 PPU!
+            float ppu = maxDim >= 256 ? (maxDim * 0.62f) : 100f;
+            spr = Sprite.Create(tex, new Rect(0, 0, tex.width, tex.height), new Vector2(0.5f, 0.5f), ppu);
+        }
+        else
+        {
+            spr = Resources.Load<Sprite>(path);
         }
 
         if (spr != null) spriteCache[fileNameWithoutExt] = spr;
         return spr;
     }
 
-    private static bool ShouldShowAt(Vector3 pos)
+    private static bool ShouldShowAt(Vector3 pos, bool highPriority = true)
     {
-        if (activeParticleCount >= MaxSimultaneousVfx) return false;
+        int cap = highPriority ? MaxSimultaneousVfx : LowPriorityVfxCap;
+        if (activeParticleCount >= cap) return false;
         return FogProjector.IsVisible(pos);
     }
 
@@ -84,8 +94,9 @@ public class CombatVFX : MonoBehaviour
         }
         else
         {
-            // Sweeping sword slash arc!
-            string slashName = Random.value > 0.5f ? "slash_01" : "slash_02";
+            // Sweeping sword slash arc (uses all 3 slash variants!)
+            int variant = Random.Range(0, 3);
+            string slashName = variant == 0 ? "slash_01" : (variant == 1 ? "slash_02" : "slash_03");
             Color slashCol = isCounter
                 ? new Color(1f, 0.78f, 0.22f, 0.98f)
                 : new Color(0.96f, 0.92f, 0.82f, 0.94f);
@@ -160,6 +171,21 @@ public class CombatVFX : MonoBehaviour
         }
     }
 
+    // ── Tower Firebolt Muzzle Flash ──────────────────────────────────────────
+
+    public static void SpawnTowerMuzzleFlash(Vector3 towerPos, Vector3 targetPos)
+    {
+        if (!ShouldShowAt(towerPos)) return;
+        Vector2 dir = ((Vector2)(targetPos - towerPos)).normalized;
+        float angle = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg;
+        SpawnSpriteFx("muzzle_01", towerPos, angle - 90f,
+            Vector3.one * 0.35f, Vector3.one * 0.95f,
+            new Color(1f, 0.76f, 0.28f, 0.96f), 0.16f, 36);
+        SpawnSpriteFx("spark_06", towerPos, Random.Range(0f, 360f),
+            Vector3.one * 0.25f, Vector3.one * 0.65f,
+            new Color(1f, 0.90f, 0.55f, 0.90f), 0.20f, 37, dir * 1.4f);
+    }
+
     // ── Naval Cannon Muzzle Flash & Explosion ────────────────────────────────
 
     public static void SpawnCannonMuzzleFlash(Vector3 shipPos, Vector3 targetPos)
@@ -180,6 +206,24 @@ public class CombatVFX : MonoBehaviour
     public static void SpawnCannonExplosion(Vector3 pos)
     {
         if (!ShouldShowAt(pos)) return;
+
+        // Subtle camera shake for nearby cannon blasts
+        if (Camera.main != null && Vector2.Distance(Camera.main.transform.position, pos) < 34f)
+        {
+            CameraController.Instance?.AddShake(0.24f, 0.18f);
+        }
+
+        // Scorch decal on land OR water plume on open sea!
+        if (IslandManager.IsLand(pos))
+        {
+            SpawnSpriteFx("scorch_02", pos, Random.Range(0f, 360f),
+                Vector3.one * 0.95f, Vector3.one * 1.25f,
+                new Color(0.10f, 0.08f, 0.07f, 0.65f), 2.8f, 12);
+        }
+        else
+        {
+            SpawnWaterSplash(pos, 1.35f);
+        }
 
         // Blinding core flash + shockwave ring
         SpawnSpriteFx("flare_01", pos, Random.Range(0f, 360f),
@@ -221,11 +265,11 @@ public class CombatVFX : MonoBehaviour
         }
     }
 
-    // ── Projectile Motion Trail Puff ─────────────────────────────────────────
+    // ── Projectile Motion Trail Puff (Low-Priority Reserve Safe!) ────────────
 
     public static void SpawnTrailPuff(Vector3 pos, bool isCannon, bool isFireBolt)
     {
-        if (!ShouldShowAt(pos)) return;
+        if (!ShouldShowAt(pos, highPriority: false)) return;
         if (isCannon)
         {
             SpawnSpriteFx("smoke_01", pos, Random.Range(0f, 360f),
@@ -246,6 +290,75 @@ public class CombatVFX : MonoBehaviour
             SpawnSpriteFx("spark_01", pos, Random.Range(0f, 360f),
                 Vector3.one * 0.10f, Vector3.one * 0.22f,
                 new Color(1f, 0.96f, 0.86f, 0.45f), 0.14f, 31);
+        }
+    }
+
+    // ── Water Splash, Ship Bow Wake, Placement Burst & Damage Smoke ──────────
+
+    public static void SpawnWaterSplash(Vector3 pos, float scale = 1f)
+    {
+        if (!ShouldShowAt(pos)) return;
+        SpawnSpriteFx("circle_02", pos, 0f,
+            Vector3.one * (0.28f * scale), Vector3.one * (1.45f * scale),
+            new Color(0.76f, 0.93f, 1.00f, 0.82f), 0.48f, 25);
+        for (int i = 0; i < 3; i++)
+        {
+            float a = Random.Range(0f, 360f) * Mathf.Deg2Rad;
+            Vector2 vel = new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * Random.Range(0.7f, 1.8f) + Vector2.up * 0.5f;
+            SpawnSpriteFx("smoke_01", pos, Random.Range(0f, 360f),
+                Vector3.one * (0.22f * scale), Vector3.one * (0.72f * scale),
+                new Color(0.86f, 0.96f, 1.00f, 0.72f), 0.42f, 26, vel);
+        }
+    }
+
+    public static void SpawnShipWake(Vector3 pos, float rotZ, float scale = 1f)
+    {
+        if (!ShouldShowAt(pos, highPriority: false)) return;
+        float rad = (rotZ + 90f) * Mathf.Deg2Rad;
+        Vector2 back = new Vector2(-Mathf.Cos(rad), -Mathf.Sin(rad));
+        Vector2 side = new Vector2(-back.y, back.x);
+        Vector3 wakePos = pos + new Vector3(back.x, back.y, 0f) * (0.65f * scale);
+
+        SpawnSpriteFx("trace_01", wakePos + new Vector3(side.x, side.y, 0f) * (0.22f * scale), rotZ - 16f,
+            new Vector3(0.28f * scale, 0.45f * scale, 1f), new Vector3(0.55f * scale, 0.95f * scale, 1f),
+            new Color(0.82f, 0.95f, 1.00f, 0.42f), 0.72f, 14, (back * 0.45f + side * 0.28f));
+        SpawnSpriteFx("trace_01", wakePos - new Vector3(side.x, side.y, 0f) * (0.22f * scale), rotZ + 16f,
+            new Vector3(0.28f * scale, 0.45f * scale, 1f), new Vector3(0.55f * scale, 0.95f * scale, 1f),
+            new Color(0.82f, 0.95f, 1.00f, 0.42f), 0.72f, 14, (back * 0.45f - side * 0.28f));
+    }
+
+    public static void SpawnPlacementBurst(Vector3 pos, bool isWater)
+    {
+        if (!ShouldShowAt(pos)) return;
+        if (isWater)
+        {
+            SpawnWaterSplash(pos, 0.92f);
+            return;
+        }
+        SpawnSpriteFx("circle_02", pos, 0f,
+            Vector3.one * 0.35f, Vector3.one * 1.45f,
+            new Color(0.95f, 0.85f, 0.56f, 0.65f), 0.34f, 24);
+        for (int i = 0; i < 4; i++)
+        {
+            float a = i * 90f * Mathf.Deg2Rad + Random.Range(-0.3f, 0.3f);
+            Vector2 vel = new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * Random.Range(0.9f, 1.7f);
+            SpawnSpriteFx("dirt_02", pos, Random.Range(0f, 360f),
+                Vector3.one * 0.25f, Vector3.one * 0.72f,
+                new Color(0.78f, 0.70f, 0.54f, 0.65f), 0.38f, 25, vel);
+        }
+    }
+
+    public static void SpawnDamageSmoke(Vector3 pos, bool onFire)
+    {
+        if (!ShouldShowAt(pos, highPriority: false)) return;
+        SpawnSpriteFx("smoke_07", pos, Random.Range(0f, 360f),
+            Vector3.one * 0.26f, Vector3.one * 0.92f,
+            new Color(0.20f, 0.20f, 0.22f, 0.62f), 0.95f, 32, new Vector2(Random.Range(-0.25f, 0.25f), 0.75f), rotSpeed: 35f);
+        if (onFire)
+        {
+            SpawnSpriteFx("flame_01", pos, Random.Range(-15f, 15f),
+                Vector3.one * 0.24f, Vector3.one * 0.58f,
+                new Color(1.00f, 0.54f, 0.16f, 0.88f), 0.42f, 33, Vector2.up * 0.45f);
         }
     }
 
@@ -284,6 +397,12 @@ public class CombatVFX : MonoBehaviour
     {
         if (!ShouldShowAt(pos)) return;
         float scale = Mathf.Clamp(footprintSize * 0.7f, 1.0f, 2.4f);
+        if (IslandManager.IsLand(pos))
+        {
+            SpawnSpriteFx("scorch_02", pos, Random.Range(0f, 360f),
+                Vector3.one * (0.9f * scale), Vector3.one * (1.2f * scale),
+                new Color(0.12f, 0.10f, 0.08f, 0.60f), 3.2f, 12);
+        }
         SpawnSpriteFx("circle_05", pos, 0f,
             Vector3.one * 0.4f, Vector3.one * (scale * 1.6f),
             new Color(0.95f, 0.72f, 0.38f, 0.75f), 0.42f, 34);
@@ -319,7 +438,7 @@ public class CombatVFX : MonoBehaviour
         }
     }
 
-    // ── Core Animated Sprite Spawner ─────────────────────────────────────────
+    // ── Core Pooled Animated Sprite Spawner ──────────────────────────────────
 
     private static void SpawnSpriteFx(
         string spriteName,
@@ -336,18 +455,35 @@ public class CombatVFX : MonoBehaviour
         Sprite spr = LoadVfxSprite(spriteName);
         if (spr == null) spr = UITheme.CircleSprite;
 
-        GameObject go = new GameObject("VFX_" + spriteName);
-        go.transform.SetParent(GetRoot(), false);
-        go.transform.position = new Vector3(worldPos.x, worldPos.y, -0.38f);
-        go.transform.rotation = Quaternion.Euler(0f, 0f, startAngleDeg);
-        go.transform.localScale = startScale;
+        Transform root = GetRoot();
+        VfxSpriteRunner runner = null;
+        while (runnerPool.Count > 0 && runner == null)
+        {
+            runner = runnerPool.Pop();
+        }
 
-        SpriteRenderer sr = go.AddComponent<SpriteRenderer>();
+        SpriteRenderer sr;
+        if (runner == null)
+        {
+            GameObject go = new GameObject("VFX_Pooled");
+            go.transform.SetParent(root, false);
+            sr = go.AddComponent<SpriteRenderer>();
+            runner = go.AddComponent<VfxSpriteRunner>();
+        }
+        else
+        {
+            sr = runner.GetComponent<SpriteRenderer>();
+            runner.gameObject.SetActive(true);
+        }
+
+        runner.transform.position = new Vector3(worldPos.x, worldPos.y, -0.38f);
+        runner.transform.rotation = Quaternion.Euler(0f, 0f, startAngleDeg);
+        runner.transform.localScale = startScale;
+
         sr.sprite = spr;
         sr.color = color;
         sr.sortingOrder = sortingOrder;
 
-        VfxSpriteRunner runner = go.AddComponent<VfxSpriteRunner>();
         runner.Configure(sr, startScale, endScale, color, duration, velocity, rotSpeed);
     }
 
@@ -361,6 +497,7 @@ public class CombatVFX : MonoBehaviour
         private float elapsed;
         private Vector2 velocity;
         private float rotSpeed;
+        private bool countedActive;
 
         public void Configure(SpriteRenderer renderer, Vector3 s0, Vector3 s1, Color col, float dur, Vector2 vel, float rSpd)
         {
@@ -369,14 +506,41 @@ public class CombatVFX : MonoBehaviour
             endScale = s1;
             baseColor = col;
             duration = Mathf.Max(0.05f, dur);
+            elapsed = 0f;
             velocity = vel;
             rotSpeed = rSpd;
-            activeParticleCount++;
+            if (!countedActive)
+            {
+                countedActive = true;
+                activeParticleCount++;
+            }
         }
 
         private void OnDestroy()
         {
-            activeParticleCount = Mathf.Max(0, activeParticleCount - 1);
+            if (countedActive)
+            {
+                countedActive = false;
+                activeParticleCount = Mathf.Max(0, activeParticleCount - 1);
+            }
+        }
+
+        private void ReturnToPool()
+        {
+            if (countedActive)
+            {
+                countedActive = false;
+                activeParticleCount = Mathf.Max(0, activeParticleCount - 1);
+            }
+            if (runnerPool.Count < 160 && vfxRoot != null)
+            {
+                gameObject.SetActive(false);
+                runnerPool.Push(this);
+            }
+            else
+            {
+                Destroy(gameObject);
+            }
         }
 
         private void Update()
@@ -399,7 +563,6 @@ public class CombatVFX : MonoBehaviour
             if (sr != null)
             {
                 Color c = baseColor;
-                // Smooth fade out during second half of life
                 float fade = t < 0.35f ? 1f : Mathf.Clamp01(1f - (t - 0.35f) / 0.65f);
                 c.a = baseColor.a * fade;
                 sr.color = c;
@@ -407,7 +570,7 @@ public class CombatVFX : MonoBehaviour
 
             if (t >= 1f)
             {
-                Destroy(gameObject);
+                ReturnToPool();
             }
         }
     }

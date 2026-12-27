@@ -11,6 +11,7 @@ public class ShipSlot
     public string resourceId = "";
     public int amount = 0;
     public SoldierType soldierType = SoldierType.Spear;
+    public WeaponMaterial weaponMaterial = WeaponMaterial.Stone;
     public Villager villager = null;
     public Soldier loadedSoldierRef = null;
 
@@ -22,6 +23,7 @@ public class ShipSlot
         content = SlotContent.Empty;
         resourceId = "";
         amount = 0;
+        weaponMaterial = WeaponMaterial.Stone;
         villager = null;
         loadedSoldierRef = null;
     }

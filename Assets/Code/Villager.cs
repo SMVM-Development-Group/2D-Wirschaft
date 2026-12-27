@@ -41,15 +41,21 @@ public class Villager : MonoBehaviour
     private bool hasArrivedAtBuildSite;
     private float wanderTimer;
     private float nextSleepSearchTime;
+    private float nextWorkPathRetryTime;
     private float deathCheckTimer;
     private Vector2 homeAnchor;
 
     private SpriteRenderer spriteRenderer;
+    private Transform shadowTransform;
+    private Vector3 baseVisualScale = Vector3.one;
+    private float animPhase;
     private Role lastAppliedVisualRole = (Role)(-1);
     private bool visualAppliedOnce;
     private static Sprite cachedVillagerSprite;
     private static Sprite cachedWorkerSprite;
     private Vector2 buildDestinationPoint;
+
+    public void SetHomeAnchor(Vector2 pos) => homeAnchor = pos;
 
     public struct MoodRateSnapshot
     {
@@ -74,7 +80,25 @@ public class Villager : MonoBehaviour
         isLocal = ownerActorNumber == NetEvents.LocalActorNumber;
 
         ApplyRoleVisual();
+        EnsureShadow();
         wanderTimer = Random.Range(1f, 4f);
+        animPhase = Random.Range(0f, 6.28f);
+    }
+
+    private void EnsureShadow()
+    {
+        if (shadowTransform != null) return;
+        GameObject sh = new GameObject("UnitShadow");
+        sh.transform.SetParent(transform, false);
+        float invX = Mathf.Abs(baseVisualScale.x) > 0.01f ? 1f / baseVisualScale.x : 1f;
+        float invY = Mathf.Abs(baseVisualScale.y) > 0.01f ? 1f / baseVisualScale.y : 1f;
+        sh.transform.localScale = new Vector3(0.55f * invX, 0.24f * invY, 1f);
+        sh.transform.localPosition = new Vector3(0f, -0.34f * invY, 0.02f);
+        SpriteRenderer sr = sh.AddComponent<SpriteRenderer>();
+        sr.sprite = UITheme.CircleSprite;
+        sr.color = new Color(0.02f, 0.04f, 0.06f, 0.36f);
+        sr.sortingOrder = 19;
+        shadowTransform = sh.transform;
     }
 
     private void OnDestroy()
@@ -122,11 +146,13 @@ public class Villager : MonoBehaviour
                 float targetHeight = role == Role.Worker ? 0.90f : 0.85f;
                 float naturalH = targetSpr.bounds.size.y;
                 float uni = naturalH > 0.01f ? (targetHeight / naturalH) : 1.15f;
-                transform.localScale = new Vector3(uni, uni, 1f);
+                baseVisualScale = new Vector3(uni, uni, 1f);
+                transform.localScale = baseVisualScale;
             }
             else
             {
-                transform.localScale = new Vector3(1.10f, 1.10f, 1f);
+                baseVisualScale = new Vector3(1.10f, 1.10f, 1f);
+                transform.localScale = baseVisualScale;
             }
         }
 
@@ -148,6 +174,7 @@ public class Villager : MonoBehaviour
         {
             ApplyRoleVisual();
             UpdateMovement(1.0f);
+            UpdateBodyAnimation(working: false);
             if (!isMoving)
             {
                 wanderTimer -= Time.deltaTime;
@@ -168,7 +195,7 @@ public class Villager : MonoBehaviour
         // 1. Construction worker actively building
         if (assignedBuilding != null && !isOperatingWorker)
         {
-            if (assignedBuilding.IsConstructed())
+            if (assignedBuilding.IsConstructed() || !assignedBuilding.isLocal)
             {
                 Release();
             }
@@ -197,6 +224,7 @@ public class Villager : MonoBehaviour
                         Release();
                     }
                 }
+                UpdateBodyAnimation(working: hasArrivedAtBuildSite);
                 UpdateMoodAndStamina(working: hasArrivedAtBuildSite, sleeping: false, night: isNight);
                 return;
             }
@@ -210,6 +238,7 @@ public class Villager : MonoBehaviour
         if (isNight && !worksAtNight && assignedShip == null)
         {
             HandleNightSleep(moodSpeedFactor);
+            UpdateBodyAnimation(working: false);
             return;
         }
         else
@@ -221,7 +250,7 @@ public class Villager : MonoBehaviour
         // 3. Operating worker daytime behavior
         if (isOperatingWorker && assignedBuilding != null)
         {
-            if (assignedBuilding.IsProductionPaused)
+            if (assignedBuilding.IsProductionPaused || !assignedBuilding.isLocal)
             {
                 Release();
                 return;
@@ -232,10 +261,12 @@ public class Villager : MonoBehaviour
 
             if (isWorkTime)
             {
-                if (assignedBuilding.DistanceToFootprint(transform.position) > 2.2f && !isMoving)
+                if (assignedBuilding.DistanceToFootprint(transform.position) > 2.2f && !isMoving && Time.time >= nextWorkPathRetryTime)
                 {
+                    nextWorkPathRetryTime = Time.time + 1.5f;
                     SetPathTo(assignedBuilding.GetNearestWalkableAccessPoint(transform.position));
                 }
+                UpdateBodyAnimation(working: !isMoving);
                 UpdateMoodAndStamina(working: true, sleeping: false, night: isNight);
             }
             else
@@ -250,6 +281,7 @@ public class Villager : MonoBehaviour
                         TryWanderLocally(assignedBuilding.transform.position, 4.5f);
                     }
                 }
+                UpdateBodyAnimation(working: false);
                 UpdateMoodAndStamina(working: false, sleeping: false, night: isNight);
             }
             return;
@@ -257,6 +289,7 @@ public class Villager : MonoBehaviour
 
         // 4. Free villager / worker idle wander
         UpdateMovement(moodSpeedFactor);
+        UpdateBodyAnimation(working: false);
         if (!isMoving)
         {
             wanderTimer -= Time.deltaTime;
@@ -268,6 +301,39 @@ public class Villager : MonoBehaviour
             }
         }
         UpdateMoodAndStamina(working: false, sleeping: false, night: isNight);
+    }
+
+    private void UpdateBodyAnimation(bool working)
+    {
+        if (isSleepingInBed)
+        {
+            transform.rotation = Quaternion.identity;
+            if (shadowTransform != null && shadowTransform.gameObject.activeSelf) shadowTransform.gameObject.SetActive(false);
+            return;
+        }
+
+        if (shadowTransform != null && !shadowTransform.gameObject.activeSelf) shadowTransform.gameObject.SetActive(true);
+
+        if (isMoving)
+        {
+            animPhase += Time.deltaTime * 10.5f;
+            float tilt = Mathf.Sin(animPhase) * 6.5f;
+            float bob = Mathf.Abs(Mathf.Sin(animPhase)) * 0.08f;
+            transform.rotation = Quaternion.Euler(0f, 0f, tilt);
+            transform.localScale = new Vector3(baseVisualScale.x * (1f - bob * 0.35f), baseVisualScale.y * (1f + bob), baseVisualScale.z);
+        }
+        else if (working)
+        {
+            animPhase += Time.deltaTime * 7.5f;
+            float swing = Mathf.Sin(animPhase) * 11f;
+            transform.rotation = Quaternion.Euler(0f, 0f, swing);
+            transform.localScale = baseVisualScale;
+        }
+        else
+        {
+            transform.rotation = Quaternion.Lerp(transform.rotation, Quaternion.identity, Time.deltaTime * 10f);
+            transform.localScale = Vector3.Lerp(transform.localScale, baseVisualScale, Time.deltaTime * 10f);
+        }
     }
 
     // ── Nighttime Housing & Bed Reservation ──────────────────────────────────
@@ -310,7 +376,8 @@ public class Villager : MonoBehaviour
             if (!isSleepingInBed)
             {
                 UpdateMovement(speedMult);
-                if (assignedSleepHouse.DistanceToFootprint(transform.position) <= 1.8f)
+                // Unified 2.35f arrival threshold matches pathfinding access distance so sleepers NEVER get stuck!
+                if (assignedSleepHouse.DistanceToFootprint(transform.position) <= 2.35f)
                 {
                     if (assignedSleepHouse.TryRegisterSleeper(this))
                     {
@@ -321,7 +388,17 @@ public class Villager : MonoBehaviour
                     }
                     else
                     {
-                        assignedSleepHouse = null;
+                        LeaveBedIfSleeping();
+                    }
+                }
+                else if (!isMoving && Time.time >= nextSleepSearchTime)
+                {
+                    nextSleepSearchTime = Time.time + 2.0f;
+                    Vector2 bedAccess = assignedSleepHouse.GetNearestWalkableAccessPoint(transform.position);
+                    if (!SetPathTo(bedAccess))
+                    {
+                        LeaveBedIfSleeping();
+                        isHomelessAtNight = true;
                     }
                 }
             }

@@ -19,16 +19,42 @@ public class IslandManager : MonoBehaviour
     public static IslandManager Instance;
     private static readonly Dictionary<Vector2, ResourceType> resourceNodes = new Dictionary<Vector2, ResourceType>();
     private static readonly List<Vector2> removedResourceNodes = new List<Vector2>();
+    private static readonly HashSet<Vector2> hiddenResourceNodes = new HashSet<Vector2>();
 
     private readonly List<(Vector2 pos, SpriteRenderer sr, ResourceType type)> resourceNodeRenderers = new();
 
     public static ResourceType GetResourceType(Vector2 pos)
     {
         Vector2 snapped = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
+        if (hiddenResourceNodes.Contains(snapped)) return ResourceType.None;
         return resourceNodes.TryGetValue(snapped, out ResourceType type) ? type : ResourceType.None;
     }
 
     public static IReadOnlyList<Vector2> GetRemovedResourceNodes() => removedResourceNodes;
+
+    /// <summary>
+    /// Temporarily hides or restores a resource node under an unbuilt blueprint so cancelling
+    /// construction before completion restores the underlying gold/iron/stone deposit cleanly.
+    /// </summary>
+    public static void SetResourceNodeHidden(Vector2 pos, bool hidden)
+    {
+        Vector2 snapped = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
+        if (hidden) hiddenResourceNodes.Add(snapped);
+        else hiddenResourceNodes.Remove(snapped);
+
+        if (Instance != null)
+        {
+            for (int i = 0; i < Instance.resourceNodeRenderers.Count; i++)
+            {
+                var entry = Instance.resourceNodeRenderers[i];
+                if (new Vector2(Mathf.Round(entry.pos.x), Mathf.Round(entry.pos.y)) == snapped && entry.sr != null)
+                {
+                    entry.sr.enabled = !hidden && FogProjector.IsExplored(entry.pos);
+                }
+            }
+            Instance.exploredVersion = -1;
+        }
+    }
 
     /// <summary>
     /// Removes a resource node locally and optionally broadcasts removal to all other clients.
@@ -36,6 +62,7 @@ public class IslandManager : MonoBehaviour
     public static void RemoveResourceNodeAt(Vector2 pos, bool broadcast = false)
     {
         Vector2 snapped = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
+        hiddenResourceNodes.Remove(snapped);
         bool removed = resourceNodes.Remove(snapped);
         if (removed)
         {
@@ -79,8 +106,9 @@ public class IslandManager : MonoBehaviour
     private static readonly HashSet<Vector2> shallowWaterCells = new HashSet<Vector2>();
     // Inland features belong to the island for ownership and ship navigation.
     private static readonly HashSet<Vector2Int> terrainBlocked = new HashSet<Vector2Int>();
-    private readonly HashSet<Vector2Int> lakes = new HashSet<Vector2Int>();
+    private static readonly HashSet<Vector2Int> lakes = new HashSet<Vector2Int>();
     public static bool IsTerrainBlocked(Vector2Int cell) => terrainBlocked.Contains(cell);
+    public static bool IsLake(Vector2 pos) => lakes.Contains(new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y)));
 
 
     private readonly List<Texture2D> coastMaps = new List<Texture2D>();
@@ -157,6 +185,7 @@ public class IslandManager : MonoBehaviour
         shallowWaterCells.Clear();
         resourceNodes.Clear();
         removedResourceNodes.Clear();
+        hiddenResourceNodes.Clear();
         resourceNodeRenderers.Clear();
         cellToIslandIndex.Clear();
     }
@@ -227,6 +256,11 @@ public class IslandManager : MonoBehaviour
         {
             var entry = resourceNodeRenderers[i];
             if (entry.sr == null) continue;
+            if (hiddenResourceNodes.Contains(entry.pos))
+            {
+                if (entry.sr.enabled) entry.sr.enabled = false;
+                continue;
+            }
             if (!refresh && (icons || !entry.sr.enabled || entry.type != ResourceType.Animal)) continue;
             bool explored = FogProjector.IsExplored(entry.pos);
             if (entry.sr.enabled != explored) entry.sr.enabled = explored;
@@ -407,7 +441,7 @@ public class IslandManager : MonoBehaviour
         }
 
         Offer(0, 0);
-        while (occupiedCells.Count < count)
+        while (occupiedCells.Count < count && frontier.Count > 0)
         {
             var next = frontier.Min;
             frontier.Remove(next);
@@ -431,7 +465,7 @@ public class IslandManager : MonoBehaviour
         islandCellSets.Add(islandGridSet);
 
         AddLandmarks(Vector2Int.RoundToInt(startPos), type, islandGridSet);
-        DistributeResources(occupiedCells, type);
+        DistributeResources(occupiedCells, type, islandIdx);
 
         RenderIsland(startPos, type, islandIdx, islandGridSet);
     }
@@ -588,7 +622,7 @@ public class IslandManager : MonoBehaviour
         { type = t; clusterCount = count; clusterRadius = radius; spawnChance = chance; }
     }
 
-    private void DistributeResources(HashSet<Vector2> cells, IslandType biome)
+    private void DistributeResources(HashSet<Vector2> cells, IslandType biome, int islandIdx)
     {
         List<Vector2> cellList = new List<Vector2>(cells);
         cellList.RemoveAll(p => IsTerrainBlocked(Vector2Int.RoundToInt(p)));
@@ -600,16 +634,34 @@ public class IslandManager : MonoBehaviour
             return cmpX != 0 ? cmpX : a.y.CompareTo(b.y);
         });
 
+        string abundance = "Normal";
+        if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom != null)
+        {
+            if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.ResourceAbundance, out object abObj) && abObj != null)
+                abundance = abObj.ToString();
+            else if (PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue("Abundance", out object legacyAbObj) && legacyAbObj != null)
+                abundance = legacyAbObj.ToString();
+        }
+
+        float clusterMult = abundance == "Low" ? 0.65f : (abundance == "High" ? 1.50f : 1.0f);
+        float chanceMult = abundance == "Low" ? 0.72f : (abundance == "High" ? 1.28f : 1.0f);
+        int radiusDelta = abundance == "Low" ? -1 : (abundance == "High" ? 1 : 0);
+
+        // Local deterministic PRNG keeps resource abundance changes isolated from global island RNG
+        int seedHash = unchecked((islandIdx + 1) * 73856093 ^ Mathf.RoundToInt(cellList[0].x) * 19349663 ^ Mathf.RoundToInt(cellList[0].y) * 83492791 ^ (int)biome * 265443576);
+        System.Random resRng = new System.Random(seedHash);
+
         ResourceConfig[] configs = GetResourceConfigsForBiome(biome);
         foreach (var cfg in configs)
         {
-            string abundance = PhotonNetwork.CurrentRoom?.CustomProperties["Abundance"] as string;
-            int clusters = Mathf.Max(1, Mathf.RoundToInt(cfg.clusterCount *
-                (abundance == "Low" ? .65f : abundance == "High" ? 1.5f : 1f)));
+            int clusters = Mathf.Max(1, Mathf.RoundToInt(cfg.clusterCount * clusterMult));
+            int radius = Mathf.Max(1, cfg.clusterRadius + (cfg.clusterRadius >= 2 ? radiusDelta : 0));
+            float chance = Mathf.Clamp(cfg.spawnChance * chanceMult, 0.18f, 0.96f);
+
             for (int h = 0; h < clusters; h++)
             {
-                Vector2 hubCenter = cellList[Random.Range(0, cellList.Count)];
-                CreateResourceCluster(hubCenter, cfg.type, cfg.clusterRadius, cfg.spawnChance);
+                Vector2 hubCenter = cellList[resRng.Next(0, cellList.Count)];
+                CreateResourceCluster(hubCenter, cfg.type, radius, chance, resRng);
             }
         }
     }
@@ -657,7 +709,7 @@ public class IslandManager : MonoBehaviour
         }
     }
 
-    private void CreateResourceCluster(Vector2 center, ResourceType type, int radius, float spawnChance)
+    private void CreateResourceCluster(Vector2 center, ResourceType type, int radius, float spawnChance, System.Random rng)
     {
         for (int x = -radius; x <= radius; x++)
         {
@@ -667,7 +719,7 @@ public class IslandManager : MonoBehaviour
                 {
                     Vector2 pos = new Vector2(Mathf.Round(center.x + x), Mathf.Round(center.y + y));
                     if (IsLand(pos) && !IsTerrainBlocked(Vector2Int.RoundToInt(pos)) &&
-                        !resourceNodes.ContainsKey(pos) && Random.value < spawnChance)
+                        !resourceNodes.ContainsKey(pos) && rng.NextDouble() < spawnChance)
                     {
                         SpawnResourceNode(pos, type);
                     }

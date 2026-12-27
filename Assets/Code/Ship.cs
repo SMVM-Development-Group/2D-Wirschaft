@@ -66,9 +66,17 @@ public class Ship : MonoBehaviour
 
     // Naval combat (for Military ships)
     private float lastCannonFireTime = -10f;
-    private const float CannonRange = 16f;
-    private const int CannonDamage = 28;
+    private const float CannonRangeValue = 16f;
+    private const int CannonDamageValue = 28;
     private const float CannonCooldown = 2.3f;
+    public int CannonDamage => CannonDamageValue;
+    public float CannonRange => CannonRangeValue;
+
+    // Wake, selection ring & route visuals
+    private float wakeTimer;
+    private LineRenderer cannonRangeLine;
+    private LineRenderer routeLine;
+    private Material overlayLineMat;
 
     // Throttled exploration while sailing
     private Vector2 lastExploredPos;
@@ -112,8 +120,8 @@ public class Ship : MonoBehaviour
         netTargetPos = transform.position;
         netTargetRot = transform.rotation.eulerAngles.z;
 
-        // ONLY assign local crew to local ships (fixes remote ships stealing local villagers!)
-        if (isLocal && assignedCrew == null)
+        // ONLY assign local crew once the ship has finished construction!
+        if (isLocal && IsConstructed() && assignedCrew == null)
         {
             AssignFirstAvailableVillager();
         }
@@ -121,6 +129,7 @@ public class Ship : MonoBehaviour
 
     private void OnDestroy()
     {
+        if (overlayLineMat != null) Destroy(overlayLineMat);
         ReleaseCrew();
         CleanupEmbarkedUnitsOnDestroy();
         if (ShipCargoUI.Instance != null) ShipCargoUI.Instance.NotifyShipDestroyed(this);
@@ -194,6 +203,8 @@ public class Ship : MonoBehaviour
         {
             UpdateNavalCombat();
         }
+
+        UpdateSelectedOverlays();
     }
 
     // ── Sailing & Full-Map Water Pathfinding ─────────────────────────────────
@@ -298,14 +309,30 @@ public class Ship : MonoBehaviour
         float newAngle = Mathf.MoveTowardsAngle(curAngle, desiredAngle, rotationSpeed * Time.deltaTime);
         transform.rotation = Quaternion.Euler(0f, 0f, newAngle);
 
-        Vector2 nextPos = Vector2.MoveTowards(pos, wp, moveSpeed * Time.deltaTime);
+        // Turn-before-thrust scaling makes ships arc smoothly through maneuvers instead of sliding sideways
+        float headingRad = (newAngle + 90f) * Mathf.Deg2Rad;
+        Vector2 heading = new Vector2(Mathf.Cos(headingRad), Mathf.Sin(headingRad));
+        float align = Mathf.Clamp01(Vector2.Dot(heading, dir.normalized) * 0.5f + 0.5f);
+        float effSpeed = moveSpeed * Mathf.Lerp(0.38f, 1.0f, align);
+
+        Vector2 nextPos = Vector2.MoveTowards(pos, wp, effSpeed * Time.deltaTime);
         transform.position = new Vector3(nextPos.x, nextPos.y, transform.position.z);
 
-        // Throttled exploration while sailing (every 3 units moved -> zero per-frame Fog rebuild lag!)
+        // Animated water V-wake streaks behind stern
+        wakeTimer -= Time.deltaTime;
+        if (wakeTimer <= 0f)
+        {
+            wakeTimer = 0.24f;
+            CombatVFX.SpawnShipWake(transform.position, newAngle, shipLevel >= 3 ? 1.35f : (shipLevel == 2 ? 1.12f : 0.92f));
+        }
+
+        // Throttled exploration synced to actual ship FogRevealer radius (9/10/12 instead of hardcoded 16!)
         if (Vector2.Distance(nextPos, lastExploredPos) >= 3.0f)
         {
             lastExploredPos = nextPos;
-            FogProjector.RegisterExploration(nextPos, 16f);
+            FogRevealer fr = GetComponent<FogRevealer>();
+            float rad = fr != null && fr.radius > 0f ? fr.radius : (shipLevel >= 3 ? 12f : (shipLevel == 2 ? 10f : 9f));
+            FogProjector.RegisterExploration(nextPos, rad);
         }
     }
 
@@ -322,6 +349,13 @@ public class Ship : MonoBehaviour
         netTargetPos = pos;
         netTargetRot = rotZ;
         hasNetTransform = true;
+
+        // Release initial dock occupancy on remote clients once the ship sails away!
+        if (!HasLeftDock && buildingInstance != null && Vector2.Distance(pos, spawnOrigin) > 1.5f)
+        {
+            HasLeftDock = true;
+            BuildingManager.UnregisterOccupancy(transform.position, buildingInstance.FootprintWidth, buildingInstance.FootprintHeight);
+        }
     }
 
     // ── Naval Combat (Military Ships) ────────────────────────────────────────
@@ -330,15 +364,16 @@ public class Ship : MonoBehaviour
     {
         if (Time.time < lastCannonFireTime + CannonCooldown) return;
 
-        // 1. Hostile Ships
+        // 1. Hostile Ships (respects Fog of War!)
         Ship bestShip = null;
         float bestDist = float.MaxValue;
         for (int i = 0; i < ActiveShips.Count; i++)
         {
             Ship other = ActiveShips[i];
             if (other == null || other == this || other.ownerActorNumber == ownerActorNumber || other.currentHP <= 0) continue;
+            if (!FogProjector.IsVisible(other.transform.position)) continue;
             float d = Vector2.Distance(transform.position, other.transform.position);
-            if (d <= CannonRange && d < bestDist) { bestDist = d; bestShip = other; }
+            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestShip = other; }
         }
 
         if (bestShip != null)
@@ -346,20 +381,21 @@ public class Ship : MonoBehaviour
             lastCannonFireTime = Time.time;
             FireCannonAt(bestShip.transform.position, bestShip.transform, () =>
             {
-                if (bestShip != null && bestShip.currentHP > 0) bestShip.TakeDamage(CannonDamage, ownerActorNumber);
+                if (bestShip != null && bestShip.currentHP > 0) bestShip.TakeDamage(CannonDamageValue, ownerActorNumber);
             });
             return;
         }
 
-        // 2. Hostile Shoreline Soldiers
+        // 2. Hostile Shoreline Soldiers (respects Fog of War & embarked state!)
         Soldier bestSol = null;
         bestDist = float.MaxValue;
         for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
             Soldier s = Soldier.ActiveSoldiers[i];
-            if (s == null || s.IsDead || s.ownerActorNumber == ownerActorNumber) continue;
+            if (s == null || s.IsDead || s.isEmbarked || s.ownerActorNumber == ownerActorNumber) continue;
+            if (!FogProjector.IsVisible(s.Position2D)) continue;
             float d = Vector2.Distance(transform.position, s.Position2D);
-            if (d <= CannonRange && d < bestDist) { bestDist = d; bestSol = s; }
+            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestSol = s; }
         }
 
         if (bestSol != null)
@@ -367,20 +403,21 @@ public class Ship : MonoBehaviour
             lastCannonFireTime = Time.time;
             FireCannonAt(bestSol.transform.position, bestSol.transform, () =>
             {
-                if (bestSol != null && !bestSol.IsDead) bestSol.TakeDamage(CannonDamage, ownerActorNumber);
+                if (bestSol != null && !bestSol.IsDead) bestSol.TakeDamage(CannonDamageValue, ownerActorNumber);
             });
             return;
         }
 
-        // 3. Hostile Coastal Buildings
+        // 3. Hostile Coastal Buildings (respects Fog of War!)
         BuildingInstance bestBld = null;
         bestDist = float.MaxValue;
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (b == null || b.ownerActorNumber == ownerActorNumber || b.currentHP <= 0 || b.GetComponent<Ship>() != null) continue;
+            if (!FogProjector.IsVisible(b.transform.position)) continue;
             float d = b.DistanceToFootprint(transform.position);
-            if (d <= CannonRange && d < bestDist) { bestDist = d; bestBld = b; }
+            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestBld = b; }
         }
 
         if (bestBld != null)
@@ -389,7 +426,7 @@ public class Ship : MonoBehaviour
             Vector2 edge = bestBld.GetClosestPointOnFootprint(transform.position);
             FireCannonAt(edge, null, () =>
             {
-                if (bestBld != null && bestBld.currentHP > 0) bestBld.TakeDamage(CannonDamage, ownerActorNumber);
+                if (bestBld != null && bestBld.currentHP > 0) bestBld.TakeDamage(CannonDamageValue, ownerActorNumber);
             });
         }
     }
@@ -410,9 +447,25 @@ public class Ship : MonoBehaviour
 
     public void AssignFirstAvailableVillager()
     {
-        if (!isLocal || assignedCrew != null || VillagerManager.Instance == null) return;
-        Villager v = VillagerManager.Instance.GetAvailableVillager(transform.position, false);
+        if (!isLocal || !IsConstructed() || assignedCrew != null || VillagerManager.Instance == null) return;
+        // Prefer a villager on the adjacent island first, then fall back to nearest globally
+        Villager v = VillagerManager.Instance.GetAvailableVillager(transform.position, true)
+                  ?? VillagerManager.Instance.GetAvailableVillager(transform.position, false);
         if (v != null) AssignCrew(v);
+    }
+
+    public int CountNearbySoldiers(SoldierType type, float radius = 35f)
+    {
+        int count = 0;
+        Vector2 pos = transform.position;
+        float rSqr = radius * radius;
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s == null || s.IsDead || s.isEmbarked || !s.IsOwnedByLocalPlayer || s.soldierType != type || !s.gameObject.activeInHierarchy) continue;
+            if ((s.Position2D - pos).sqrMagnitude <= rSqr) count++;
+        }
+        return count;
     }
 
     public bool HasCrew() => assignedCrew != null;
@@ -621,6 +674,7 @@ public class Ship : MonoBehaviour
 
         slot.content = ShipSlot.SlotContent.Soldier;
         slot.soldierType = soldier.soldierType;
+        slot.weaponMaterial = soldier.weaponMaterial;
         slot.loadedSoldierRef = soldier;
         slot.amount = 1;
         AudioManager.Instance?.PlayCargoSound(transform.position);
@@ -701,6 +755,9 @@ public class Ship : MonoBehaviour
     {
         if (!isLocal) return;
 
+        // Stop auto-boarding immediately so unloaded soldiers aren't sucked straight back onto the ship!
+        autoBoardNearbySoldiers = false;
+
         Vector2 landPos = FindNearestLandTile(12);
         if (!IslandManager.IsLand(landPos))
         {
@@ -709,6 +766,7 @@ public class Ship : MonoBehaviour
             return;
         }
 
+        HashSet<Vector2Int> usedTiles = new HashSet<Vector2Int>();
         int unloadedItems = 0;
         for (int i = 0; i < slots.Count; i++)
         {
@@ -722,10 +780,11 @@ public class Ship : MonoBehaviour
             }
             else if (slot.content == ShipSlot.SlotContent.Builder)
             {
-                Vector2 spawnP = FindSafeLandAround(landPos, 3);
+                Vector2 spawnP = FindSafeLandAround(landPos, 5, usedTiles);
                 if (slot.villager != null)
                 {
                     slot.villager.ReleaseFromShip();
+                    slot.villager.SetHomeAnchor(spawnP);
                     slot.villager.transform.position = new Vector3(spawnP.x, spawnP.y, -0.22f);
                     slot.villager.gameObject.SetActive(true);
                 }
@@ -737,7 +796,7 @@ public class Ship : MonoBehaviour
             }
             else if (slot.content == ShipSlot.SlotContent.Soldier)
             {
-                Vector2 spawnP = FindSafeLandAround(landPos, 4);
+                Vector2 spawnP = FindSafeLandAround(landPos, 6, usedTiles);
                 if (slot.loadedSoldierRef != null)
                 {
                     slot.loadedSoldierRef.transform.position = new Vector3(spawnP.x, spawnP.y, -0.24f);
@@ -751,10 +810,11 @@ public class Ship : MonoBehaviour
                 else if (GameManager.Instance != null)
                 {
                     int newId = NetEvents.AllocateNetId();
-                    GameManager.Instance.SpawnSoldierFromNetwork(newId, slot.soldierType, WeaponMaterial.Stone, ownerActorNumber, new Vector3(spawnP.x, spawnP.y, 0f));
+                    WeaponMaterial mat = slot.weaponMaterial;
+                    GameManager.Instance.SpawnSoldierFromNetwork(newId, slot.soldierType, mat, ownerActorNumber, new Vector3(spawnP.x, spawnP.y, 0f));
                     if (PhotonNetwork.InRoom)
                     {
-                        NetEvents.RaiseReliable(NetEvents.SoldierSpawn, new object[] { newId, (int)slot.soldierType, (int)WeaponMaterial.Stone, ownerActorNumber, spawnP.x, spawnP.y });
+                        NetEvents.RaiseReliable(NetEvents.SoldierSpawn, new object[] { newId, (int)slot.soldierType, (int)mat, ownerActorNumber, spawnP.x, spawnP.y });
                     }
                 }
                 unloadedItems++;
@@ -788,6 +848,7 @@ public class Ship : MonoBehaviour
             if (slot.villager != null)
             {
                 slot.villager.ReleaseFromShip();
+                slot.villager.SetHomeAnchor(landPos);
                 slot.villager.transform.position = new Vector3(landPos.x, landPos.y, -0.22f);
                 slot.villager.gameObject.SetActive(true);
             }
@@ -854,7 +915,7 @@ public class Ship : MonoBehaviour
         }
     }
 
-    private bool IsNearFriendlyCoastOrPier()
+    public bool IsNearFriendlyCoastOrPier()
     {
         Vector2Int center = BuildingManager.ToGrid(transform.position);
         for (int r = 1; r <= 12; r++)
@@ -890,7 +951,7 @@ public class Ship : MonoBehaviour
         return transform.position;
     }
 
-    private Vector2 FindSafeLandAround(Vector2 origin, int radius)
+    private Vector2 FindSafeLandAround(Vector2 origin, int radius, HashSet<Vector2Int> usedTiles = null)
     {
         Vector2Int c = BuildingManager.ToGrid(origin);
         for (int r = 0; r <= radius; r++)
@@ -899,8 +960,11 @@ public class Ship : MonoBehaviour
             {
                 for (int dy = -r; dy <= r; dy++)
                 {
+                    if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
                     Vector2Int g = c + new Vector2Int(dx, dy);
-                    if (IslandManager.IsLand(g) && !BuildingManager.IsOccupied(g)) return g;
+                    if (!IslandManager.IsLand(g) || BuildingManager.IsOccupied(g)) continue;
+                    if (usedTiles != null && !usedTiles.Add(g)) continue;
+                    return g;
                 }
             }
         }
@@ -923,6 +987,18 @@ public class Ship : MonoBehaviour
         }
 
         FloatingCombatText.Spawn(transform.position + Vector3.up * 0.7f, $"-{damage}", UITheme.TextNegative);
+        CombatVFX.SpawnBuildingHitSparks(transform.position, damage >= 20);
+
+        if (isLocal)
+        {
+            Player_UI.Instance?.TriggerMinimapPing(transform.position, UITheme.AccentRedHi);
+            NotificationManager.Instance?.NotifyAt(
+                $"ship_hit_{netId}",
+                $"{GetShipName()} wird angegriffen! ({currentHP}/{maxHP} HP)",
+                transform.position,
+                6f,
+                NotificationType.Combat);
+        }
 
         if (PhotonNetwork.InRoom)
         {
@@ -945,6 +1021,7 @@ public class Ship : MonoBehaviour
             buildingInstance.UpdateHealthBar();
         }
         FloatingCombatText.Spawn(transform.position + Vector3.up * 0.7f, $"-{damage}", UITheme.TextNegative);
+        CombatVFX.SpawnBuildingHitSparks(transform.position, damage >= 20);
         if (currentHP <= 0) Sink(broadcast: false);
     }
 
@@ -957,12 +1034,21 @@ public class Ship : MonoBehaviour
     {
         if (isSinking) return;
         isSinking = true;
+        isMoving = false;
+        currentPath.Clear();
+
+        ActiveShips.Remove(this);
+        if (netId > 0 && shipByNetId.TryGetValue(netId, out Ship cur) && cur == this)
+            shipByNetId.Remove(netId);
 
         if (isLocal)
         {
-            NotificationManager.Instance?.Notify("ship_sunk", $"{GetShipName()} wurde versenkt!", 5f, NotificationType.Combat);
+            NotificationManager.Instance?.NotifyAt("ship_sunk", $"{GetShipName()} wurde versenkt!", transform.position, 5f, NotificationType.Combat);
+            Player_UI.Instance?.TriggerMinimapPing(transform.position, UITheme.AccentRedHi);
         }
 
+        CombatVFX.SpawnCannonExplosion(transform.position);
+        CombatVFX.SpawnWaterSplash(transform.position, 1.85f);
         AudioManager.Instance?.PlayDemolishSound(transform.position);
 
         if (broadcast && PhotonNetwork.InRoom)
@@ -970,12 +1056,121 @@ public class Ship : MonoBehaviour
             NetEvents.RaiseReliable(NetEvents.ShipDestroy, new object[] { netId });
         }
 
+        Collider2D col = GetComponent<Collider2D>();
+        if (col != null) col.enabled = false;
+        if (cannonRangeLine != null) cannonRangeLine.enabled = false;
+        if (routeLine != null) routeLine.enabled = false;
+        if (ShipCargoUI.Instance != null) ShipCargoUI.Instance.NotifyShipDestroyed(this);
+
+        if (gameObject.activeInHierarchy)
+            StartCoroutine(SinkAnimationRoutine());
+        else
+            Destroy(gameObject);
+    }
+
+    private System.Collections.IEnumerator SinkAnimationRoutine()
+    {
+        float dur = 0.80f;
+        float elapsed = 0f;
+        Vector3 startScale = transform.localScale;
+        float startRot = transform.rotation.eulerAngles.z;
+        Color startCol = spriteRenderer != null ? spriteRenderer.color : Color.white;
+
+        while (elapsed < dur)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / dur);
+            transform.localScale = startScale * Mathf.Lerp(1f, 0.55f, t);
+            transform.rotation = Quaternion.Euler(0f, 0f, startRot + t * 28f);
+            if (spriteRenderer != null)
+            {
+                Color c = Color.Lerp(startCol, new Color(0.20f, 0.36f, 0.50f, 0f), t);
+                spriteRenderer.color = c;
+            }
+            yield return null;
+        }
+        CombatVFX.SpawnWaterSplash(transform.position, 1.4f);
         Destroy(gameObject);
     }
 
     public void SetSelected(bool sel)
     {
         isSelected = sel;
+        UpdateSelectedOverlays();
+    }
+
+    private void UpdateSelectedOverlays()
+    {
+        if (!isLocal) return;
+
+        bool showCannon = isSelected && IsConstructed() && IsMilitaryShip() && !isSinking;
+        bool showRoute = isSelected && isMoving && currentPath.Count > currentWaypointIndex && !isSinking;
+
+        if ((showCannon || showRoute) && overlayLineMat == null)
+        {
+            overlayLineMat = new Material(UITheme.FindSafeShader("Sprites/Default", "Unlit/Color"));
+        }
+
+        if (showCannon)
+        {
+            if (cannonRangeLine == null)
+            {
+                GameObject go = new GameObject("ShipCannonRange");
+                go.transform.SetParent(transform, false);
+                cannonRangeLine = go.AddComponent<LineRenderer>();
+                cannonRangeLine.useWorldSpace = true;
+                cannonRangeLine.loop = true;
+                cannonRangeLine.positionCount = 60;
+                cannonRangeLine.startWidth = 0.10f;
+                cannonRangeLine.endWidth = 0.10f;
+                cannonRangeLine.sharedMaterial = overlayLineMat;
+                cannonRangeLine.startColor = new Color(0.96f, 0.78f, 0.26f, 0.58f);
+                cannonRangeLine.endColor = cannonRangeLine.startColor;
+                cannonRangeLine.sortingOrder = 26;
+            }
+            cannonRangeLine.enabled = true;
+            Vector3 c = transform.position;
+            for (int i = 0; i < 60; i++)
+            {
+                float a = i * Mathf.PI * 2f / 60f;
+                cannonRangeLine.SetPosition(i, new Vector3(c.x + Mathf.Cos(a) * CannonRangeValue, c.y + Mathf.Sin(a) * CannonRangeValue, -0.18f));
+            }
+        }
+        else if (cannonRangeLine != null)
+        {
+            cannonRangeLine.enabled = false;
+        }
+
+        if (showRoute)
+        {
+            if (routeLine == null)
+            {
+                GameObject go = new GameObject("ShipRouteLine");
+                go.transform.SetParent(transform, false);
+                routeLine = go.AddComponent<LineRenderer>();
+                routeLine.useWorldSpace = true;
+                routeLine.startWidth = 0.14f;
+                routeLine.endWidth = 0.14f;
+                routeLine.sharedMaterial = overlayLineMat;
+                routeLine.startColor = new Color(0.32f, 0.88f, 1.00f, 0.72f);
+                routeLine.endColor = new Color(0.96f, 0.82f, 0.34f, 0.72f);
+                routeLine.sortingOrder = 25;
+            }
+            int remaining = currentPath.Count - currentWaypointIndex;
+            int step = Mathf.Max(1, remaining / 40);
+            List<Vector3> pts = new List<Vector3>(44) { new Vector3(transform.position.x, transform.position.y, -0.20f) };
+            for (int i = currentWaypointIndex; i < currentPath.Count; i += step)
+                pts.Add(new Vector3(currentPath[i].x, currentPath[i].y, -0.20f));
+            Vector2 lastWp = currentPath[currentPath.Count - 1];
+            pts.Add(new Vector3(lastWp.x, lastWp.y, -0.20f));
+            routeLine.positionCount = pts.Count;
+            routeLine.SetPositions(pts.ToArray());
+            routeLine.enabled = true;
+        }
+        else if (routeLine != null)
+        {
+            routeLine.enabled = false;
+        }
     }
 
     public bool IsMoving() => isMoving;

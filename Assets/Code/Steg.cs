@@ -30,7 +30,11 @@ public class Steg : MonoBehaviour
     void OnDisable()
     {
         // Nur deregistrieren, wenn wir vorher sauber registriert wurden (Grid-Position bekannt).
-        if (registered) BuildingManager.UnregisterSteg(this);
+        if (registered)
+        {
+            BuildingManager.UnregisterSteg(this);
+            registered = false;
+        }
     }
 
     // Initialize the steg to the nearest integer grid position (1x1 cells).

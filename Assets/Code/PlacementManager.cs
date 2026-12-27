@@ -25,6 +25,7 @@ public class PlacementManager : MonoBehaviour
     private readonly List<Renderer> ghostCellRenderers = new List<Renderer>();
     private SpriteRenderer ghostPreviewSprite;
     private Material ghostMaterial;
+    private Material ghostRangeMat;
 
     private bool isPlacing;
     private bool isValidPlacement;
@@ -33,6 +34,8 @@ public class PlacementManager : MonoBehaviour
     private int currentOccupiedWidth = 1;
     private int currentOccupiedHeight = 1;
     private bool shipFlip180;
+    private bool isRightMouseDown;
+    private Vector2 rightDownScreen;
 
     // Pier drag state
     private bool isDraggingPier;
@@ -71,6 +74,7 @@ public class PlacementManager : MonoBehaviour
 
         Shader s = UITheme.FindSafeShader("Sprites/Default", "Unlit/Texture");
         ghostMaterial = new Material(s);
+        ghostRangeMat = new Material(s);
         pierValidMat = new Material(s) { color = new Color(0.25f, 0.92f, 0.45f, 0.55f) };
         pierInvalidMat = new Material(s) { color = new Color(0.95f, 0.28f, 0.28f, 0.55f) };
     }
@@ -83,6 +87,7 @@ public class PlacementManager : MonoBehaviour
     private void OnDestroy()
     {
         if (ghostMaterial != null) Destroy(ghostMaterial);
+        if (ghostRangeMat != null) Destroy(ghostRangeMat);
         if (pierValidMat != null) Destroy(pierValidMat);
         if (pierInvalidMat != null) Destroy(pierInvalidMat);
         if (Instance == this) Instance = null;
@@ -97,7 +102,7 @@ public class PlacementManager : MonoBehaviour
         {
             NotificationManager.Instance?.Notify(
                 "cant_afford",
-                $"Nicht genug Rohstoffe für {data.buildingName}!",
+                $"Nicht genug Rohstoffe für {UITheme.GetLocalizedBuildingName(data)}!",
                 3f,
                 NotificationType.Warning);
             AudioManager.Instance?.PlayErrorSound();
@@ -143,6 +148,7 @@ public class PlacementManager : MonoBehaviour
         isPlacing = false;
         currentBuilding = null;
         isDraggingPier = false;
+        isRightMouseDown = false;
         hasTouchPreview = false;
         isTouchDown = false;
         activeTouchId = -1;
@@ -233,12 +239,37 @@ public class PlacementManager : MonoBehaviour
         if (mainCamera == null) mainCamera = Camera.main;
         if (mainCamera == null) return;
 
-        // Escape or Right-Click cancels placement
-        if ((Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame) ||
-            (Mouse.current != null && Mouse.current.rightButton.wasPressedThisFrame))
+        // Escape cancels placement immediately (consuming Escape so Pause doesn't also open)
+        if (!UITheme.WasEscapeConsumedThisFrame && Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
         {
+            UITheme.ConsumeEscapeThisFrame();
             CancelPlacement();
             return;
+        }
+
+        // Right-click cancels placement ONLY on a clean click (<= 8px drag) so right-drag camera pan works!
+        if (Mouse.current != null)
+        {
+            if (Mouse.current.rightButton.wasPressedThisFrame)
+            {
+                isRightMouseDown = true;
+                rightDownScreen = Mouse.current.position.ReadValue();
+            }
+            else if (isRightMouseDown && Mouse.current.rightButton.wasReleasedThisFrame)
+            {
+                isRightMouseDown = false;
+                if (Vector2.Distance(rightDownScreen, Mouse.current.position.ReadValue()) <= 8f)
+                {
+                    CancelPlacement();
+                    return;
+                }
+            }
+
+            // On touchscreen laptops, moving the mouse immediately hands control back from touch preview
+            if (hasTouchPreview && Mouse.current.delta.ReadValue().sqrMagnitude > 2f)
+            {
+                hasTouchPreview = false;
+            }
         }
 
         // Rotate normal buildings with R (or flip ship bow 180 deg with R!)
@@ -596,14 +627,15 @@ public class PlacementManager : MonoBehaviour
             });
         }
 
-        // Remove covered resource nodes (synced!)
+        // Hide resource nodes under the blueprint until construction completes
+        // (cancelling a 0% blueprint restores the deposit; completing permanently removes & syncs it!)
         float startX = -(currentOccupiedWidth - 1) / 2f;
         float startY = -(currentOccupiedHeight - 1) / 2f;
         for (int x = 0; x < currentOccupiedWidth; x++)
         {
             for (int y = 0; y < currentOccupiedHeight; y++)
             {
-                IslandManager.RemoveResourceNodeAt(center + new Vector2(startX + x, startY + y), broadcast: true);
+                IslandManager.SetResourceNodeHidden(center + new Vector2(startX + x, startY + y), true);
             }
         }
 
@@ -673,12 +705,15 @@ public class PlacementManager : MonoBehaviour
         virtualStegs.Clear();
         int woodPerCell = currentBuilding != null ? Mathf.Max(1, currentBuilding.woodCost) : 1;
         int availableWood = Player_UI.Instance != null ? Player_UI.Instance.GetResource("holz") : 0;
+        float halfMap = GridManager.Instance != null ? GridManager.Instance.HalfGridSize - 4f : 340f;
 
         for (int i = 0; i < ordered.Count; i++)
         {
             Vector2Int g = ordered[reverse ? ordered.Count - i - 1 : i];
+            if (Mathf.Abs(g.x) > halfMap || Mathf.Abs(g.y) > halfMap) continue;
             if (IslandManager.IsLand(g) || BuildingManager.IsOccupied(g) || virtualStegs.Contains(g)) continue;
             if (!FogProjector.IsExplored(g)) continue;
+            if (IsActiveShipBlockingCell(g)) continue;
 
             bool adjLand = BuildingManager.HasLandAdjacency(g);
             bool adjExistingPier = BuildingManager.HasPierAdjacency(g);
@@ -939,8 +974,21 @@ public class PlacementManager : MonoBehaviour
         return waterB > waterA ? rotB : rotA;
     }
 
+    private static bool IsActiveShipBlockingCell(Vector2Int cell)
+    {
+        Vector2 p = new Vector2(cell.x, cell.y);
+        for (int i = 0; i < Ship.ActiveShips.Count; i++)
+        {
+            Ship sh = Ship.ActiveShips[i];
+            if (sh == null || !sh.HasLeftDock) continue;
+            if (Vector2.SqrMagnitude((Vector2)sh.transform.position - p) < 2.25f) return true;
+        }
+        return false;
+    }
+
     private bool IsValidShipFootprint(Vector2 center, int w, int h)
     {
+        float halfMap = GridManager.Instance != null ? GridManager.Instance.HalfGridSize - 4f : 340f;
         float startX = -(w - 1) / 2f;
         float startY = -(h - 1) / 2f;
         bool adjacentToOwnPier = false;
@@ -951,8 +999,10 @@ public class PlacementManager : MonoBehaviour
             for (int y = 0; y < h; y++)
             {
                 Vector2Int g = BuildingManager.ToGrid(center + new Vector2(startX + x, startY + y));
+                if (Mathf.Abs(g.x) > halfMap || Mathf.Abs(g.y) > halfMap) return false;
                 if (!FogProjector.IsExplored(g)) return false;
                 if (IslandManager.IsLand(g) || BuildingManager.IsOccupied(g)) return false;
+                if (IsActiveShipBlockingCell(g)) return false;
 
                 if (!adjacentToOwnPier)
                 {
@@ -962,7 +1012,7 @@ public class PlacementManager : MonoBehaviour
                         if (BuildingManager.IsStegAt(n))
                         {
                             int islandId = BuildingManager.GetPierConnectedIslandId(n);
-                            if (islandId < 0 || WarehouseManager.Instance == null || WarehouseManager.Instance.IsIslandOwnedByLocal(islandId))
+                            if (islandId >= 0 && (WarehouseManager.Instance == null || WarehouseManager.Instance.IsIslandOwnedByLocal(islandId)))
                             {
                                 adjacentToOwnPier = true;
                                 break;
@@ -1035,6 +1085,31 @@ public class PlacementManager : MonoBehaviour
                 sz.y > 0.01f ? unrotH / sz.y : 1f);
             previewObj.transform.localScale = new Vector3(uni, uni, 1f);
         }
+
+        // Defense Tower live attack range preview ring!
+        if (currentBuilding != null && currentBuilding.isDefenseTower)
+        {
+            float range = currentBuilding.towerRange > 0f ? currentBuilding.towerRange : 9.5f;
+            GameObject ringGO = new GameObject("TowerRangePreview");
+            ringGO.transform.SetParent(ghostParent.transform, false);
+            ringGO.transform.localPosition = new Vector3(0f, 0f, -0.01f);
+            LineRenderer lr = ringGO.AddComponent<LineRenderer>();
+            lr.useWorldSpace = false;
+            lr.loop = true;
+            const int segs = 56;
+            lr.positionCount = segs;
+            lr.startWidth = 0.14f;
+            lr.endWidth = 0.14f;
+            lr.sharedMaterial = ghostRangeMat;
+            lr.startColor = new Color(0.95f, 0.78f, 0.30f, 0.65f);
+            lr.endColor = new Color(0.95f, 0.78f, 0.30f, 0.65f);
+            lr.sortingOrder = 34;
+            for (int i = 0; i < segs; i++)
+            {
+                float a = (i / (float)segs) * Mathf.PI * 2f;
+                lr.SetPosition(i, new Vector3(Mathf.Cos(a) * range, Mathf.Sin(a) * range, 0f));
+            }
+        }
     }
 
     private static Sprite ResolvePreviewSprite(BuildingData data)
@@ -1057,16 +1132,23 @@ public class PlacementManager : MonoBehaviour
 
     private void UpdateGhostColor(bool valid)
     {
+        float pulse = 0.90f + 0.10f * Mathf.Sin(Time.unscaledTime * 5.2f);
         if (ghostMaterial != null)
         {
             ghostMaterial.color = valid
-                ? new Color(0.22f, 0.92f, 0.45f, 0.42f)
-                : new Color(0.95f, 0.25f, 0.25f, 0.48f);
+                ? new Color(0.22f, 0.92f, 0.45f, 0.42f * pulse)
+                : new Color(0.95f, 0.25f, 0.25f, 0.48f * pulse);
+        }
+        if (ghostRangeMat != null)
+        {
+            ghostRangeMat.color = valid
+                ? new Color(0.96f, 0.80f, 0.32f, 0.68f * pulse)
+                : new Color(0.96f, 0.30f, 0.30f, 0.55f);
         }
         if (ghostPreviewSprite != null)
         {
             ghostPreviewSprite.color = valid
-                ? new Color(0.82f, 1.00f, 0.86f, 0.72f)
+                ? new Color(0.84f, 1.00f, 0.88f, 0.74f)
                 : new Color(1.00f, 0.55f, 0.55f, 0.65f);
         }
     }
