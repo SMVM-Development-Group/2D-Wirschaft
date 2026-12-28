@@ -1367,7 +1367,7 @@ public class Soldier : MonoBehaviour
 
     internal void CollectMovement(MovementBatch moving, MovementBatch stopped)
     {
-        if (!IsOwnedByLocalPlayer || IsDead || isEmbarked || netId <= 0) return;
+        if ((!IsOwnedByLocalPlayer && !isLocalAI) || IsDead || isEmbarked || netId <= 0) return;
 
         Vector2 position = Position2D;
         // Ignore tiny separation corrections while units settle into formation.

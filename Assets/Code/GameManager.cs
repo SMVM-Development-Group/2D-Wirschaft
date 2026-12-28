@@ -194,6 +194,19 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         EnsureManagerExists<WorldEventSystem>();
         EnsureManagerExists<ImperialQuestTracker>();
         WeaponUpgradeSystem.ResetForNewMatch();
+        IslandWarlordAI.ResetForNewMatch();
+    }
+
+    private static int GetConfiguredAICount()
+    {
+        if (PhotonNetwork.InRoom && PhotonNetwork.CurrentRoom != null &&
+            PhotonNetwork.CurrentRoom.CustomProperties != null &&
+            PhotonNetwork.CurrentRoom.CustomProperties.TryGetValue(LobbySettingsKeys.AICount, out object obj) &&
+            obj != null)
+        {
+            return Mathf.Clamp(System.Convert.ToInt32(obj), 0, 3);
+        }
+        return 0;
     }
 
     private static void EnsureManagerExists<T>() where T : MonoBehaviour
@@ -248,6 +261,16 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 if (!actorToIsland.ContainsKey(players[i].ActorNumber))
                 {
                     actorToIsland[players[i].ActorNumber] = GetNextFreeIslandIndex();
+                }
+            }
+
+            int aiCount = GetConfiguredAICount();
+            for (int slot = 0; slot < aiCount; slot++)
+            {
+                int aiActor = IslandWarlordAI.GetActorForSlot(slot);
+                if (!actorToIsland.ContainsKey(aiActor))
+                {
+                    actorToIsland[aiActor] = GetNextFreeIslandIndex();
                 }
             }
 
@@ -353,7 +376,12 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 BuildingManager.Instance.SpawnMainWarehouse(pos, isLocal, p.ActorNumber);
             }
 
-            if (isTestMode && players.Length < 2)
+            int aiCount = GetConfiguredAICount();
+            if (aiCount > 0)
+            {
+                IslandWarlordAI.SpawnWarlordsForMatch(aiCount);
+            }
+            else if (isTestMode && players.Length < 2)
             {
                 if (!PhotonNetwork.OfflineMode)
                     TestModeBootstrap.Create();
@@ -1219,6 +1247,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     public override void OnMasterClientSwitched(Player newMasterClient)
     {
         if (!isGameScene) return;
+        IslandWarlordAI.TakeOverAsMasterClient();
         NotificationManager.Instance?.Notify("host_switch", $"Neuer Host: {newMasterClient.NickName}", 4f, NotificationType.Info);
         Player_UI.Instance?.RefreshScoreboard();
     }

@@ -1,10 +1,10 @@
 #screen {
     flex-grow: 1;
-    color: #fff5dc;
+    color: #f6ead2;
     -unity-font-definition: url("gjg.ttf");
-    font-size: 22px;
+    font-size: 20px;
     -unity-text-align: middle-center;
-    text-shadow: 0 2px 5px rgba(10, 6, 3, 0.92);
+    text-shadow: 0 2px 6px rgba(6, 4, 2, 0.95);
 }
 
 #painting, #names {
@@ -21,33 +21,49 @@
 
 #title {
     width: 100%;
-    margin-bottom: 26px;
+    margin-bottom: 22px;
 }
 
 #section {
     padding: 0;
-    border-radius: 16px;
+    border-radius: 3px;
     transition-property: background-color, border-color;
-    transition-duration: 0.25s;
+    transition-duration: 0.22s;
 }
 
+/* ── Editorial Maritime Home Menu (No glossy SaaS pills!) ───────────────── */
+
+#section.home-menu {
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0;
+    border-left-width: 1.5px;
+    border-left-color: rgba(218, 178, 102, 0.36);
+    padding: 4px 0 4px 18px;
+    margin-left: 18px;
+    margin-right: 18px;
+}
+
+/* ── Admiralty Captain's Ledger Card (Sub-Pages & Lobby) ────────────────── */
+
 #section.card-surface {
-    background-color: rgba(12, 18, 28, 0.80);
-    border-width: 1.5px;
-    border-color: rgba(232, 188, 102, 0.52);
-    border-top-color: rgba(255, 224, 146, 0.78);
-    border-radius: 16px;
+    background-color: rgba(9, 14, 22, 0.88);
+    border-width: 1px;
+    border-color: rgba(204, 165, 92, 0.44);
+    border-top-width: 2px;
+    border-top-color: rgba(235, 198, 120, 0.78);
+    border-radius: 3px;
     padding: 20px 24px 18px 24px;
 }
 
 #heading {
-    color: #ffe299;
-    font-size: 31px;
+    color: #edd296;
+    font-size: 27px;
     margin-bottom: 14px;
-    letter-spacing: 1.6px;
+    letter-spacing: 2.2px;
     -unity-font-definition: url("lbg.ttf");
+    -unity-text-align: middle-left;
     border-bottom-width: 1px;
-    border-bottom-color: rgba(232, 188, 102, 0.36);
+    border-bottom-color: rgba(214, 174, 96, 0.34);
     padding-bottom: 8px;
 }
 
@@ -57,88 +73,172 @@ Button, .unity-base-field, .unity-base-field__input, .unity-base-text-field__inp
     border-width: 0;
     margin: 0;
     padding: 0;
-    color: #fff5dc;
+    color: #f6ead2;
     -unity-text-align: middle-center;
 }
 
-Button {
+/* ── Frameless Home Menu Typography Items ───────────────────────────────── */
+
+Button.menu-item {
     align-self: stretch;
-    height: 50px;
-    margin-top: 4px;
-    margin-bottom: 4px;
-    padding-left: 18px;
-    padding-right: 18px;
-    letter-spacing: 1.5px;
-    border-radius: 10px;
-    border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.24);
-    background-color: rgba(14, 22, 34, 0.56);
-    transition-property: scale, color, background-color, border-color;
-    transition-duration: 0.22s;
+    height: 44px;
+    margin-top: 2px;
+    margin-bottom: 2px;
+    padding-left: 12px;
+    padding-right: 14px;
+    border-radius: 2px;
+    border-width: 0;
+    border-left-width: 2px;
+    border-left-color: rgba(232, 188, 102, 0);
+    background-color: rgba(0, 0, 0, 0);
+    -unity-text-align: middle-left;
+    letter-spacing: 2px;
+    font-size: 21px;
+    color: #e6d5b4;
+    text-shadow: 0 2px 8px rgba(4, 6, 10, 0.96);
+    transition-property: translate, color, background-color, border-left-color;
+    transition-duration: 0.16s;
 }
 
-Button:hover, Button:focus {
-    scale: 1.03 1.03;
-    color: #ffe394;
-    background-color: rgba(34, 48, 68, 0.86);
-    border-color: rgba(248, 208, 118, 0.85);
-    text-shadow: 0 0 12px rgba(242, 168, 64, 0.88);
-}
-
-Button:active {
-    scale: 0.98 0.98;
-}
-
-Button.primary {
-    height: 56px;
-    font-size: 24px;
-    color: #fff8e2;
-    background-color: rgba(146, 98, 28, 0.88);
-    border-width: 1.5px;
-    border-color: rgba(255, 220, 128, 0.92);
-    text-shadow: 0 2px 8px rgba(48, 22, 4, 0.95);
-    margin-bottom: 8px;
-}
-
-Button.primary:hover, Button.primary:focus {
-    scale: 1.045 1.045;
-    color: #ffffff;
-    background-color: rgba(182, 126, 36, 0.96);
-    border-color: #ffeaad;
-    text-shadow: 0 0 14px rgba(255, 214, 112, 0.95);
-}
-
-Button.secondary-gold {
-    background-color: rgba(28, 66, 54, 0.78);
-    border-color: rgba(118, 214, 152, 0.55);
-}
-
-Button.secondary-gold:hover, Button.secondary-gold:focus {
-    background-color: rgba(38, 92, 74, 0.92);
-    border-color: rgba(154, 242, 184, 0.92);
-    color: #e8ffef;
-}
-
-Button.danger {
-    background-color: rgba(108, 30, 34, 0.78);
-    border-color: rgba(235, 112, 112, 0.52);
-}
-
-Button.danger:hover, Button.danger:focus {
-    background-color: rgba(148, 40, 44, 0.94);
-    border-color: rgba(255, 148, 148, 0.92);
-    color: #ffecec;
-}
-
-Button:disabled {
-    opacity: 0.45;
+Button.menu-item:hover, Button.menu-item:focus {
+    translate: 7px 0;
+    color: #ffeaad;
+    background-color: rgba(14, 21, 32, 0.44);
+    border-left-color: #e8bc66;
+    text-shadow: 0 0 14px rgba(242, 180, 74, 0.65);
     scale: 1 1;
 }
 
+Button.menu-item:active {
+    translate: 4px 0;
+    scale: 1 1;
+}
+
+Button.menu-primary {
+    height: 52px;
+    font-size: 27px;
+    letter-spacing: 2.8px;
+    color: #fff6de;
+    -unity-font-definition: url("lbg.ttf");
+    border-left-color: rgba(232, 188, 102, 0.72);
+    background-color: rgba(16, 22, 32, 0.28);
+    margin-bottom: 4px;
+}
+
+Button.menu-primary:hover, Button.menu-primary:focus {
+    color: #ffffff;
+    background-color: rgba(132, 92, 32, 0.34);
+    border-left-color: #ffe294;
+    text-shadow: 0 0 16px rgba(255, 206, 104, 0.85);
+}
+
+Button.menu-subtle {
+    height: 34px;
+    font-size: 15px;
+    letter-spacing: 1.6px;
+    color: #bfb094;
+}
+
+Button.menu-subtle:hover, Button.menu-subtle:focus {
+    color: #f6e4ba;
+}
+
+Button.menu-quit:hover, Button.menu-quit:focus {
+    color: #e8948c;
+    border-left-color: #c85c54;
+    background-color: rgba(68, 22, 24, 0.34);
+    text-shadow: 0 0 10px rgba(212, 82, 74, 0.55);
+}
+
+.menu-divider {
+    height: 1px;
+    width: 156px;
+    margin-top: 9px;
+    margin-bottom: 8px;
+    margin-left: 12px;
+    background-color: rgba(218, 178, 102, 0.30);
+}
+
+/* ── Sub-Page & Lobby Ledger Buttons (Refined Dark Slate + Antique Brass) ─ */
+
+Button {
+    align-self: stretch;
+    height: 44px;
+    margin-top: 4px;
+    margin-bottom: 4px;
+    padding-left: 16px;
+    padding-right: 16px;
+    letter-spacing: 1.4px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: rgba(204, 165, 92, 0.30);
+    background-color: rgba(17, 25, 36, 0.78);
+    transition-property: color, background-color, border-color;
+    transition-duration: 0.16s;
+}
+
+Button:hover, Button:focus {
+    color: #ffeaad;
+    background-color: rgba(30, 42, 58, 0.92);
+    border-color: rgba(235, 198, 120, 0.78);
+    text-shadow: 0 0 10px rgba(242, 180, 74, 0.48);
+}
+
+Button:active {
+    background-color: rgba(22, 32, 46, 0.96);
+}
+
+Button.primary {
+    height: 48px;
+    font-size: 20px;
+    letter-spacing: 2px;
+    color: #fff8e4;
+    background-color: rgba(128, 88, 28, 0.88);
+    border-width: 1px;
+    border-color: rgba(238, 200, 118, 0.84);
+    text-shadow: 0 1px 6px rgba(32, 16, 4, 0.95);
+    margin-top: 6px;
+    margin-bottom: 6px;
+}
+
+Button.primary:hover, Button.primary:focus {
+    color: #ffffff;
+    background-color: rgba(154, 108, 36, 0.95);
+    border-color: #ffeaad;
+}
+
+Button.secondary-gold {
+    background-color: rgba(24, 40, 48, 0.84);
+    border-color: rgba(196, 164, 98, 0.52);
+    color: #f4e2bc;
+}
+
+Button.secondary-gold:hover, Button.secondary-gold:focus {
+    background-color: rgba(36, 58, 68, 0.94);
+    border-color: rgba(238, 202, 124, 0.88);
+    color: #fff6dc;
+}
+
+Button.danger {
+    background-color: rgba(74, 24, 28, 0.82);
+    border-color: rgba(196, 94, 90, 0.48);
+    color: #f2d4d2;
+}
+
+Button.danger:hover, Button.danger:focus {
+    background-color: rgba(108, 34, 38, 0.94);
+    border-color: rgba(232, 126, 122, 0.86);
+    color: #ffffff;
+}
+
+Button:disabled {
+    opacity: 0.42;
+}
+
 .small {
-    font-size: 16px;
-    color: #eed6aa;
-    height: 38px;
+    font-size: 15px;
+    color: #e4cfa6;
+    height: 36px;
     letter-spacing: 1px;
 }
 
@@ -160,22 +260,22 @@ Button:disabled {
 .row {
     flex-direction: row;
     align-items: center;
-    height: 42px;
+    height: 40px;
     border-bottom-width: 1px;
-    border-bottom-color: rgba(237, 193, 120, 0.24);
-    font-size: 17px;
+    border-bottom-color: rgba(214, 174, 96, 0.18);
+    font-size: 16px;
     padding-left: 4px;
     padding-right: 4px;
 }
 
 .row:hover {
-    background-color: rgba(255, 218, 138, 0.05);
+    background-color: rgba(232, 188, 102, 0.05);
 }
 
 .row > Label {
     width: 52%;
     -unity-text-align: middle-left;
-    color: #f3e4c3;
+    color: #e6d6b5;
     padding: 0;
     margin: 0;
 }
@@ -186,8 +286,8 @@ Button:disabled {
 }
 
 .row .unity-base-field__input, .row .unity-base-popup-field__text, .row TextElement {
-    color: #ffe094;
-    font-size: 18px;
+    color: #f2d48c;
+    font-size: 17px;
     -unity-text-align: middle-right;
     -unity-font-definition: initial;
     -unity-font: resource("Voyage/gjg");
@@ -195,15 +295,15 @@ Button:disabled {
 
 .row .unity-base-field__input {
     padding: 3px 8px;
-    border-radius: 6px;
-    background-color: rgba(8, 14, 22, 0.48);
+    border-radius: 2px;
+    background-color: rgba(6, 10, 16, 0.62);
     border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.22);
+    border-color: rgba(204, 165, 92, 0.24);
 }
 
 .row .unity-base-field__input:focus {
-    background-color: rgba(255, 215, 140, 0.14);
-    border-color: rgba(255, 216, 124, 0.82);
+    background-color: rgba(232, 188, 102, 0.12);
+    border-color: rgba(238, 200, 118, 0.78);
 }
 
 .seed-wrap {
@@ -218,8 +318,8 @@ Button:disabled {
 }
 
 .seed-btn {
-    width: 64px;
-    height: 30px;
+    width: 58px;
+    height: 28px;
     font-size: 13px;
     margin-left: 6px;
     margin-top: 0;
@@ -232,16 +332,16 @@ Button:disabled {
 .slider-row {
     flex-direction: row;
     align-items: center;
-    height: 40px;
+    height: 38px;
     border-bottom-width: 1px;
-    border-bottom-color: rgba(237, 193, 120, 0.22);
+    border-bottom-color: rgba(214, 174, 96, 0.18);
     font-size: 16px;
 }
 
 .slider-row > Label {
     width: 44%;
     -unity-text-align: middle-left;
-    color: #f3e4c3;
+    color: #e6d6b5;
 }
 
 .slider-row > Slider {
@@ -252,30 +352,30 @@ Button:disabled {
 .slider-row > .slider-val {
     width: 14%;
     -unity-text-align: middle-right;
-    color: #ffe094;
+    color: #f2d48c;
     font-size: 15px;
 }
 
 .unity-base-slider__tracker {
-    height: 6px;
-    background-color: rgba(16, 26, 40, 0.92);
-    border-radius: 3px;
+    height: 5px;
+    background-color: rgba(14, 22, 34, 0.94);
+    border-radius: 2px;
     border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.42);
+    border-color: rgba(204, 165, 92, 0.38);
 }
 
 .unity-base-slider__dragger {
-    width: 16px;
-    height: 16px;
-    margin-top: -6px;
-    border-radius: 8px;
-    background-color: #f6cc68;
-    border-width: 1.5px;
-    border-color: #56320c;
+    width: 14px;
+    height: 14px;
+    margin-top: -5px;
+    border-radius: 2px;
+    background-color: #e4bc62;
+    border-width: 1px;
+    border-color: #462a0a;
 }
 
 #fields {
-    margin-bottom: 12px;
+    margin-bottom: 10px;
 }
 
 .credits-title {
@@ -287,7 +387,7 @@ Button:disabled {
 }
 
 .credits-description {
-    color: #f2dbb0;
+    color: #e4cfa6;
     font-size: 15px;
     white-space: normal;
     margin-bottom: 14px;
@@ -295,44 +395,47 @@ Button:disabled {
 
 .credit-card {
     padding: 10px 14px;
-    background-color: rgba(20, 32, 48, 0.72);
-    border-radius: 8px;
+    background-color: rgba(16, 24, 36, 0.78);
+    border-radius: 2px;
     border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.30);
-    border-left-width: 3px;
-    border-left-color: #e8bc66;
+    border-color: rgba(204, 165, 92, 0.24);
+    border-left-width: 2px;
+    border-left-color: #d8ac54;
     margin-bottom: 8px;
 }
 
 .credit-role {
-    color: #ffe299;
-    font-size: 14px;
-    letter-spacing: 0.6px;
+    color: #edd296;
+    font-size: 13px;
+    letter-spacing: 0.8px;
     margin-bottom: 4px;
     -unity-text-align: middle-left;
     white-space: normal;
 }
 
 .credit-name {
-    font-size: 19px;
+    font-size: 18px;
     -unity-text-align: middle-left;
     white-space: normal;
 }
 
 #notice, #progress, .tag {
     position: absolute;
-    font-size: 16px;
-    color: #f2dbb0;
+    font-size: 15px;
+    color: #e6d5b4;
 }
 
+/* Minimalist quiet status caption — no boxed pill cutting the artwork */
 #notice {
-    bottom: 14px;
-    left: 22px;
-    padding: 6px 14px;
-    border-radius: 8px;
-    background-color: rgba(10, 16, 26, 0.72);
-    border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.34);
+    bottom: 16px;
+    left: 28px;
+    padding: 2px 4px;
+    font-size: 13px;
+    letter-spacing: 1.2px;
+    color: rgba(238, 222, 186, 0.84);
+    background-color: rgba(0, 0, 0, 0);
+    border-width: 0;
+    text-shadow: 0 2px 6px rgba(4, 6, 10, 0.96);
 }
 
 #notice.empty-notice {
@@ -354,10 +457,10 @@ Button:disabled {
     translate: -50% -100%;
     -unity-font-definition: url("lbg.ttf");
     padding: 2px 10px;
-    border-radius: 8px;
-    background-color: rgba(12, 18, 28, 0.62);
+    border-radius: 3px;
+    background-color: rgba(10, 16, 24, 0.72);
     border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.32);
+    border-color: rgba(214, 174, 96, 0.36);
     text-shadow: 0 2px 4px #10090d;
 }
 
@@ -366,24 +469,24 @@ Button:disabled {
     min-height: 90px;
     flex-shrink: 1;
     margin-bottom: 8px;
-    background-color: rgba(8, 13, 21, 0.56);
-    border-radius: 10px;
+    background-color: rgba(6, 10, 16, 0.64);
+    border-radius: 2px;
     border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.28);
+    border-color: rgba(204, 165, 92, 0.26);
     padding: 6px;
 }
 
 .list Button {
     flex-shrink: 0;
     align-self: stretch;
-    font-size: 16px;
-    height: 60px;
+    font-size: 15px;
+    height: 58px;
     margin-top: 3px;
     margin-bottom: 3px;
-    border-radius: 8px;
-    background-color: rgba(20, 32, 48, 0.72);
+    border-radius: 2px;
+    background-color: rgba(16, 24, 36, 0.78);
     border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.30);
+    border-color: rgba(204, 165, 92, 0.26);
     -unity-text-align: middle-left;
     padding-left: 14px;
     padding-right: 14px;
@@ -391,10 +494,10 @@ Button:disabled {
 
 .chat-scroll {
     height: 240px;
-    background-color: rgba(8, 13, 21, 0.66);
-    border-radius: 10px;
+    background-color: rgba(6, 10, 16, 0.72);
+    border-radius: 2px;
     border-width: 1px;
-    border-color: rgba(232, 188, 102, 0.32);
+    border-color: rgba(204, 165, 92, 0.28);
     padding: 10px 12px;
     margin-bottom: 8px;
 }
@@ -407,12 +510,12 @@ Button:disabled {
 }
 
 .table-form .row {
-    height: 36px;
-    font-size: 16px;
+    height: 34px;
+    font-size: 15px;
 }
 
 .row .unity-base-popup-field__arrow {
-    -unity-background-image-tint-color: #ffd88d;
+    -unity-background-image-tint-color: #e4bc62;
     width: 14px;
 }
 
@@ -428,18 +531,18 @@ Button:disabled {
 }
 
 .unity-base-dropdown__container-outer {
-    background-color: #101d28;
-    border-width: 1.5px;
-    border-color: #d8ac54;
-    border-radius: 8px;
+    background-color: #0d1620;
+    border-width: 1px;
+    border-color: #c89f4e;
+    border-radius: 2px;
 }
 
 .unity-base-dropdown__item {
-    color: #ffe098;
+    color: #f2d48c;
     padding: 6px 12px;
 }
 
 .unity-base-dropdown__item:hover {
-    background-color: rgba(232, 188, 102, 0.22);
+    background-color: rgba(214, 174, 96, 0.20);
     color: #ffffff;
 }

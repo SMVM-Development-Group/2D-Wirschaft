@@ -18,6 +18,7 @@ public static class LobbySettingsKeys
     public const string StartGold = "Gold";
     public const string StartTimber = "Timber";
     public const string ResourceAbundance = "Abundance";
+    public const string AICount = "AICount";
     public const string TestMode = "TestMode";
     public const string PlayerReady = "Ready";
 }

@@ -34,7 +34,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     // Live in-place room controls so Photon property updates NEVER wipe active edits or close dropdowns!
     TextField roomDisplayField, roomSeedField;
     DropdownField roomMaxPlayersDropdown, roomWorldSizeDropdown, roomWorkersDropdown, roomVillagersDropdown;
-    DropdownField roomGoldDropdown, roomTimberDropdown, roomAbundanceDropdown, roomSpeedDropdown, roomDayDropdown;
+    DropdownField roomGoldDropdown, roomTimberDropdown, roomAbundanceDropdown, roomAIDropdown, roomSpeedDropdown, roomDayDropdown;
     DropdownField roomPrivateDropdown, roomDebugDropdown;
     bool suppressControlCallbacks;
 
@@ -224,6 +224,23 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         return pick;
     }
 
+    static readonly string[] AICountLabels = { "Aus", "1 KI", "2 KI", "3 KI" };
+
+    DropdownField AICountChoice(string label, int value, Action<int> change, bool enabled = true)
+    {
+        int clamped = Mathf.Clamp(value, 0, AICountLabels.Length - 1);
+        var options = new List<string>(AICountLabels);
+        var pick = new DropdownField(options, clamped);
+        pick.RegisterValueChangedCallback(e =>
+        {
+            if (suppressControlCallbacks) return;
+            int i = options.IndexOf(e.newValue);
+            if (i >= 0 && i < AICountValues.Length) { Click(true); change(AICountValues[i]); }
+        });
+        Row(label, pick, enabled);
+        return pick;
+    }
+
     DropdownField Setting<T>(string label, string key, params T[] values)
     {
         return Choice(label, lobby.GetRoomSetting(key, values[0]), values, x => lobby.SetRoomSetting(key, x), Host);
@@ -248,6 +265,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     }
 
     static readonly int[] Sizes = { 2, 3, 4, 5, 6, 7, 8 };
+    static readonly int[] AICountValues = { 0, 1, 2, 3 };
     static readonly bool[] Switches = { false, true };
     static readonly string[] WorldSizeValues = { "Kompakt", "Standard", "Gross" };
     static readonly int[] WorkerValues = { 1, 2, 3, 4, 5, 6 };
@@ -281,7 +299,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     {
         roomDisplayField = roomSeedField = null;
         roomMaxPlayersDropdown = roomWorldSizeDropdown = roomWorkersDropdown = roomVillagersDropdown = null;
-        roomGoldDropdown = roomTimberDropdown = roomAbundanceDropdown = roomSpeedDropdown = roomDayDropdown = null;
+        roomGoldDropdown = roomTimberDropdown = roomAbundanceDropdown = roomAIDropdown = roomSpeedDropdown = roomDayDropdown = null;
         roomPrivateDropdown = roomDebugDropdown = null;
         chatButton = null;
     }
@@ -293,6 +311,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         ClearRoomControlRefs();
         bool isCard = page != "home";
         section.EnableInClassList("card-surface", isCard);
+        section.EnableInClassList("home-menu", !isCard);
         fields.EnableInClassList("table-form", page == "room");
         fields.Clear();
         actions.Clear();
@@ -324,15 +343,15 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         switch (page)
         {
             case "home":
-                Link("<size=72%>✦</size>   Spielen   <size=72%>✦</size>", "create", "primary");
-                ActionButton("Einzelspieler (Solo)", () => menu?.OnOfflineSoloClicked(), "secondary-gold");
-                Link("Lobby suchen", "find");
-                var homeSubRow = new VisualElement();
-                homeSubRow.AddToClassList("action-row");
-                actions.Add(homeSubRow);
-                Link("Einstellungen", "prefs", "small", homeSubRow);
-                Link("Mitwirkende", "credits", "small", homeSubRow);
-                if (!PointerInput.Mobile) Link("Beenden", "quit", "small danger");
+                Link("Spielen", "create", "menu-item menu-primary");
+                ActionButton("Einzelspieler", () => menu?.OnOfflineSoloClicked(), "menu-item");
+                Link("Lobby suchen", "find", "menu-item");
+                var divider = new VisualElement();
+                divider.AddToClassList("menu-divider");
+                actions.Add(divider);
+                Link("Einstellungen", "prefs", "menu-item menu-subtle");
+                Link("Mitwirkende", "credits", "menu-item menu-subtle");
+                if (!PointerInput.Mobile) Link("Beenden", "quit", "menu-item menu-subtle menu-quit");
                 return;
 
             case "create":
@@ -341,9 +360,10 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 {
                     Entry("Lobby-Name", menu.voyageName, x => menu.voyageName = x, true, false, 24);
                     Choice("Spielerzahl", menu.selectedMaxPlayers, Sizes, x => menu.selectedMaxPlayers = x);
+                    AICountChoice("KI-Gegner", menu.selectedAICount, x => menu.selectedAICount = x);
                     Choice("Kartengröße", menu.selectedWorldSize, WorldSizeValues, x => menu.selectedWorldSize = x);
                     Choice("Privat", menu.hidden, Switches, x => menu.hidden = x);
-                    ActionButton("<size=72%>✦</size>   Lobby erstellen   <size=72%>✦</size>", menu.OnCreateRoomButtonClicked, "primary");
+                    ActionButton("Lobby erstellen", menu.OnCreateRoomButtonClicked, "primary");
                     var altRow = new VisualElement();
                     altRow.AddToClassList("action-row");
                     actions.Add(altRow);
@@ -489,6 +509,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 roomGoldDropdown = Setting("Startgold", Keys.StartGold, GoldValues);
                 roomTimberDropdown = Setting("Startvorräte", Keys.StartTimber, TimberValues);
                 roomAbundanceDropdown = Setting("Vorkommen", Keys.ResourceAbundance, AbundanceValues);
+                roomAIDropdown = AICountChoice("KI-Gegner", lobby.GetRoomSetting(Keys.AICount, 0), x => lobby.SetRoomSetting(Keys.AICount, x), Host);
 
                 // World Seed row with convenient Reroll button for Host
                 var seedRow = new VisualElement();
@@ -607,6 +628,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
             string disp = r.CustomProperties != null && r.CustomProperties[Keys.DisplayName] is string dn && !string.IsNullOrWhiteSpace(dn) ? dn : r.Name;
             string host = r.CustomProperties != null && r.CustomProperties[Keys.CaptainName] is string cn ? cn : "";
             string worldSz = r.CustomProperties != null && r.CustomProperties[Keys.WorldSize] is string ws ? FormatOption(ws) : "Standard";
+            int aiCnt = r.CustomProperties != null && r.CustomProperties[Keys.AICount] != null ? System.Convert.ToInt32(r.CustomProperties[Keys.AICount]) : 0;
             bool started = r.CustomProperties != null && r.CustomProperties[Keys.GameStarted] is bool st && st;
 
             if (!string.IsNullOrEmpty(q) &&
@@ -617,10 +639,11 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 continue;
             }
 
+            string aiTag = aiCnt > 0 ? $"  ·  +{aiCnt} KI" : "";
             string badge = started ? "  ·  <color=#86EFAC>Läuft (Nachjoin)</color>" : "";
             string sub = string.IsNullOrEmpty(host)
-                ? $"{worldSz}  ·  {r.PlayerCount} / {r.MaxPlayers}{badge}"
-                : $"Kapitän {host}  ·  {worldSz}  ·  {r.PlayerCount} / {r.MaxPlayers}{badge}";
+                ? $"{worldSz}  ·  {r.PlayerCount} / {r.MaxPlayers}{aiTag}{badge}"
+                : $"Kapitän {host}  ·  {worldSz}  ·  {r.PlayerCount} / {r.MaxPlayers}{aiTag}{badge}";
             string targetRoom = r.Name;
             bool showCode = !string.Equals(targetRoom, disp, StringComparison.Ordinal);
             string codeLine = showCode ? $"\n<size=11><color=#CBB893>{targetRoom}</color></size>" : "";
@@ -652,7 +675,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         string label = Host
             ? (all ? "Spiel starten" : "Warte auf Crew …")
             : (IsReady(PhotonNetwork.LocalPlayer) ? "Nicht bereit" : "Bereit melden");
-        ready.text = "<size=72%>✦</size>   " + label + "   <size=72%>✦</size>";
+        ready.text = label;
         ready.SetEnabled(!Host || all);
     }
 
@@ -698,6 +721,13 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
             SyncDrop(roomGoldDropdown, lobby.GetRoomSetting(Keys.StartGold, GoldValues[0]));
             SyncDrop(roomTimberDropdown, lobby.GetRoomSetting(Keys.StartTimber, TimberValues[0]));
             SyncDrop(roomAbundanceDropdown, lobby.GetRoomSetting(Keys.ResourceAbundance, AbundanceValues[0]));
+            if (roomAIDropdown != null)
+            {
+                roomAIDropdown.SetEnabled(isHost);
+                int aiVal = Mathf.Clamp(lobby.GetRoomSetting(Keys.AICount, 0), 0, AICountLabels.Length - 1);
+                string aiLabel = AICountLabels[aiVal];
+                if (roomAIDropdown.value != aiLabel) roomAIDropdown.SetValueWithoutNotify(aiLabel);
+            }
             SyncDrop(roomSpeedDropdown, lobby.GetRoomSetting(Keys.GameSpeed, SpeedValues[0]));
             SyncDrop(roomDayDropdown, lobby.GetRoomSetting(Keys.DayLength, DayValues[0]));
             SyncDrop(roomPrivateDropdown, !Room.IsVisible);
