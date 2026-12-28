@@ -26,6 +26,8 @@ public class Villager : MonoBehaviour
     public bool isOperatingWorker = false;
     public const float MaxHealth = 40f;
     public float Health { get; private set; } = MaxHealth;
+    private float hitFlashTimer;
+    internal float HitFlashNormalized => Mathf.Clamp01(hitFlashTimer / 0.16f);
     private Transform healthBar;
     private Transform healthFill;
     private bool remoteHidden;
@@ -83,6 +85,7 @@ public class Villager : MonoBehaviour
     private void SetHealth(float value)
     {
         if (Health == value) return;
+        if (value < Health) hitFlashTimer = 0.16f;
         Health = Mathf.Clamp(value, 0f, MaxHealth);
         if (Health <= 0f || Health >= MaxHealth) return;
         if (healthBar == null)
@@ -107,13 +110,14 @@ public class Villager : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (hitFlashTimer > 0f) hitFlashTimer = Mathf.Max(0f, hitFlashTimer - Time.deltaTime);
         if (healthBar == null) return;
         bool show = Exposed && Health < MaxHealth && (isLocal || FogProjector.IsVisible(transform.position));
         healthBar.gameObject.SetActive(show);
         if (!show) return;
         Vector3 size = UITheme.WhiteSprite.bounds.size;
-        healthBar.localPosition = new Vector3(0f, 0.58f / baseVisualScale.y, -0.1f);
-        healthBar.localScale = new Vector3(0.82f / (size.x * baseVisualScale.x), 0.09f / (size.y * baseVisualScale.y), 1f);
+        healthBar.localPosition = new Vector3(0f, 0.44f / baseVisualScale.y, -0.1f);
+        healthBar.localScale = new Vector3(0.62f / (size.x * baseVisualScale.x), 0.08f / (size.y * baseVisualScale.y), 1f);
     }
 
     public float stamina = 100f;
@@ -191,8 +195,8 @@ public class Villager : MonoBehaviour
         sh.transform.SetParent(transform, false);
         float invX = Mathf.Abs(baseVisualScale.x) > 0.01f ? 1f / baseVisualScale.x : 1f;
         float invY = Mathf.Abs(baseVisualScale.y) > 0.01f ? 1f / baseVisualScale.y : 1f;
-        sh.transform.localScale = new Vector3(0.55f * invX, 0.24f * invY, 1f);
-        sh.transform.localPosition = new Vector3(0f, -0.34f * invY, 0.02f);
+        sh.transform.localScale = new Vector3(0.42f * invX, 0.18f * invY, 1f);
+        sh.transform.localPosition = new Vector3(0f, -0.24f * invY, 0.02f);
         SpriteRenderer sr = sh.AddComponent<SpriteRenderer>();
         UnitSpriteAnimation.SetGroundMarker(sr);
         sr.color = new Color(0.02f, 0.04f, 0.06f, 0.36f);
@@ -260,15 +264,15 @@ public class Villager : MonoBehaviour
 
             if (targetSpr != null)
             {
-                float targetHeight = visualRole == Role.Worker ? 0.90f : 0.85f;
+                float targetHeight = visualRole == Role.Worker ? 0.62f : 0.58f;
                 float naturalH = targetSpr.bounds.size.y;
-                float uni = naturalH > 0.01f ? (targetHeight / naturalH) : 1.15f;
+                float uni = naturalH > 0.01f ? (targetHeight / naturalH) : 0.78f;
                 baseVisualScale = new Vector3(uni, uni, 1f);
                 transform.localScale = baseVisualScale;
             }
             else
             {
-                baseVisualScale = new Vector3(1.10f, 1.10f, 1f);
+                baseVisualScale = new Vector3(0.75f, 0.75f, 1f);
                 transform.localScale = baseVisualScale;
             }
         }

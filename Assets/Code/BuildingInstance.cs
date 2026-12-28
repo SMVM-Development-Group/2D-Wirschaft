@@ -139,6 +139,8 @@ public class BuildingInstance : MonoBehaviour
     private float bounceTimer;
     private float damageFlashTimer;
     private float damageSmokeTimer;
+    internal float DamageFlashNormalized => Mathf.Clamp01(damageFlashTimer / 0.16f);
+    internal float BounceNormalized => Mathf.Clamp01(bounceTimer / 0.28f);
     private SpriteRenderer nightGlowSr;
     private Ship cachedShipComp;
     private float workPulseTimer;
@@ -1427,9 +1429,11 @@ public class BuildingInstance : MonoBehaviour
             Destroy(candidate.gameObject);
         }
 
+        WeaponMod activeMod = WeaponUpgradeSystem.GetActiveMod(type);
+        int activeTier = WeaponUpgradeSystem.GetActiveTier(type);
         if (GameManager.Instance != null)
         {
-            GameManager.Instance.SpawnSoldierFromNetwork(newNetId, type, mat, ownerActorNumber, new Vector3(spawnPos.x, spawnPos.y, 0f));
+            GameManager.Instance.SpawnSoldierFromNetwork(newNetId, type, mat, ownerActorNumber, new Vector3(spawnPos.x, spawnPos.y, 0f), activeMod, activeTier);
         }
 
         Player_UI.Instance?.AddResource("soldaten", 1);
@@ -1439,7 +1443,7 @@ public class BuildingInstance : MonoBehaviour
         {
             NetEvents.RaiseReliable(NetEvents.SoldierSpawn, new object[]
             {
-                newNetId, (int)type, (int)mat, ownerActorNumber, spawnPos.x, spawnPos.y
+                newNetId, (int)type, (int)mat, ownerActorNumber, spawnPos.x, spawnPos.y, (int)activeMod, activeTier
             });
         }
     }

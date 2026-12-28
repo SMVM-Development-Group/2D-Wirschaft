@@ -55,6 +55,7 @@ public class ShipCargoUI : MonoBehaviour
     private bool subModalShowingMaterials;
 
     public bool IsVisible => isOpen;
+    public Ship CurrentShip => isOpen ? currentShip : null;
     public bool IsSubModalOpen => subModalAnimator != null ? subModalAnimator.IsShowing : (subModalRoot != null && subModalRoot.activeSelf);
 
     private void Awake()

@@ -217,6 +217,7 @@ public class ShipSailingMode : MonoBehaviour
             if (validWater)
             {
                 targetShip.MoveTo(new Vector3(grid.x, grid.y, targetShip.transform.position.z));
+                IslesView.SpawnOrderPing3D(new Vector2(grid.x, grid.y), sailIndicatorColor, false);
                 AudioManager.Instance?.PlaySelectSound();
                 DisableSailingMode();
             }
@@ -240,6 +241,7 @@ public class ShipSailingMode : MonoBehaviour
         if (validWater)
         {
             targetShip.MoveTo(new Vector3(grid.x, grid.y, targetShip.transform.position.z));
+            IslesView.SpawnOrderPing3D(new Vector2(grid.x, grid.y), sailIndicatorColor, false);
             AudioManager.Instance?.PlaySelectSound();
             DisableSailingMode();
         }

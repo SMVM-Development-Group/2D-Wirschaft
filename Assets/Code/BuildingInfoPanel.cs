@@ -16,6 +16,7 @@ public class BuildingInfoPanel : MonoBehaviour
     public static BuildingInfoPanel Instance;
 
     private BuildingInstance currentBuilding;
+    public BuildingInstance CurrentBuilding => isOpen ? currentBuilding : null;
     private RectTransform panelRoot;
     private ScrollRect contentScroll;
     private float currentPosX;
@@ -602,6 +603,13 @@ public class BuildingInfoPanel : MonoBehaviour
             }
         });
         btnCancelQueue.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
+
+        // Weapon Forge / Upgrade Modal Button (Feuer, Gift, Frost, Blutung, Hellebarde, Dornen, Festung...)
+        Button btnForge = UITheme.CreateButton(bSec, "WeaponForgeBtn", "WAFFENSCHMIEDE — WAFFEN VERBESSERN", UITheme.ButtonGold, UITheme.BorderGold, 12.5f, () =>
+        {
+            WeaponForgeUI.Instance?.Open(SoldierType.Bow);
+        });
+        btnForge.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
     }
 
     // ── Refresh Logic ────────────────────────────────────────────────────────
@@ -880,7 +888,15 @@ public class BuildingInfoPanel : MonoBehaviour
             UITheme.SetButtonBaseColor(orderButtons[i], canAfford ? UITheme.ButtonPrimary : UITheme.ButtonDisabled);
             if (orderLabels[i] != null)
             {
-                orderLabels[i].text = $"<b>{Soldier.GetGermanTypeName(types[i])}</b>  <color=#FFE299>({costs[i]} {matShort})</color>\n<size=10.5><color=#CBD5E1>{counterHints[i]}</color></size>";
+                WeaponMod activeMod = WeaponUpgradeSystem.GetActiveMod(types[i]);
+                int activeTier = WeaponUpgradeSystem.GetActiveTier(types[i]);
+                string modTag = "";
+                if (activeMod != WeaponMod.None)
+                {
+                    var spec = WeaponUpgradeSystem.GetEffectiveSpec(activeMod, activeTier);
+                    modTag = $"  <color=#{ColorUtility.ToHtmlStringRGB(spec.accentColor)}>[{spec.shortTag} {WeaponUpgradeSystem.TierToRoman(activeTier)}]</color>";
+                }
+                orderLabels[i].text = $"<b>{Soldier.GetGermanTypeName(types[i])}</b>{modTag}  <color=#FFE299>({costs[i]} {matShort})</color>\n<size=10.5><color=#CBD5E1>{counterHints[i]}</color></size>";
             }
         }
 

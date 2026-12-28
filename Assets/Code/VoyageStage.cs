@@ -43,8 +43,9 @@ public sealed partial class Voyage
             art[id == "table" ? "tableTop" : id] = Asset<Texture2D>(id);
 
         BindStage();
-        int width = Screen.width < 1366 ? 1280 : 1600;
+        int width = Screen.width >= 1920 ? 1920 : (Screen.width < 1366 ? 1280 : 1600);
         frame = new RenderTexture(width, width * 9 / 16, 0, RenderTextureFormat.ARGB32);
+        frame.filterMode = FilterMode.Bilinear;
         painting.image = frame;
         stage.SetFloat("chartScale", 1);
         SceneManager.sceneLoaded += SceneLoaded;

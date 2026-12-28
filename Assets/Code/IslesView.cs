@@ -11,8 +11,17 @@ public sealed partial class IslesView : MonoBehaviour
     static IslesView active;
     public static int TestMode=-1;
     static int Mode => Application.isBatchMode && TestMode>=0?TestMode:Mathf.Clamp(PlayerPrefs.GetInt(Key,0),0,3);
+    public static int CurrentMode => Mode;
+    public static float CurrentYaw => active ? active.yaw : 0f;
     static readonly string[] Names={"2D","3D Low","3D Normal","3D Expensive"};
     public static string Label=>"Darstellung / View · "+Names[Mode];
+    public static void QuickToggleMode(){
+        int cur=Mode;
+        int next=cur==0?PlayerPrefs.GetInt("Isles.Last3DQuality",2):0;
+        if(cur!=0)PlayerPrefs.SetInt("Isles.Last3DQuality",cur);
+        PlayerPrefs.SetInt(Key,next);
+        PlayerPrefs.Save();
+    }
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     static void Boot(){
         active=new GameObject("Local view").AddComponent<IslesView>();
@@ -83,6 +92,7 @@ public sealed partial class IslesView : MonoBehaviour
     MeshRenderer grassRenderer,wheatRenderer;
     byte[] wheatMask;
     bool overview;
+    bool buildIconsActive;
     Vector2 grassCenter,lastRefresh;
     int reach;
     int layoutHash;
@@ -115,13 +125,42 @@ public sealed partial class IslesView : MonoBehaviour
         return active.view.WorldToViewportPoint(XYZ(position,active.Height(position)));
     }
     MaterialPropertyBlock shot;
-    public static void Projectile(Vector2 pos,Vector2 direction,float height,bool cannon,bool fire){
+    public static void Projectile(Vector2 pos,Vector2 direction,float height,bool cannon,bool fire,float pitchDeg=0f,WeaponMod mod=WeaponMod.None){
         if(!active||!active.world||!FogProjector.IsVisible(pos))return;
-        var m=Resources.GetBuiltinResource<Mesh>(cannon?"Sphere.fbx":"Cube.fbx");
-        var scale=cannon?Vector3.one*.25f:new Vector3(.06f,.06f,.56f);
-        var rot=Quaternion.Euler(0,Mathf.Atan2(direction.x,direction.y)*Mathf.Rad2Deg,0);
-        active.shot.SetColor("_BaseColor",fire?new Color(1,.21f,.01f):cannon?Color.black:new Color(.37f,.18f,.06f));
-        Graphics.DrawMesh(m,Matrix4x4.TRS(XYZ(pos,active.Height(pos)+height+.52f),rot,scale),active.marker,Layer,active.view,0,active.shot);
+        float yawDeg=Mathf.Atan2(direction.x,direction.y)*Mathf.Rad2Deg;
+        float baseY=fire&&mod==WeaponMod.None?Mathf.Lerp(.38f,1.20f,Mathf.Clamp01(height*.5f)):.38f;
+        Vector3 worldPos=XYZ(pos,active.Height(pos)+height+baseY);
+        if(cannon){
+            var m=active.unitSphereMesh??Resources.GetBuiltinResource<Mesh>("Sphere.fbx");
+            active.shot.Clear();
+            active.shot.SetColor("_BaseColor",new Color(.10f,.10f,.12f));
+            Graphics.DrawMesh(m,Matrix4x4.TRS(worldPos,Quaternion.identity,Vector3.one*.24f),active.marker,Layer,active.view,0,active.shot);
+            active.shot.SetColor("_BaseColor",new Color(1f,.48f,.12f,.70f));
+            if(active.vfxTransMat)Graphics.DrawMesh(m,Matrix4x4.TRS(worldPos,Quaternion.identity,Vector3.one*.31f),active.vfxTransMat,Layer,active.view,0,active.shot);
+        }else if(fire){
+            var m=active.unitCubeMesh??Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+            Quaternion rot=Quaternion.Euler(-pitchDeg,yawDeg,0);
+            active.shot.Clear();
+            active.shot.SetColor("_BaseColor",new Color(1f,.72f,.14f));
+            Graphics.DrawMesh(m,Matrix4x4.TRS(worldPos,rot,new Vector3(.08f,.08f,.62f)),active.marker,Layer,active.view,0,active.shot);
+            var tip=active.unitSphereMesh??Resources.GetBuiltinResource<Mesh>("Sphere.fbx");
+            active.shot.SetColor("_BaseColor",new Color(1f,.34f,.04f,.88f));
+            if(active.vfxTransMat)Graphics.DrawMesh(tip,Matrix4x4.TRS(worldPos+rot*Vector3.forward*.24f,Quaternion.identity,Vector3.one*.20f),active.vfxTransMat,Layer,active.view,0,active.shot);
+        }else{
+            var m=active.unitCubeMesh??Resources.GetBuiltinResource<Mesh>("Cube.fbx");
+            Quaternion rot=Quaternion.Euler(-pitchDeg,yawDeg,0);
+            active.shot.Clear();
+            bool poison=mod==WeaponMod.Bow_Poison, frost=mod==WeaponMod.Bow_Frost;
+            // Wooden / elemental arrow shaft
+            active.shot.SetColor("_BaseColor",poison?new Color(.18f,.54f,.20f):frost?new Color(.34f,.78f,.98f):new Color(.48f,.28f,.12f));
+            Graphics.DrawMesh(m,Matrix4x4.TRS(worldPos,rot,new Vector3(.044f,.044f,.54f)),active.marker,Layer,active.view,0,active.shot);
+            // Fletching tail
+            active.shot.SetColor("_BaseColor",poison?new Color(.42f,1f,.48f):frost?new Color(.82f,.97f,1f):new Color(1f,.96f,.82f));
+            Graphics.DrawMesh(m,Matrix4x4.TRS(worldPos-rot*Vector3.forward*.22f,rot,new Vector3(.095f,.075f,.13f)),active.marker,Layer,active.view,0,active.shot);
+            // Elemental glowing arrowhead
+            active.shot.SetColor("_BaseColor",poison?new Color(.24f,1f,.38f):frost?new Color(.48f,.94f,1f):new Color(.88f,.93f,1f));
+            Graphics.DrawMesh(m,Matrix4x4.TRS(worldPos+rot*Vector3.forward*.26f,rot,new Vector3(.068f,.068f,.12f)),active.marker,Layer,active.view,0,active.shot);
+        }
     }
     public static Vector3 Pointer(Camera camera,Vector3 pixel){
         if(!Is3D(camera))return camera.ScreenToWorldPoint(pixel);
@@ -143,6 +182,7 @@ public sealed partial class IslesView : MonoBehaviour
         Release(meadow);Release(leaves);Release(wake);Release(wheat);Release(fields);Release(leafTips);
         planted.Clear();nextWheat.Clear();
         Release(circle);Release(marker);Release(stone);Release(ground);Release(water);Release(terrain);Release(seaMesh);Release(vision);
+        DisposeCombat3D();
         world=null;source=null;mode=radius=reach=0;next=0;
         overview=false;pixels=coast=null;vision=fields=null;wheatMask=null;
     }
@@ -204,6 +244,7 @@ public sealed partial class IslesView : MonoBehaviour
         seaMesh.RecalculateNormals();
         sea.AddComponent<MeshFilter>().sharedMesh=seaMesh;
         sea.AddComponent<MeshRenderer>().sharedMaterial=water;
+        InitCombat3D();
     }
     void LateUpdate(){
         try{
@@ -215,9 +256,14 @@ public sealed partial class IslesView : MonoBehaviour
             Vector2 center=source.transform.position;
             SyncCamera();
             float night=DayNightManager.Instance?DayNightManager.Instance.NightFactor:0;
-            sun.transform.rotation=Quaternion.Euler(42-night*19,46,0);
-            sun.intensity=1.08f-night*.85f;
-            sun.color=Color.Lerp(new Color(1,.94f,.82f),new Color(.44f,.56f,1),night);
+            // Cinematic Golden-Hour Sunset/Dawn warmth peaking during twilight transitions!
+            float sunset=Mathf.Sin(Mathf.Clamp01(night)*Mathf.PI);
+            float sunPitch=Mathf.Lerp(44f,19f,Mathf.Clamp01(night*1.25f));
+            float sunYaw=46f+sunset*24f;
+            sun.transform.rotation=Quaternion.Euler(sunPitch,sunYaw,0);
+            sun.intensity=1.12f-night*.84f+sunset*.14f;
+            Color dayNightCol=Color.Lerp(new Color(1f,.95f,.84f),new Color(.42f,.55f,1f),night);
+            sun.color=Color.Lerp(dayNightCol,new Color(1f,.62f,.28f),sunset*.62f);
             water.SetFloat("_Night",night);ground.SetFloat("_Night",night);leaves.SetFloat("_Night",night);wake.SetFloat("_Night",night);
             if(Time.unscaledTime>=next||!vision||RequiredRadius()>reach||reliefVersion!=IslandManager.ReliefVersion||Vector2.Distance(center,lastRefresh)>10){
                 next=Time.unscaledTime+.22f;
@@ -226,11 +272,15 @@ public sealed partial class IslesView : MonoBehaviour
                 soldiers.Clear();soldiers.AddRange(FindObjectsByType<Soldier>());
                 Refresh(center,im,night);
             }
+            buildIconsActive=(Player_UI.Instance&&Player_UI.Instance.IsSubMenuOpen)||
+                             (PlacementManager.Instance&&PlacementManager.Instance.IsPlacing);
+            if(wheatRenderer)wheatRenderer.enabled=!overview&&!buildIconsActive;
             SyncPreviews();
             foreach(var pair in proxies){
                 if(pair.Key)pair.Value.Tick(this);
                 else pair.Value.root.SetActive(false);
             }
+            TickCombat3D(Time.deltaTime);
             source.cullingMask=oldMask&(1<<5);
         }catch(System.Exception e){Debug.LogException(e);Close();PlayerPrefs.SetInt(Key,0);}
     }
@@ -349,7 +399,7 @@ public sealed partial class IslesView : MonoBehaviour
         }
         bool distant=view.orthographicSize>(overview?44:52);
         overview=distant;
-        wheatRenderer.enabled=!overview;
+        wheatRenderer.enabled=!overview&&!buildIconsActive;
         if(!overview&&Vector2.Distance(center,grassCenter)>32){
             grassCenter=center;Plant(im.VisualSeed);
         }

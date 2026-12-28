@@ -79,6 +79,7 @@ public class Player_UI : MonoBehaviour
         (pauseAnimator != null ? pauseAnimator.IsShowing : (pauseMenuModal != null && pauseMenuModal.activeSelf)) ||
         (gameOverAnimator != null ? gameOverAnimator.IsShowing : (gameOverModal != null && gameOverModal.activeSelf)) ||
         (TradingUI.Instance != null && TradingUI.Instance.IsOpen) ||
+        (WeaponForgeUI.Instance != null && WeaponForgeUI.Instance.IsOpen) ||
         (ShipCargoUI.Instance != null && ShipCargoUI.Instance.IsSubModalOpen);
 
     // Resource state
@@ -126,6 +127,11 @@ public class Player_UI : MonoBehaviour
     private Button btnStanceHold;
     private Button btnSchoolModeToggle;
     private TextMeshProUGUI txtSchoolModeToggle;
+    private Button btnViewModeToggle;
+    private TextMeshProUGUI txtViewModeToggle;
+    private GameObject compass3DPanel;
+    private TextMeshProUGUI txtCompass3D;
+    private int lastSyncedViewMode = -1;
 
     // Placement Banner UI
     private GameObject placementBannerGO;
@@ -303,12 +309,13 @@ public class Player_UI : MonoBehaviour
             }
         }
 
-        // 4Hz Minimap texture redraw
+        // 4Hz Minimap texture redraw + live 2D/3D HUD sync
         minimapTimer += Time.unscaledDeltaTime;
         if (minimapTimer >= 0.25f)
         {
             minimapTimer = 0f;
             UpdateMinimapTexture();
+            RefreshViewModeHud();
         }
     }
 
@@ -348,6 +355,12 @@ public class Player_UI : MonoBehaviour
             {
                 UITheme.ConsumeEscapeThisFrame();
                 TradingUI.Instance.ClosePanel();
+                return;
+            }
+            if (WeaponForgeUI.Instance != null && WeaponForgeUI.Instance.IsOpen)
+            {
+                UITheme.ConsumeEscapeThisFrame();
+                WeaponForgeUI.Instance.Close();
                 return;
             }
             if (StatisticsOpen)
@@ -672,6 +685,17 @@ public class Player_UI : MonoBehaviour
         // Spacer pushes right-side HUD buttons to the right edge
         RectTransform spacer = UITheme.CreateRect("Spacer", bar);
         spacer.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+
+        // Instant One-Click 2D / 3D Switcher
+        btnViewModeToggle = UITheme.CreateButton(bar, "ViewModeBtn", PointerInput.Mobile ? "2D" : "2D [V]", UITheme.ButtonNeutral,
+            UITheme.BorderGoldSoft, 12f, () =>
+            {
+                IslesView.QuickToggleMode();
+                AudioManager.Instance?.PlaySelectSound();
+                RefreshViewModeHud();
+            });
+        btnViewModeToggle.gameObject.AddComponent<LayoutElement>().preferredWidth = PointerInput.Mobile ? 54f : 74f;
+        txtViewModeToggle = btnViewModeToggle.GetComponentInChildren<TextMeshProUGUI>();
 
         var guide = UITheme.CreateButton(bar, "TutorialBtn", "TUTORIAL", UITheme.ButtonNeutral,
             UITheme.BorderGoldSoft, 12f, () => IslandGuide.Toggle(this));
@@ -1536,6 +1560,13 @@ public class Player_UI : MonoBehaviour
         btnCmdAttack = UITheme.CreateButton(cmdRow, "CmdAttack", PointerInput.Mobile ? "ANGRIFF" : "ANGRIFF [F]", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginAttackCommand());
         btnCmdObserve = UITheme.CreateButton(cmdRow, "CmdObserve", "PATROUILLE", UITheme.AccentBlue, UITheme.BorderGoldSoft, 12f, () => SelectionManager.Instance?.BeginObserveCommand());
         UITheme.CreateButton(cmdRow, "CmdStop", PointerInput.Mobile ? "STOP" : "STOP [X]", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12f, () => SelectionManager.Instance?.StopSelectedSoldiers());
+        UITheme.CreateButton(cmdRow, "CmdForge", "SCHMIEDE", UITheme.ButtonGold, UITheme.BorderGold, 12f, () =>
+        {
+            SoldierType initial = SoldierType.Bow;
+            if (SelectionManager.Instance != null && SelectionManager.Instance.SelectedSoldiers.Count > 0 && SelectionManager.Instance.SelectedSoldiers[0] != null)
+                initial = SelectionManager.Instance.SelectedSoldiers[0].soldierType;
+            WeaponForgeUI.Instance?.Open(initial);
+        });
 
         // Stance Row
         RectTransform stRow = UITheme.CreateRect("StanceRow", panel);
@@ -1861,6 +1892,82 @@ public class Player_UI : MonoBehaviour
 
         MinimapClickHandler clickHandler = minimapRect.gameObject.AddComponent<MinimapClickHandler>();
         clickHandler.minimapRect = minimapRect;
+
+        // Compact 3D Compass & Quick-Orbit Bar nestled beside Minimap (visible only in 3D!)
+        if (!PointerInput.Mobile)
+        {
+            RectTransform comp = UITheme.CreateRect("Compass3DBar", LayerHUD);
+            compass3DPanel = comp.gameObject;
+            comp.anchorMin = new Vector2(1f, 0f);
+            comp.anchorMax = new Vector2(1f, 0f);
+            comp.pivot = new Vector2(1f, 0f);
+            comp.anchoredPosition = new Vector2(-208f, 16f);
+            comp.sizeDelta = new Vector2(146f, 36f);
+            UITheme.ApplyPanelStyle(compass3DPanel, UITheme.PanelBg, UITheme.BorderGoldSoft, true);
+
+            HorizontalLayoutGroup chlg = compass3DPanel.AddComponent<HorizontalLayoutGroup>();
+            chlg.padding = new RectOffset(4, 4, 4, 4);
+            chlg.spacing = 4f;
+            chlg.childControlWidth = true;
+            chlg.childControlHeight = true;
+            chlg.childForceExpandWidth = false;
+
+            Button bLeft = UITheme.CreateButton(comp, "OrbitLeft", "<", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12f, () =>
+            {
+                if (Camera.main != null) IslesView.Orbit(Camera.main, new Vector2(-180f, 0f));
+                RefreshViewModeHud();
+            });
+            bLeft.gameObject.AddComponent<LayoutElement>().preferredWidth = 28f;
+
+            Button bNorth = UITheme.CreateButton(comp, "OrbitReset", "3D · N", UITheme.ButtonGold, UITheme.BorderGoldSoft, 11f, () =>
+            {
+                if (Camera.main != null) IslesView.Orbit(Camera.main, Vector2.zero, true);
+                RefreshViewModeHud();
+            });
+            bNorth.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+            txtCompass3D = bNorth.GetComponentInChildren<TextMeshProUGUI>();
+
+            Button bRight = UITheme.CreateButton(comp, "OrbitRight", ">", UITheme.ButtonNeutral, UITheme.BorderSubtle, 12f, () =>
+            {
+                if (Camera.main != null) IslesView.Orbit(Camera.main, new Vector2(180f, 0f));
+                RefreshViewModeHud();
+            });
+            bRight.gameObject.AddComponent<LayoutElement>().preferredWidth = 28f;
+
+            compass3DPanel.SetActive(false);
+        }
+        RefreshViewModeHud();
+    }
+
+    private void RefreshViewModeHud()
+    {
+        int curMode = IslesView.CurrentMode;
+        bool is3D = curMode > 0;
+        if (curMode != lastSyncedViewMode)
+        {
+            lastSyncedViewMode = curMode;
+            if (txtViewModeToggle != null)
+            {
+                txtViewModeToggle.text = PointerInput.Mobile
+                    ? (is3D ? "3D" : "2D")
+                    : (is3D ? "3D [V]" : "2D [V]");
+            }
+            if (btnViewModeToggle != null)
+            {
+                UITheme.SetButtonBaseColor(btnViewModeToggle, is3D ? UITheme.AccentBlue : UITheme.ButtonNeutral);
+            }
+        }
+        if (compass3DPanel != null)
+        {
+            if (compass3DPanel.activeSelf != is3D) compass3DPanel.SetActive(is3D);
+            if (is3D && txtCompass3D != null)
+            {
+                float yaw = Mathf.Repeat(IslesView.CurrentYaw, 360f);
+                string[] dirs = { "N", "NO", "O", "SO", "S", "SW", "W", "NW" };
+                string dir = dirs[Mathf.RoundToInt(yaw / 45f) % 8];
+                txtCompass3D.text = $"3D · {dir}";
+            }
+        }
     }
 
     private void UpdateMinimapTexture()
@@ -2249,7 +2356,7 @@ public class Player_UI : MonoBehaviour
             "Bauplatz antippen und bestätigen. Mehrfachbau hält das Werkzeug aktiv." :
             "<color=#F7D77F><b>STEUERUNG</b></color>\n" +
             "• <b>WASD / Rechtsklick ziehen:</b> Kamera   ·   <b>Mausrad:</b> Zoom\n" +
-            "• <b>3D:</b> Mausrad gedrückt ziehen zum Drehen und Neigen · Ende setzt den Blick zurück\n" +
+            "• <b>3D [V]:</b> Q/E oder Mausrad-Ziehen zum Drehen/Neigen · Ende = Nord-Reset\n" +
             "• <b>[Space]:</b> Heimatinsel   ·   <b>[T]:</b> Chat   ·   <b>[Tab]:</b> Spielerliste\n" +
             "• <b>Linksklick / Rahmen:</b> Auswählen (+Shift erweitern, Doppelklick = Typ)\n" +
             "• <b>Rechtsklick (Armee/Schiff/Minimap):</b> Bewegen, Segeln oder Angreifen\n" +

@@ -35,6 +35,8 @@ public class Soldier : MonoBehaviour
     public int netId;
     public SoldierType soldierType = SoldierType.Spear;
     public WeaponMaterial weaponMaterial = WeaponMaterial.Stone;
+    public WeaponMod weaponMod = WeaponMod.None;
+    public int weaponModTier = 1;
     public Team team = Team.Player;
     public int ownerActorNumber = 0;
 
@@ -87,9 +89,37 @@ public class Soldier : MonoBehaviour
     private float nextPatrolRetryTime;
     private float nextTargetScanTime;
     private float hitFlashTimer;
+    private float shieldFlashTimer;
     private float attackPunchTimer;
     private float walkAnimPhase;
     private Vector3 lungeOffset;
+    private Vector2 lastHitFromDir = Vector2.zero;
+    private bool lastAttackWasCounter;
+    private bool isWindingUpAttack;
+    internal bool IsWindingUpAttack => isWindingUpAttack;
+    internal float HitFlashNormalized => Mathf.Clamp01(hitFlashTimer / 0.16f);
+    internal float ShieldFlashNormalized => Mathf.Clamp01(shieldFlashTimer / 0.22f);
+    internal Vector2 LastHitFromDir => lastHitFromDir;
+    internal bool LastAttackWasCounter => lastAttackWasCounter;
+    internal bool IsInCombat => Time.time - lastAttackTime < 3.5f || Time.time - lastDamageTakenTime < 3.5f;
+
+    // Elemental / Weapon Mod Status Effects
+    private float burnTimer, burnDps, burnTickAcc;
+    private int burnAttacker = -1;
+    private float poisonTimer, poisonDps, poisonTickAcc;
+    private int poisonAttacker = -1;
+    private float bleedTimer, bleedDps, bleedTickAcc;
+    private int bleedAttacker = -1;
+    private float chillTimer;
+    private float armorBreakTimer;
+    private float statusVfxTimer;
+    internal bool IsBurning => burnTimer > 0f;
+    internal bool IsPoisoned => poisonTimer > 0f;
+    internal bool IsBleeding => bleedTimer > 0f;
+    internal bool IsChilled => chillTimer > 0f;
+    internal bool IsArmorBroken => armorBreakTimer > 0f;
+    private float EffectiveMoveSpeed => chillTimer > 0f ? moveSpeed * 0.58f : moveSpeed;
+    private float EffectiveAttackCooldown => chillTimer > 0f ? attackCooldown * 1.33f : attackCooldown;
     public bool isEmbarked { get; private set; }
     private bool hasAttackMoveDestination;
     private Vector2 attackMoveDestination;
@@ -186,10 +216,12 @@ public class Soldier : MonoBehaviour
     /// <summary>
     /// Proper explicit initialization — guarantees stats, sprite, owner & netId match SoldierType!
     /// </summary>
-    public void Initialize(SoldierType type, WeaponMaterial mat, Team assignedTeam, int ownerActor, int assignedNetId)
+    public void Initialize(SoldierType type, WeaponMaterial mat, Team assignedTeam, int ownerActor, int assignedNetId, WeaponMod mod = WeaponMod.None, int modTier = 1)
     {
         soldierType = type;
         weaponMaterial = mat;
+        weaponMod = mod;
+        weaponModTier = Mathf.Clamp(modTier, 1, WeaponUpgradeSystem.MaxTier);
         team = assignedTeam;
         ownerActorNumber = ownerActor > 0 ? ownerActor : NetEvents.LocalActorNumber;
         netId = assignedNetId > 0 ? assignedNetId : NetEvents.AllocateNetId();
@@ -199,28 +231,26 @@ public class Soldier : MonoBehaviour
         initialized = true;
     }
 
-    private void Start()
+    public void ApplyWeaponMod(WeaponMod newMod, int newTier, bool broadcast)
     {
-        if (!initialized)
-        {
-            if (ownerActorNumber <= 0)
-            {
-                ownerActorNumber = team == Team.Player ? NetEvents.LocalActorNumber : 99;
-            }
-            if (netId <= 0)
-            {
-                netId = NetEvents.AllocateNetId();
-            }
-            soldierByNetId[netId] = this;
-            ApplyStatsAndVisuals();
-            initialized = true;
-        }
+        if (IsDead) return;
+        float hpRatio = maxHealth > 0.1f ? Mathf.Clamp01(currentHealth / maxHealth) : 1f;
+        float shRatio = shield > 0.1f ? Mathf.Clamp01(currentShield / shield) : 1f;
+        weaponMod = newMod;
+        weaponModTier = Mathf.Clamp(newTier, 1, WeaponUpgradeSystem.MaxTier);
+        RecalculateCombatStats();
+        currentHealth = Mathf.Clamp(Mathf.Round(maxHealth * hpRatio), 1f, maxHealth);
+        currentShield = shield > 0f ? Mathf.Clamp(Mathf.Round(shield * shRatio), 0f, shield) : 0f;
+        UpdateHealthBarVisual();
+        if (IsSelected && rangeCircle != null && rangeCircle.enabled) UpdateRangeCircle();
 
-        lastSyncedPos = transform.position;
-        networkTargetPos = transform.position;
+        if (broadcast && PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.SoldierModSync, new object[] { netId, (int)weaponMod, weaponModTier });
+        }
     }
 
-    private void ApplyStatsAndVisuals()
+    private void RecalculateCombatStats()
     {
         switch (soldierType)
         {
@@ -262,10 +292,39 @@ public class Soldier : MonoBehaviour
         }
 
         float matMult = GetWeaponMaterialMultiplier(weaponMaterial);
-        maxHealth = Mathf.Round(maxHealth * matMult);
-        damage = Mathf.Round(damage * matMult);
-        shield = Mathf.Round(shield * matMult);
+        var spec = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier);
+        maxHealth = Mathf.Max(25f, Mathf.Round(maxHealth * matMult * spec.hpMult));
+        damage = Mathf.Max(3f, Mathf.Round(damage * matMult * spec.damageMult));
+        shield = shield > 0f ? Mathf.Max(0f, Mathf.Round(shield * matMult * spec.shieldMult)) : 0f;
+        attackRange = Mathf.Max(1.1f, attackRange * spec.rangeMult);
+        attackCooldown = Mathf.Clamp(attackCooldown * spec.cooldownMult, 0.55f, 4.0f);
+        moveSpeed = Mathf.Clamp(moveSpeed * spec.moveSpeedMult, 1.4f, 6.0f);
+    }
 
+    private void Start()
+    {
+        if (!initialized)
+        {
+            if (ownerActorNumber <= 0)
+            {
+                ownerActorNumber = team == Team.Player ? NetEvents.LocalActorNumber : 99;
+            }
+            if (netId <= 0)
+            {
+                netId = NetEvents.AllocateNetId();
+            }
+            soldierByNetId[netId] = this;
+            ApplyStatsAndVisuals();
+            initialized = true;
+        }
+
+        lastSyncedPos = transform.position;
+        networkTargetPos = transform.position;
+    }
+
+    private void ApplyStatsAndVisuals()
+    {
+        RecalculateCombatStats();
         currentHealth = maxHealth;
         currentShield = shield;
 
@@ -304,7 +363,8 @@ public class Soldier : MonoBehaviour
         if (spriteRenderer.sprite != null)
         {
             float maxDim = Mathf.Max(spriteRenderer.sprite.bounds.size.x, spriteRenderer.sprite.bounds.size.y);
-            float scale = maxDim > 0.01f ? (1.15f / maxDim) : 1f;
+            float desiredSize = soldierType == SoldierType.Shield ? 0.78f : 0.74f;
+            float scale = maxDim > 0.01f ? (desiredSize / maxDim) : 0.74f;
             transform.localScale = new Vector3(scale, scale, 1f);
         }
 
@@ -371,6 +431,7 @@ public class Soldier : MonoBehaviour
         // Remote soldiers: smooth network interpolation only (NEVER run local AI or re-broadcast!)
         if (!IsOwnedByLocalPlayer)
         {
+            UpdateStatusEffects(simulateDamage: HasDeathAuthority);
             if (hasNetworkTargetPos)
             {
                 Vector2 cur = transform.position;
@@ -392,10 +453,14 @@ public class Soldier : MonoBehaviour
             return;
         }
 
+        UpdateStatusEffects(simulateDamage: true);
+        if (IsDead) return;
+
         // Shield regeneration out of combat (after 6s without damage)
         if (shield > 0f && currentShield < shield && Time.time - lastDamageTakenTime >= 6f)
         {
-            currentShield = Mathf.Min(shield, currentShield + 4.5f * Time.deltaTime);
+            float regenMult = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier).shieldRegenMult;
+            currentShield = Mathf.Min(shield, currentShield + 4.5f * regenMult * Time.deltaTime);
             UpdateHealthBarVisual();
         }
 
@@ -594,7 +659,7 @@ public class Soldier : MonoBehaviour
         if (dist <= attackRange)
         {
             FacePoint(targetPos);
-            if (Time.time >= lastAttackTime + attackCooldown)
+            if (Time.time >= lastAttackTime + EffectiveAttackCooldown)
             {
                 lastAttackTime = Time.time;
                 PerformUnitAttack(attackTarget, villagerTarget);
@@ -619,7 +684,7 @@ public class Soldier : MonoBehaviour
         if (dist <= effectiveRange)
         {
             FacePoint(attackShipTarget.transform.position);
-            if (Time.time >= lastAttackTime + attackCooldown)
+            if (Time.time >= lastAttackTime + EffectiveAttackCooldown)
             {
                 lastAttackTime = Time.time;
                 PerformAttackOnShip(attackShipTarget);
@@ -646,7 +711,7 @@ public class Soldier : MonoBehaviour
         if (dist <= attackRange + 0.35f)
         {
             FacePoint(edgePoint);
-            if (Time.time >= lastAttackTime + attackCooldown)
+            if (Time.time >= lastAttackTime + EffectiveAttackCooldown)
             {
                 lastAttackTime = Time.time;
                 PerformAttackOnBuilding(attackBuildingTarget, edgePoint);
@@ -667,14 +732,24 @@ public class Soldier : MonoBehaviour
         isCounter = false;
         if (target == null) return 1f;
 
-        // Spear counters Shield (Armor Pierce)
-        if (soldierType == SoldierType.Spear && target.soldierType == SoldierType.Shield) { isCounter = true; return 1.35f; }
+        // Spear counters Shield (Armor Pierce; Halberd shreds shields even harder!)
+        if (soldierType == SoldierType.Spear && target.soldierType == SoldierType.Shield)
+        {
+            isCounter = true;
+            float baseMult = 1.35f;
+            if (target.currentShield > 0f) baseMult *= WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier).shieldDamageMult;
+            return baseMult;
+        }
         // Sword counters Spear
         if (soldierType == SoldierType.Sword && target.soldierType == SoldierType.Spear) { isCounter = true; return 1.35f; }
         // Bow counters Sword
         if (soldierType == SoldierType.Bow && target.soldierType == SoldierType.Sword) { isCounter = true; return 1.25f; }
-        // Shield resists Bow arrows
-        if (soldierType == SoldierType.Bow && target.soldierType == SoldierType.Shield) return 0.60f;
+        // Shield resists Bow arrows (Fortress Tower-Shield blocks even more at higher tiers!)
+        if (soldierType == SoldierType.Bow && target.soldierType == SoldierType.Shield)
+        {
+            float ov = WeaponUpgradeSystem.GetEffectiveSpec(target.weaponMod, target.weaponModTier).arrowResistOverride;
+            return ov > 0f ? ov : 0.60f;
+        }
 
         return 1f;
     }
@@ -685,127 +760,273 @@ public class Soldier : MonoBehaviour
         PlayAttackAnimation(target.position);
         bool isCounter = false;
         float mult = soldier != null ? ComputeCounterMultiplier(soldier, out isCounter) : 1f;
+        lastAttackWasCounter = isCounter;
         float finalDmg = Mathf.Round(damage * mult);
         int attackerActor = ownerActorNumber;
+        WeaponMod activeMod = weaponMod;
+        int activeTier = weaponModTier;
+        Vector3 initialTargetPos = target.position;
+        bool isMelee = soldierType != SoldierType.Bow;
 
         void ApplyHit()
         {
             if (soldier != null && !soldier.IsDead && !soldier.isEmbarked)
-                soldier.TakeDamage(finalDmg, attackerActor, isCounter);
+            {
+                soldier.TakeDamage(finalDmg, attackerActor, isCounter, Position2D);
+                if (activeMod != WeaponMod.None && !soldier.IsDead)
+                {
+                    soldier.ApplyWeaponModStatus(activeMod, activeTier, attackerActor, broadcast: true);
+                }
+                // Thorns Shield reflects melee damage back to the attacker!
+                if (isMelee && !IsDead)
+                {
+                    float reflect = WeaponUpgradeSystem.GetEffectiveSpec(soldier.weaponMod, soldier.weaponModTier).meleeReflectFraction;
+                    if (reflect > 0.01f)
+                    {
+                        float reflDmg = Mathf.Max(2f, Mathf.Round(finalDmg * reflect));
+                        TakeDamage(reflDmg, soldier.ownerActorNumber, false, soldier.Position2D);
+                        CombatVFX.SpawnStatusEffectTick(transform.position, new Color(1f, 0.78f, 0.25f, 0.92f), isRing: true);
+                    }
+                }
+            }
             else if (resident != null)
+            {
                 resident.TakeDamage(finalDmg, attackerActor);
+            }
         }
 
         if (soldierType == SoldierType.Bow)
         {
-            attackPunchTimer = 0.22f;
-            Vector3 from = transform.position + Vector3.up * 0.25f;
-            Vector3 to = target.position;
-            ArrowProjectile.SpawnWithImpact(from, to, target, ApplyHit);
-            AudioManager.Instance?.PlayBowSound(transform.position);
-            if (PhotonNetwork.InRoom)
-            {
-                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false, false, netId });
-            }
+            attackPunchTimer = 0.26f;
+            StartCoroutine(DelayedRangedRelease(0.24f, target, initialTargetPos, ApplyHit));
         }
         else
         {
-            TriggerLunge(target.position);
-            AudioManager.Instance?.PlayMeleeSound(transform.position);
-            CombatVFX.SpawnMeleeSlash(transform.position, target.position, soldierType, isCounter);
-            if (PhotonNetwork.InRoom)
-            {
-                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
-                {
-                    transform.position.x, transform.position.y,
-                    target.position.x, target.position.y,
-                    (int)soldierType, isCounter, netId
-                });
-            }
-            ApplyHit();
+            StartCoroutine(DelayedMeleeStrike(0.16f, target, initialTargetPos, isCounter, ApplyHit));
         }
     }
 
     private void PerformAttackOnShip(Ship target)
     {
         PlayAttackAnimation(target.transform.position);
-        float mult = soldierType == SoldierType.Spear ? 1.25f : 1.0f;
+        var spec = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier);
+        float mult = (soldierType == SoldierType.Spear ? 1.25f : 1.0f) * spec.shipDamageMult;
+        lastAttackWasCounter = soldierType == SoldierType.Spear || spec.shipDamageMult > 1.2f;
         int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult));
         int attackerActor = ownerActorNumber;
+        Vector3 initialTargetPos = target.transform.position;
 
         if (soldierType == SoldierType.Bow)
         {
-            attackPunchTimer = 0.22f;
-            Vector3 from = transform.position + Vector3.up * 0.25f;
-            Vector3 to = target.transform.position;
-            ArrowProjectile.SpawnWithImpact(from, to, target.transform, () =>
+            attackPunchTimer = 0.26f;
+            StartCoroutine(DelayedRangedRelease(0.24f, target.transform, initialTargetPos, () =>
             {
                 if (target != null && target.currentHP > 0) target.TakeDamage(finalDmg, attackerActor);
-            });
-            AudioManager.Instance?.PlayBowSound(transform.position);
-            if (PhotonNetwork.InRoom)
-            {
-                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false, false, netId });
-            }
+            }));
         }
         else
         {
-            TriggerLunge(target.transform.position);
-            AudioManager.Instance?.PlayMeleeSound(transform.position);
-            CombatVFX.SpawnMeleeSlash(transform.position, target.transform.position, soldierType, false);
-            if (PhotonNetwork.InRoom)
+            StartCoroutine(DelayedMeleeStrike(0.16f, target.transform, initialTargetPos, lastAttackWasCounter, () =>
             {
-                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
-                {
-                    transform.position.x, transform.position.y,
-                    target.transform.position.x, target.transform.position.y,
-                    (int)soldierType, false, netId
-                });
-            }
-            target.TakeDamage(finalDmg, attackerActor);
+                if (target != null && target.currentHP > 0) target.TakeDamage(finalDmg, attackerActor);
+            }));
         }
     }
 
     private void PerformAttackOnBuilding(BuildingInstance target, Vector2 impactPoint)
     {
         PlayAttackAnimation(impactPoint);
-        // Swords excel at raiding/sieging buildings (+35%)
-        float mult = soldierType == SoldierType.Sword ? 1.35f : 1.0f;
+        var spec = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier);
+        // Swords excel at raiding/sieging buildings (+35%), Fire Arrows & Flame Swords burn structures!
+        float mult = (soldierType == SoldierType.Sword ? 1.35f : 1.0f) * spec.buildingDamageMult;
+        lastAttackWasCounter = soldierType == SoldierType.Sword || spec.buildingDamageMult > 1.2f;
         int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult));
         int attackerActor = ownerActorNumber;
+        Vector3 hitPos = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
 
         if (soldierType == SoldierType.Bow)
         {
-            attackPunchTimer = 0.22f;
-            Vector3 from = transform.position + Vector3.up * 0.25f;
-            Vector3 to = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
-            ArrowProjectile.SpawnWithImpact(from, to, null, () =>
+            attackPunchTimer = 0.26f;
+            StartCoroutine(DelayedRangedRelease(0.24f, null, hitPos, () =>
             {
                 if (target != null && target.currentHP > 0) target.TakeDamage(finalDmg, attackerActor);
-            });
-            AudioManager.Instance?.PlayBowSound(transform.position);
-            if (PhotonNetwork.InRoom)
-            {
-                NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false, false, netId });
-            }
+            }));
         }
         else
         {
-            TriggerLunge(impactPoint);
-            AudioManager.Instance?.PlayMeleeSound(transform.position);
-            Vector3 hitPos = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
-            CombatVFX.SpawnMeleeSlash(transform.position, hitPos, soldierType, soldierType == SoldierType.Sword);
-            if (PhotonNetwork.InRoom)
+            StartCoroutine(DelayedMeleeStrike(0.16f, null, hitPos, lastAttackWasCounter, () =>
             {
-                NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
-                {
-                    transform.position.x, transform.position.y,
-                    hitPos.x, hitPos.y,
-                    (int)soldierType, soldierType == SoldierType.Sword, netId
-                });
-            }
-            target.TakeDamage(finalDmg, attackerActor);
+                if (target != null && target.currentHP > 0) target.TakeDamage(finalDmg, attackerActor);
+            }));
         }
+    }
+
+    private System.Collections.IEnumerator DelayedMeleeStrike(float windup, Transform liveTarget, Vector3 fallbackPos, bool isCounter, System.Action applyHit)
+    {
+        isWindingUpAttack = true;
+        yield return new WaitForSeconds(windup);
+        isWindingUpAttack = false;
+        if (IsDead || isEmbarked || !gameObject.activeInHierarchy) yield break;
+
+        Vector3 strikePos = (liveTarget != null && liveTarget.gameObject.activeInHierarchy) ? liveTarget.position : fallbackPos;
+        FacePoint(strikePos);
+        TriggerLunge(strikePos);
+        AudioManager.Instance?.PlayMeleeSound(transform.position);
+        CombatVFX.SpawnMeleeSlash(transform.position, strikePos, soldierType, isCounter, weaponMod);
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
+            {
+                transform.position.x, transform.position.y,
+                strikePos.x, strikePos.y,
+                (int)soldierType, isCounter, netId, (int)weaponMod
+            });
+        }
+        applyHit?.Invoke();
+    }
+
+    private System.Collections.IEnumerator DelayedRangedRelease(float drawDelay, Transform liveTarget, Vector3 fallbackPos, System.Action applyHit)
+    {
+        isWindingUpAttack = true;
+        yield return new WaitForSeconds(drawDelay);
+        isWindingUpAttack = false;
+        if (IsDead || isEmbarked || !gameObject.activeInHierarchy) yield break;
+
+        Vector3 from = transform.position + Vector3.up * 0.22f;
+        Vector3 to = (liveTarget != null && liveTarget.gameObject.activeInHierarchy) ? liveTarget.position : fallbackPos;
+        FacePoint(to);
+        bool fireBolt = WeaponUpgradeSystem.IsFireMod(weaponMod);
+        ArrowProjectile.SpawnWithImpact(from, to, liveTarget, applyHit, isCannon: false, isFireBolt: fireBolt, mod: weaponMod);
+        AudioManager.Instance?.PlayBowSound(transform.position);
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false, fireBolt, netId, (int)weaponMod });
+        }
+    }
+
+    public void ApplyWeaponModStatus(WeaponMod sourceMod, int sourceTier, int attackerActor, bool broadcast)
+    {
+        if (IsDead || sourceMod == WeaponMod.None) return;
+        var s = WeaponUpgradeSystem.GetEffectiveSpec(sourceMod, sourceTier);
+        bool applied = false;
+
+        if (s.burnDuration > 0f && s.burnDps > 0f)
+        {
+            burnTimer = Mathf.Max(burnTimer, s.burnDuration);
+            burnDps = Mathf.Max(burnDps, s.burnDps);
+            burnAttacker = attackerActor;
+            applied = true;
+        }
+        if (s.poisonDuration > 0f && s.poisonDps > 0f)
+        {
+            poisonTimer = Mathf.Max(poisonTimer, s.poisonDuration);
+            poisonDps = Mathf.Max(poisonDps, s.poisonDps);
+            poisonAttacker = attackerActor;
+            applied = true;
+        }
+        if (s.bleedDuration > 0f && s.bleedDps > 0f)
+        {
+            bleedTimer = Mathf.Max(bleedTimer, s.bleedDuration);
+            bleedDps = Mathf.Max(bleedDps, s.bleedDps);
+            bleedAttacker = attackerActor;
+            applied = true;
+        }
+        if (s.chillDuration > 0f)
+        {
+            chillTimer = Mathf.Max(chillTimer, s.chillDuration);
+            CombatVFX.SpawnStatusEffectTick(transform.position, new Color(0.45f, 0.92f, 1f, 0.88f), isRing: true);
+            applied = true;
+        }
+        if (s.armorBreakDuration > 0f)
+        {
+            armorBreakTimer = Mathf.Max(armorBreakTimer, s.armorBreakDuration);
+            CombatVFX.SpawnStatusEffectTick(transform.position, new Color(0.84f, 0.54f, 1f, 0.90f), isRing: true);
+            applied = true;
+        }
+
+        if (applied && broadcast && PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseUnreliable(NetEvents.SoldierStatusSync, new object[] { netId, (int)sourceMod, attackerActor, sourceTier });
+        }
+    }
+
+    private void UpdateStatusEffects(bool simulateDamage)
+    {
+        float dt = Time.deltaTime;
+        bool anyVisual = false;
+
+        if (chillTimer > 0f) { chillTimer = Mathf.Max(0f, chillTimer - dt); anyVisual = true; }
+        if (armorBreakTimer > 0f) { armorBreakTimer = Mathf.Max(0f, armorBreakTimer - dt); anyVisual = true; }
+
+        if (burnTimer > 0f)
+        {
+            burnTimer = Mathf.Max(0f, burnTimer - dt);
+            anyVisual = true;
+            if (simulateDamage)
+            {
+                burnTickAcc += dt;
+                if (burnTickAcc >= 0.65f)
+                {
+                    burnTickAcc -= 0.65f;
+                    TakeDamage(Mathf.Max(1f, Mathf.Round(burnDps * 0.65f)), burnAttacker, false);
+                }
+            }
+        }
+        if (poisonTimer > 0f && !IsDead)
+        {
+            poisonTimer = Mathf.Max(0f, poisonTimer - dt);
+            anyVisual = true;
+            if (simulateDamage)
+            {
+                poisonTickAcc += dt;
+                if (poisonTickAcc >= 0.75f)
+                {
+                    poisonTickAcc -= 0.75f;
+                    TakeDamageBypassShield(Mathf.Max(1f, Mathf.Round(poisonDps * 0.75f)), poisonAttacker);
+                }
+            }
+        }
+        if (bleedTimer > 0f && !IsDead)
+        {
+            bleedTimer = Mathf.Max(0f, bleedTimer - dt);
+            anyVisual = true;
+            if (simulateDamage)
+            {
+                bleedTickAcc += dt;
+                if (bleedTickAcc >= 0.65f)
+                {
+                    bleedTickAcc -= 0.65f;
+                    TakeDamage(Mathf.Max(1f, Mathf.Round(bleedDps * 0.65f)), bleedAttacker, false);
+                }
+            }
+        }
+
+        if (anyVisual && !IsDead)
+        {
+            statusVfxTimer -= dt;
+            if (statusVfxTimer <= 0f)
+            {
+                statusVfxTimer = 0.38f;
+                if (burnTimer > 0f) CombatVFX.SpawnStatusEffectTick(transform.position, new Color(1f, 0.52f, 0.12f, 0.90f));
+                if (poisonTimer > 0f) CombatVFX.SpawnStatusEffectTick(transform.position, new Color(0.26f, 0.94f, 0.38f, 0.88f));
+                if (bleedTimer > 0f) CombatVFX.SpawnStatusEffectTick(transform.position, new Color(0.95f, 0.16f, 0.24f, 0.90f));
+                if (chillTimer > 0f) CombatVFX.SpawnStatusEffectTick(transform.position, new Color(0.45f, 0.92f, 1f, 0.85f));
+            }
+        }
+    }
+
+    private void TakeDamageBypassShield(float amount, int attackerActor)
+    {
+        if (IsDead || amount <= 0f) return;
+        lastDamageTakenTime = Time.time;
+        currentHealth = Mathf.Max(0f, currentHealth - amount);
+        UpdateHealthBarVisual();
+        FloatingCombatText.Spawn(transform.position + Vector3.up * 0.55f, $"-{Mathf.RoundToInt(amount)}", new Color(0.32f, 0.95f, 0.42f), 0.10f);
+        if (PhotonNetwork.InRoom)
+        {
+            NetEvents.RaiseReliable(NetEvents.SoldierDamage, new object[] { netId, amount, attackerActor });
+        }
+        if (currentHealth <= 0f && HasDeathAuthority) Die(broadcast: true);
     }
 
     // ── Out-of-Combat Regeneration & Fruit Boost ─────────────────────────────
@@ -821,6 +1042,7 @@ public class Soldier : MonoBehaviour
 
         bool hasFruit = ResourceManager.Instance != null && ResourceManager.Instance.HasResource("wüstenfrucht", 1);
         float rate = hasFruit ? FruitBoostRegenPerSec : BaseRegenPerSec;
+        if (poisonTimer > 0f) rate *= 0.25f; // Poison cuts healing by 75%!
         float healed = Mathf.Min(maxHealth - currentHealth, rate * Time.deltaTime);
         if (healed <= 0f) return;
 
@@ -867,11 +1089,21 @@ public class Soldier : MonoBehaviour
 
     // ── Damage & Death (Authoritative + Synced) ──────────────────────────────
 
-    public void TakeDamage(float amount) => TakeDamage(amount, -1, false);
+    public void TakeDamage(float amount) => TakeDamage(amount, -1, false, default);
 
-    public void TakeDamage(float amount, int attackerActor, bool isCounter = false)
+    public void TakeDamage(float amount, int attackerActor, bool isCounter = false, Vector2 attackerPos = default)
     {
         if (IsDead || amount <= 0f) return;
+
+        if (attackerPos != default)
+        {
+            Vector2 dir = Position2D - attackerPos;
+            lastHitFromDir = dir.sqrMagnitude > 0.001f ? dir.normalized : Vector2.zero;
+        }
+        else
+        {
+            lastHitFromDir = spriteAnimation != null ? -spriteAnimation.Heading : Vector2.down;
+        }
 
         ApplyDamageLocal(amount, isCounter);
 
@@ -899,7 +1131,8 @@ public class Soldier : MonoBehaviour
     private void ApplyDamageLocal(float amount, bool isCounter)
     {
         lastDamageTakenTime = Time.time;
-        hitFlashTimer = 0.14f;
+        hitFlashTimer = 0.16f;
+        if (armorBreakTimer > 0f) amount = Mathf.Round(amount * 1.25f);
 
         float remaining = amount;
         if (currentShield > 0f)
@@ -909,6 +1142,7 @@ public class Soldier : MonoBehaviour
             remaining -= absorbed;
             if (absorbed > 0f)
             {
+                shieldFlashTimer = 0.22f;
                 CombatVFX.SpawnShieldBlock(transform.position);
                 if (soldierType == SoldierType.Shield && spriteAnimation?.IsPlayingAction == false)
                     spriteAnimation.Play("Guard");
@@ -924,7 +1158,13 @@ public class Soldier : MonoBehaviour
 
         string dmgText = isCounter ? $"-{Mathf.RoundToInt(amount)}!" : $"-{Mathf.RoundToInt(amount)}";
         Color col = isCounter ? UITheme.AccentGold : (remaining <= 0f ? new Color(0.45f, 0.85f, 1f) : UITheme.TextNegative);
-        FloatingCombatText.Spawn(transform.position + Vector3.up * 0.55f, dmgText, col);
+        FloatingCombatText.Spawn(transform.position + Vector3.up * 0.55f, dmgText, col, isCounter ? 0.135f : 0.11f);
+
+        // Subtle tactile punch on heavy counter-blows in view!
+        if (isCounter && Camera.main != null && Vector2.Distance(Camera.main.transform.position, transform.position) < 26f)
+        {
+            CameraController.Instance?.AddShake(0.08f, 0.10f);
+        }
     }
 
     // Only the owner simulates regeneration and knows the final facing.
@@ -1006,7 +1246,7 @@ public class Soldier : MonoBehaviour
         else
         {
             // Direct short-range step ONLY if target tile is walkable (never walks onto deep ocean!)
-            Vector2 next = Vector2.MoveTowards(Position2D, targetPos, moveSpeed * Time.deltaTime);
+            Vector2 next = Vector2.MoveTowards(Position2D, targetPos, EffectiveMoveSpeed * Time.deltaTime);
             if (BuildingManager.IsWalkable(next))
             {
                 FacePoint(targetPos);
@@ -1055,7 +1295,7 @@ public class Soldier : MonoBehaviour
     {
         FacePoint(target);
         Vector2 prev = Position2D;
-        Vector2 next = Vector2.MoveTowards(prev, target, moveSpeed * Time.deltaTime);
+        Vector2 next = Vector2.MoveTowards(prev, target, EffectiveMoveSpeed * Time.deltaTime);
         if ((next - prev).sqrMagnitude > 0.0001f) movedThisFrame = true;
         transform.position = new Vector3(next.x, next.y, -0.24f);
     }
@@ -1361,11 +1601,23 @@ public class Soldier : MonoBehaviour
             hitFlashTimer = Mathf.Max(0f, hitFlashTimer - Time.deltaTime);
             if (spriteRenderer != null)
             {
-                float ft = hitFlashTimer / 0.14f;
+                float ft = hitFlashTimer / 0.16f;
+                Color flashCol = shieldFlashTimer > 0f ? new Color(0.42f, 0.90f, 1.0f, 1f) : new Color(1.0f, 0.35f, 0.28f, 1f);
                 spriteRenderer.color = hitFlashTimer > 0f
-                    ? Color.Lerp(baseSpriteColor, new Color(1.0f, 0.35f, 0.28f, 1f), ft)
+                    ? Color.Lerp(baseSpriteColor, flashCol, ft)
                     : baseSpriteColor;
             }
+        }
+        else if (spriteRenderer != null)
+        {
+            if (chillTimer > 0f) spriteRenderer.color = Color.Lerp(baseSpriteColor, new Color(0.48f, 0.88f, 1f, 1f), 0.45f);
+            else if (poisonTimer > 0f) spriteRenderer.color = Color.Lerp(baseSpriteColor, new Color(0.42f, 0.96f, 0.48f, 1f), 0.35f);
+            else if (burnTimer > 0f) spriteRenderer.color = Color.Lerp(baseSpriteColor, new Color(1f, 0.62f, 0.25f, 1f), 0.35f);
+            else if (spriteRenderer.color != baseSpriteColor) spriteRenderer.color = baseSpriteColor;
+        }
+        if (shieldFlashTimer > 0f)
+        {
+            shieldFlashTimer = Mathf.Max(0f, shieldFlashTimer - Time.deltaTime);
         }
 
         if (lungeOffset.sqrMagnitude > 0.0001f)
@@ -1385,9 +1637,13 @@ public class Soldier : MonoBehaviour
         if (spriteAnimation != null)
         {
             spriteAnimation.Update(movedThisFrame ? "Walk" : "Idle");
-            bodyVisualTransform.localPosition = Vector3.zero;
+            // Apply subtle physical lunge & hit-recoil even with spritesheet animations so 2D combat hits feel punchy too!
+            Vector3 recoil2D = hitFlashTimer > 0f ? (Vector3)(lastHitFromDir * (HitFlashNormalized * 0.09f)) : Vector3.zero;
+            float invScale = Mathf.Abs(transform.localScale.x) > 0.01f ? (1f / transform.localScale.x) : 1f;
+            bodyVisualTransform.localPosition = lungeOffset * 0.55f + recoil2D * invScale;
             bodyVisualTransform.localRotation = Quaternion.identity;
-            bodyVisualTransform.localScale = Vector3.one;
+            float punch = attackPunchTimer > 0f ? Mathf.Sin((attackPunchTimer / 0.26f) * Mathf.PI) * 0.08f : 0f;
+            bodyVisualTransform.localScale = new Vector3(1f + punch, 1f - punch * 0.45f, 1f);
         }
         else if (bodyVisualTransform != null)
         {
@@ -1435,8 +1691,8 @@ public class Soldier : MonoBehaviour
         {
             teamRingObj = new GameObject("TeamRing");
             teamRingObj.transform.SetParent(transform, false);
-            teamRingObj.transform.localScale = new Vector3(0.85f * invX, 0.38f * invY, 1f);
-            teamRingObj.transform.localPosition = new Vector3(0f, -0.42f * invY, 0.02f);
+            teamRingObj.transform.localScale = new Vector3(0.56f * invX, 0.26f * invY, 1f);
+            teamRingObj.transform.localPosition = new Vector3(0f, -0.28f * invY, 0.02f);
             teamRingRenderer = teamRingObj.AddComponent<SpriteRenderer>();
             UnitSpriteAnimation.SetGroundMarker(teamRingRenderer);
             teamRingRenderer.color = new Color(teamColor.r, teamColor.g, teamColor.b, 0.65f);
@@ -1448,8 +1704,8 @@ public class Soldier : MonoBehaviour
         {
             selectionRingObj = new GameObject("SelectionRing");
             selectionRingObj.transform.SetParent(transform, false);
-            selectionRingObj.transform.localScale = new Vector3(1.15f * invX, 0.55f * invY, 1f);
-            selectionRingObj.transform.localPosition = new Vector3(0f, -0.42f * invY, 0.03f);
+            selectionRingObj.transform.localScale = new Vector3(0.82f * invX, 0.38f * invY, 1f);
+            selectionRingObj.transform.localPosition = new Vector3(0f, -0.28f * invY, 0.03f);
             SpriteRenderer sr = selectionRingObj.AddComponent<SpriteRenderer>();
             UnitSpriteAnimation.SetGroundMarker(sr);
             sr.color = new Color(0.98f, 0.85f, 0.25f, 0.85f);
@@ -1464,10 +1720,10 @@ public class Soldier : MonoBehaviour
             hpBarRoot = new GameObject("SoldierHPBar");
             hpBarRoot.transform.SetParent(transform, false);
             hpBarRoot.transform.localScale = new Vector3(invX, invY, 1f);
-            hpBarRoot.transform.localPosition = new Vector3(0f, 0.68f * invY, -0.1f);
+            hpBarRoot.transform.localPosition = new Vector3(0f, 0.48f * invY, -0.1f);
 
-            const float w = 0.92f;
-            const float h = 0.11f;
+            const float w = 0.68f;
+            const float h = 0.09f;
 
             GameObject bg = GameObject.CreatePrimitive(PrimitiveType.Quad);
             bg.name = "HP_BG";
@@ -1533,9 +1789,9 @@ public class Soldier : MonoBehaviour
     private void UpdateHealthBarVisual()
     {
         if (hpBarRoot == null || hpBarFill == null) return;
-        const float w = 0.92f;
+        const float w = 0.68f;
         float pct = Mathf.Clamp01(currentHealth / Mathf.Max(1f, maxHealth));
-        hpBarFill.localScale = new Vector3(w * pct, 0.11f, 1f);
+        hpBarFill.localScale = new Vector3(w * pct, 0.09f, 1f);
         hpBarFill.localPosition = new Vector3(-w * (1f - pct) * 0.5f, 0f, -0.01f);
 
         if (hpBarFillMat != null)
@@ -1549,8 +1805,8 @@ public class Soldier : MonoBehaviour
         {
             float sPct = Mathf.Clamp01(currentShield / shield);
             shieldBarObj.SetActive(sPct > 0.01f);
-            shieldBarFill.localScale = new Vector3(w * sPct, 0.06f, 1f);
-            shieldBarFill.localPosition = new Vector3(-w * (1f - sPct) * 0.5f, 0.10f, -0.02f);
+            shieldBarFill.localScale = new Vector3(w * sPct, 0.055f, 1f);
+            shieldBarFill.localPosition = new Vector3(-w * (1f - sPct) * 0.5f, 0.085f, -0.02f);
         }
     }
 

@@ -15,6 +15,7 @@ public class ArrowProjectile : MonoBehaviour
     private float arcHeight;
     private bool isCannonball;
     private bool isFireBolt;
+    private WeaponMod weaponMod;
     private float trailTimer;
     private Action onImpact;
     private SpriteRenderer mainSr;
@@ -27,9 +28,9 @@ public class ArrowProjectile : MonoBehaviour
         SpawnWithImpact(from, to, null, null, false, false);
     }
 
-    public static void SpawnVisualOnly(Vector3 from, Vector3 to, bool isCannon = false, bool isFireBolt = false)
+    public static void SpawnVisualOnly(Vector3 from, Vector3 to, bool isCannon = false, bool isFireBolt = false, WeaponMod mod = WeaponMod.None)
     {
-        SpawnWithImpact(from, to, null, null, isCannon, isFireBolt);
+        SpawnWithImpact(from, to, null, null, isCannon, isFireBolt, mod);
     }
 
     public static void SpawnWithImpact(
@@ -38,23 +39,25 @@ public class ArrowProjectile : MonoBehaviour
         Transform targetTransform,
         Action onImpactCallback,
         bool isCannon = false,
-        bool isFireBolt = false)
+        bool isFireBolt = false,
+        WeaponMod mod = WeaponMod.None)
     {
         // Hide visual if both ends are completely outside live sight, still execute gameplay impact!
         GameObject obj = new GameObject(isCannon ? "CannonballProjectile" : (isFireBolt ? "FireBoltProjectile" : "ArrowProjectile"));
         obj.transform.position = new Vector3(from.x, from.y, -0.36f);
         ArrowProjectile proj = obj.AddComponent<ArrowProjectile>();
-        proj.Initialize(from, to, targetTransform, onImpactCallback, isCannon, isFireBolt);
+        proj.Initialize(from, to, targetTransform, onImpactCallback, isCannon, isFireBolt, mod);
     }
 
-    private void Initialize(Vector3 from, Vector3 to, Transform targetTransform, Action onImpactCallback, bool isCannon, bool fireBolt)
+    private void Initialize(Vector3 from, Vector3 to, Transform targetTransform, Action onImpactCallback, bool isCannon, bool fireBolt, WeaponMod mod)
     {
         startPos = new Vector3(from.x, from.y, -0.36f);
         targetPos = new Vector3(to.x, to.y, -0.36f);
         trackedTarget = targetTransform;
         onImpact = onImpactCallback;
         isCannonball = isCannon;
-        isFireBolt = fireBolt;
+        isFireBolt = fireBolt || WeaponUpgradeSystem.IsFireMod(mod);
+        weaponMod = mod;
 
         float dist = Vector2.Distance(startPos, targetPos);
         float speed = isCannon ? 14.5f : (isFireBolt ? 19f : 21f);
@@ -83,7 +86,9 @@ public class ArrowProjectile : MonoBehaviour
         {
             Sprite spr = CombatVFX.LoadVfxSprite("arrow_proj");
             mainSr.sprite = spr != null ? spr : UITheme.CircleSprite;
-            mainSr.color = Color.white;
+            mainSr.color = weaponMod == WeaponMod.Bow_Poison
+                ? new Color(0.35f, 1f, 0.45f, 1f)
+                : (weaponMod == WeaponMod.Bow_Frost ? new Color(0.45f, 0.92f, 1f, 1f) : Color.white);
             baseScale = new Vector3(1.05f, 1.05f, 1f);
         }
         transform.localScale = baseScale;
@@ -128,7 +133,10 @@ public class ArrowProjectile : MonoBehaviour
 
         Vector3 linear = Vector3.Lerp(startPos, targetPos, t);
         float arc = 4f * arcHeight * t * (1f - t);
-        IslesView.Projectile(linear,targetPos-startPos,arc,isCannonball,isFireBolt);
+        float horizDist = Mathf.Max(0.25f, Vector2.Distance(startPos, targetPos));
+        float dArcDt = 4f * arcHeight * (1f - 2f * t);
+        float pitchDeg = Mathf.Atan2(dArcDt, horizDist) * Mathf.Rad2Deg;
+        IslesView.Projectile(linear, targetPos - startPos, arc, isCannonball, isFireBolt, pitchDeg, weaponMod);
         Vector3 nextPos = new Vector3(linear.x, linear.y + arc, -0.36f);
 
         Vector3 dir = nextPos - transform.position;
@@ -159,7 +167,11 @@ public class ArrowProjectile : MonoBehaviour
         if (trailTimer <= 0f)
         {
             trailTimer = isCannonball ? 0.045f : (isFireBolt ? 0.055f : 0.08f);
-            if (visible) CombatVFX.SpawnTrailPuff(nextPos, isCannonball, isFireBolt);
+            if (visible)
+            {
+                CombatVFX.SpawnTrailPuff(nextPos, isCannonball, isFireBolt, weaponMod);
+                IslesView.SpawnTrailPuff3D(linear, arc, isCannonball, isFireBolt, weaponMod);
+            }
         }
 
         if (t >= 1f)
@@ -169,7 +181,7 @@ public class ArrowProjectile : MonoBehaviour
             else if (!IslandManager.IsLand(targetPos))
                 CombatVFX.SpawnWaterSplash(targetPos, 0.72f);
             else
-                CombatVFX.SpawnArrowImpact(targetPos, isFireBolt);
+                CombatVFX.SpawnArrowImpact(targetPos, isFireBolt, weaponMod);
 
             onImpact?.Invoke();
             Destroy(gameObject);

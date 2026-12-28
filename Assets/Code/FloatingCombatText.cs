@@ -20,6 +20,7 @@ public class FloatingCombatText : MonoBehaviour
     private Vector3 velocity;
     private Color baseColor;
     private float targetScale = 1f;
+    private bool in3D;
 
     public static void Spawn(Vector3 worldPos, string text, Color color, float scale = 0.11f, bool requireVisibility = true)
     {
@@ -27,10 +28,27 @@ public class FloatingCombatText : MonoBehaviour
         if (requireVisibility && !FogProjector.IsVisible(worldPos)) return;
 
         FloatingCombatText fct = Acquire();
-        fct.transform.position = new Vector3(
-            worldPos.x + Random.Range(-0.26f, 0.26f),
-            worldPos.y + 0.42f + Random.Range(-0.08f, 0.14f),
-            -0.60f);
+        bool three = IslesView.IsActive3D;
+        fct.in3D = three;
+        fct.gameObject.layer = three ? IslesView.Layer3D : 0;
+
+        if (three)
+        {
+            Vector3 p3 = IslesView.WorldPoint3D(new Vector2(worldPos.x, worldPos.y), 0.90f);
+            p3.x += Random.Range(-0.22f, 0.22f);
+            p3.z += Random.Range(-0.22f, 0.22f);
+            fct.transform.position = p3;
+            fct.transform.rotation = IslesView.CameraRotation3D;
+        }
+        else
+        {
+            fct.transform.position = new Vector3(
+                worldPos.x + Random.Range(-0.26f, 0.26f),
+                worldPos.y + 0.42f + Random.Range(-0.08f, 0.14f),
+                -0.60f);
+            fct.transform.rotation = Quaternion.identity;
+        }
+
         fct.Initialize(text, color, scale);
     }
 
@@ -78,8 +96,11 @@ public class FloatingCombatText : MonoBehaviour
         if (tmp == null) SetupRenderer();
         elapsed = 0f;
         baseColor = color;
-        targetScale = Mathf.Clamp(scale / 0.11f, 0.72f, 1.55f);
-        velocity = new Vector3(Random.Range(-0.36f, 0.36f), 1.48f, 0f);
+        float zoomMult = in3D ? Mathf.Clamp(IslesView.CameraZoom3D / 14f, 0.85f, 1.75f) : 1f;
+        targetScale = Mathf.Clamp(scale / 0.11f, 0.72f, 1.55f) * zoomMult;
+        velocity = in3D
+            ? new Vector3(Random.Range(-0.32f, 0.32f), 1.65f, Random.Range(-0.32f, 0.32f))
+            : new Vector3(Random.Range(-0.36f, 0.36f), 1.48f, 0f);
 
         tmp.text = text;
         tmp.color = color;
@@ -100,6 +121,10 @@ public class FloatingCombatText : MonoBehaviour
 
         transform.position += velocity * dt;
         velocity.y *= Mathf.Exp(-1.9f * dt);
+        if (in3D && IslesView.IsActive3D)
+        {
+            transform.rotation = IslesView.CameraRotation3D;
+        }
 
         // Juicy punch pop-in during first 0.14s
         float popT = Mathf.Clamp01(elapsed / 0.14f);

@@ -55,22 +55,73 @@ void ship(inout float3 c,float2 p,float w,float t){
     if(q.y>=0)paint(c,brig,float2(q.x+.5-.03*sin(q.y*100+t*3),.915-q.y*2.2),.38*saturate(1-q.y/.36));
     paint(c,brig,q+float2(.5,.92),1);
 }
+float leftShore(float y){
+    // Exact piecewise contour along the dark foreground boulders of coast.png (1600x900 space)
+    if(y<620) return lerp(445,536,saturate((y-550)/70));
+    if(y<690) return lerp(536,578,saturate((y-620)/70));
+    if(y<745) return lerp(578,722,saturate((y-690)/55));
+    if(y<805) return lerp(722,808,saturate((y-745)/60));
+    if(y<865) return lerp(808,926,saturate((y-805)/60));
+    return lerp(926,938,saturate((y-865)/35));
+}
+float rightShore(float y){
+    // Exact contour keeping the right harbor cliff, quay wall, and wooden piers rock-steady
+    if(y<585) return lerp(1012,1155,saturate((y-550)/35));
+    if(y<640) return lerp(1155,1230,saturate((y-585)/55));
+    if(y<685) return lerp(1230,1395,saturate((y-640)/45));
+    return lerp(1395,1630,saturate((y-685)/30));
+}
+float oceanMask(float2 p){
+    float top=smoothstep(548,566,p.y);
+    float left=smoothstep(0,46,p.x-leftShore(p.y));
+    float right=smoothstep(0,38,rightShore(p.y)-p.x);
+    return top*left*right;
+}
 float3 harbor(float2 p,float t){
     float2 q=p;
     if(p.y<390&&p.x>496&&p.x<1184) q.x-=(1-ease(travel*3))*(12*sin(t*.085)+drift.x)*sin(p.y*.008055);
-    if(p.y>550&&p.x>max(420+.78*(p.y-550),570+2.18*(p.y-742))&&p.x<1010+4.92*(p.y-550)){
-        float j=p.y-549,s=7*(.22+j/351);
-        q+=s*float2(-sin(j*.14+t*1.6)-sin(j*.05-t),.29*sin(j*.1+t));
+    float3 baseCol=picture(coast,p/float2(1600,900)).rgb;
+    float wMask=oceanMask(p);
+    if(wMask>.001){
+        // Extra pixel-level guard: dark foreground rocks/foliage on the left never warp
+        float baseLuma=dot(baseCol,float3(.299,.587,.114));
+        float rockSafe=p.x<960?smoothstep(.16,.28,baseLuma):1;
+        float w=wMask*rockSafe;
+        float j=max(0,p.y-549),s=6.2*(.22+j/351)*w;
+        float2 disp=s*float2(-sin(j*.14+t*1.6)-.85*sin(j*.055-t*1.05),.26*sin(j*.105+t));
+        float2 sampleP=p+disp;
+        // Prevent displaced water samples from pulling dark rock pixels out into the sea
+        float sampleMask=oceanMask(sampleP);
+        q=lerp(p,sampleP,sampleMask);
     }
     float3 c=picture(coast,q/float2(1600,900)).rgb;
+    if(wMask>.001&&p.x<960){
+        float warpedLuma=dot(c,float3(.299,.587,.114));
+        // If a wave trough ever grazed a boulder shadow, keep the original crisp shoreline pixel
+        if(warpedLuma<.15) c=lerp(baseCol,c,smoothstep(.08,.15,warpedLuma));
+    }
     if(travel>.4)return c;
-    // Warm sunlit ocean glints & subtle lighthouse rotating beam glow
-    if(p.y>555&&p.y<870&&abs(p.x-930)<30+(p.y-555)*.54)
-        c=lerp(c,float3(1,.95,.54),fleck(p,float2(14,6),float2(6,1.4),t*2.1)*.78);
+    // Warm sunlit ocean glints masked cleanly to open water only
+    if(wMask>.15&&p.y<885&&abs(p.x-935)<42+(p.y-555)*.56)
+        c=lerp(c,float3(1,.95,.58),fleck(p,float2(14,6),float2(6,1.4),t*2.1)*.80*wMask);
+    // Subtle animated coastal surf sheen right where waves meet the foreground rocks
+    float surfEdge=smoothstep(0,22,p.x-leftShore(p.y))*(1-smoothstep(22,74,p.x-leftShore(p.y)))*smoothstep(575,650,p.y);
+    if(surfEdge>.01){
+        float foamPulse=.5+.5*sin(p.y*.09-t*2.4+sin(p.x*.04+t));
+        c=lerp(c,float3(.88,.97,1),surfEdge*foamPulse*.14*fleck(p+float2(t*8,0),float2(24,12),float2(10,3),t*1.8));
+    }
     // Warm sunset sun halo breathing gently
-    glow(c,p-float2(936,468),230,.18+.05*sin(t*1.1));
-    // Lighthouse lantern shimmer + soft warm sun motes
-    glow(c,p-float2(1420,110),96,.60+.38*sin(t*2.1));
+    glow(c,p-float2(936,468),235,.19+.05*sin(t*1.1));
+    // Lighthouse lantern shimmer + soft sweeping sunset light beam
+    float2 lhDelta=p-float2(1420,110);
+    float lhDist=length(lhDelta);
+    glow(c,lhDelta,104,.64+.36*sin(t*2.1));
+    if(lhDelta.x<-6&&lhDist<520){
+        float beamAngle=atan2(lhDelta.y,-lhDelta.x);
+        float sweep=.08+.12*sin(t*.72);
+        float beam=pow(saturate(1-abs(beamAngle-sweep)/.22),3.0)*saturate(1-lhDist/520);
+        c=lerp(c,float3(1,.86,.45),beam*(.18+.06*sin(t*2.1)));
+    }
     c=lerp(c,float3(1,.88,.54),.22*fleck(p+float2(0,t*14),float2(128,110),float2(2.6,2.6),t*1.3));
     ship(c,p-float2(770+145*sin(t*.035)+drift.x,669+10*sin(t*.08)),247,t);
     ship(c,p-float2(556+73*sin(t*.061),580),60,t);
@@ -84,15 +135,36 @@ float3 harbor(float2 p,float t){
     }
     return c;
 }
+void paintCrispSailor(inout float3 col,sampler2D tex,float2 uv,float2 cellMin,float2 cellMax){
+    if(!within(uv))return;
+    // Unsharp mask strictly clamped inside the 1/8x1/8 sprite cell so adjacent frames never bleed
+    float2 px=float2(1.0/2048.0,1.0/2048.0);
+    float4 c0=tex2Dlod(tex,float4(uv.x,1-uv.y,0,0));
+    float2 u1=clamp(uv+float2(px.x,0),cellMin,cellMax);
+    float2 u2=clamp(uv-float2(px.x,0),cellMin,cellMax);
+    float2 u3=clamp(uv+float2(0,px.y),cellMin,cellMax);
+    float2 u4=clamp(uv-float2(0,px.y),cellMin,cellMax);
+    float4 blur=(tex2Dlod(tex,float4(u1.x,1-u1.y,0,0))+tex2Dlod(tex,float4(u2.x,1-u2.y,0,0))+
+                 tex2Dlod(tex,float4(u3.x,1-u3.y,0,0))+tex2Dlod(tex,float4(u4.x,1-u4.y,0,0)))*.25;
+    float3 sharpRgb=saturate(c0.rgb+(c0.rgb-blur.rgb)*1.15);
+    // Tighten alpha silhouette cleanly so hat & body edges look vector-sharp
+    float sharpAlpha=smoothstep(.12,.86,c0.a);
+    // Subtle warm candlelight rim highlight on the captain silhouette
+    float rim=saturate(sharpAlpha*(1-smoothstep(.55,.98,blur.a)))*.22;
+    sharpRgb=saturate(sharpRgb+float3(1.0,.86,.58)*rim);
+    col=lerp(col,sharpRgb,sharpAlpha);
+}
 void sailor(inout float3 c,float2 p,int i){
     float4 a=crew[i],m=motion[i];
     float2 uv=turn(p-a.xy,m.x)/a.z*float2(.859375,.859375/m.y)+float2(.5,.9453125);
     if(!within(uv))return;
-    uv=(uv+float2(fmod(a.w,8),floor(a.w/8)))/8;
-    if(m.z==0)paint(c,Sailor0,uv,1);
-    else if(m.z==1)paint(c,Sailor1,uv,1);
-    else if(m.z==2)paint(c,Sailor2,uv,1);
-    else paint(c,Sailor3,uv,1);
+    float2 cell=float2(fmod(a.w,8),floor(a.w/8));
+    float2 cellMin=(cell+.004)/8.0, cellMax=(cell+.996)/8.0;
+    uv=(uv+cell)/8.0;
+    if(m.z==0)paintCrispSailor(c,Sailor0,uv,cellMin,cellMax);
+    else if(m.z==1)paintCrispSailor(c,Sailor1,uv,cellMin,cellMax);
+    else if(m.z==2)paintCrispSailor(c,Sailor2,uv,cellMin,cellMax);
+    else paintCrispSailor(c,Sailor3,uv,cellMin,cellMax);
 }
 void chart(inout float3 c,float2 p,float t){
     float u=ease((elapsed-.35)/1.75),live=ease((zoom-.12)/.74);

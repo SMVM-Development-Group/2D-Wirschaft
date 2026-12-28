@@ -189,6 +189,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         EnsureManagerExists<BuildingInfoPanel>();
         EnsureManagerExists<ShipCargoUI>();
         EnsureManagerExists<ShipSailingMode>();
+        EnsureManagerExists<WeaponForgeUI>();
+        WeaponUpgradeSystem.ResetForNewMatch();
     }
 
     private static void EnsureManagerExists<T>() where T : MonoBehaviour
@@ -550,6 +552,26 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 if (photonEvent.CustomData is object[] slashData) ReceiveMeleeSlashVfx(slashData);
                 break;
 
+            case NetEvents.SoldierModSync:
+                if (photonEvent.CustomData is object[] modData && modData.Length >= 2)
+                {
+                    Soldier modSol = Soldier.FindByNetId(System.Convert.ToInt32(modData[0]));
+                    int modTier = modData.Length >= 3 ? System.Convert.ToInt32(modData[2]) : 1;
+                    if (modSol != null && !modSol.IsOwnedByLocalPlayer)
+                        modSol.ApplyWeaponMod((WeaponMod)System.Convert.ToInt32(modData[1]), modTier, broadcast: false);
+                }
+                break;
+
+            case NetEvents.SoldierStatusSync:
+                if (photonEvent.CustomData is object[] stData && stData.Length >= 3)
+                {
+                    Soldier stSol = Soldier.FindByNetId(System.Convert.ToInt32(stData[0]));
+                    int stTier = stData.Length >= 4 ? System.Convert.ToInt32(stData[3]) : 1;
+                    if (stSol != null)
+                        stSol.ApplyWeaponModStatus((WeaponMod)System.Convert.ToInt32(stData[1]), stTier, System.Convert.ToInt32(stData[2]), broadcast: false);
+                }
+                break;
+
             case NetEvents.BuildingDestroy:
                 if (photonEvent.CustomData is object[] bData) ReceiveBuildingDestroy(bData);
                 break;
@@ -667,12 +689,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         int ownerActor = System.Convert.ToInt32(data[3]);
         float px = System.Convert.ToSingle(data[4]);
         float py = System.Convert.ToSingle(data[5]);
+        WeaponMod mod = data.Length >= 7 ? (WeaponMod)System.Convert.ToInt32(data[6]) : WeaponMod.None;
+        int modTier = data.Length >= 8 ? System.Convert.ToInt32(data[7]) : 1;
 
         if (Soldier.FindByNetId(netId) != null) return;
-        SpawnSoldierFromNetwork(netId, type, mat, ownerActor, new Vector3(px, py, 0f));
+        SpawnSoldierFromNetwork(netId, type, mat, ownerActor, new Vector3(px, py, 0f), mod, modTier);
     }
 
-    public Soldier SpawnSoldierFromNetwork(int netId, SoldierType type, WeaponMaterial mat, int ownerActor, Vector3 position)
+    public Soldier SpawnSoldierFromNetwork(int netId, SoldierType type, WeaponMaterial mat, int ownerActor, Vector3 position, WeaponMod mod = WeaponMod.None, int modTier = 1)
     {
         bool isLocal = ownerActor == NetEvents.LocalActorNumber;
         GameObject solObj = new GameObject($"{(isLocal ? "Local" : "Remote")}_{type}_{netId}");
@@ -685,7 +709,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         col.size = new Vector2(1.1f, 1.1f);
 
         Soldier s = solObj.AddComponent<Soldier>();
-        s.Initialize(type, mat, isLocal ? Team.Player : Team.Enemy, ownerActor, netId);
+        s.Initialize(type, mat, isLocal ? Team.Player : Team.Enemy, ownerActor, netId, mod, modTier);
 
         FogRevealer fr = solObj.AddComponent<FogRevealer>();
         fr.Configure(isLocal, type == SoldierType.Bow ? 9f : 7f);
@@ -753,8 +777,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
         bool isCannon = data.Length >= 5 && System.Convert.ToBoolean(data[4]);
         bool isFireBolt = data.Length >= 6 && System.Convert.ToBoolean(data[5]);
+        WeaponMod mod = data.Length >= 8 ? (WeaponMod)System.Convert.ToInt32(data[7]) : WeaponMod.None;
         PlayRemoteAttackAnimation(data, to);
-        ArrowProjectile.SpawnVisualOnly(from, to, isCannon, isFireBolt);
+        ArrowProjectile.SpawnVisualOnly(from, to, isCannon, isFireBolt, mod);
         if (FogProjector.IsVisible(from) || FogProjector.IsVisible(to))
         {
             if (isCannon) AudioManager.Instance?.PlayCannonSound(from);
@@ -782,8 +807,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         Vector3 to = new Vector3(System.Convert.ToSingle(data[2]), System.Convert.ToSingle(data[3]), -0.25f);
         SoldierType sType = (SoldierType)System.Convert.ToInt32(data[4]);
         bool isCounter = System.Convert.ToBoolean(data[5]);
+        WeaponMod mod = data.Length >= 8 ? (WeaponMod)System.Convert.ToInt32(data[7]) : WeaponMod.None;
         PlayRemoteAttackAnimation(data, to);
-        CombatVFX.SpawnMeleeSlash(from, to, sType, isCounter);
+        CombatVFX.SpawnMeleeSlash(from, to, sType, isCounter, mod);
     }
 
     private static void PlayRemoteAttackAnimation(object[] data, Vector2 target)

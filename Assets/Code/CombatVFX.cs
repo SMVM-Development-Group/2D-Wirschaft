@@ -62,44 +62,45 @@ public class CombatVFX : MonoBehaviour
 
     // ── Melee Slash & Thrust ─────────────────────────────────────────────────
 
-    public static void SpawnMeleeSlash(Vector3 attackerPos, Vector3 targetPos, SoldierType type, bool isCounter)
+    public static void SpawnMeleeSlash(Vector3 attackerPos, Vector3 targetPos, SoldierType type, bool isCounter, WeaponMod mod = WeaponMod.None)
     {
+        IslesView.SpawnMeleeSlash3D(attackerPos, targetPos, type, isCounter, mod);
         Vector3 mid = Vector3.Lerp(attackerPos, targetPos, 0.62f);
         if (!ShouldShowAt(mid)) return;
 
         Vector2 dir = ((Vector2)(targetPos - attackerPos));
         float angle = dir.sqrMagnitude > 0.001f ? Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg : 0f;
+        bool hasModCol = mod != WeaponMod.None;
+        Color modCol = hasModCol ? WeaponUpgradeSystem.GetSpec(mod).accentColor : Color.white;
 
         if (type == SoldierType.Spear)
         {
-            // Fast golden-steel spear thrust streak
+            Color spearCol = hasModCol ? modCol : (isCounter ? new Color(1f, 0.88f, 0.35f, 0.95f) : new Color(0.95f, 0.96f, 1f, 0.9f));
             SpawnSpriteFx("trace_05", mid, angle - 90f,
                 new Vector3(0.45f, 0.75f, 1f), new Vector3(0.65f, 1.35f, 1f),
-                isCounter ? new Color(1f, 0.88f, 0.35f, 0.95f) : new Color(0.95f, 0.96f, 1f, 0.9f),
-                0.20f, 34, dir.normalized * 2.2f);
+                spearCol, 0.20f, 34, dir.normalized * 2.2f);
             SpawnSpriteFx("flare_01", targetPos, angle,
                 Vector3.one * 0.25f, Vector3.one * 0.72f,
-                isCounter ? new Color(1f, 0.82f, 0.25f, 0.95f) : new Color(1f, 0.95f, 0.8f, 0.85f),
+                hasModCol ? modCol : (isCounter ? new Color(1f, 0.82f, 0.25f, 0.95f) : new Color(1f, 0.95f, 0.8f, 0.85f)),
                 0.18f, 35);
         }
         else if (type == SoldierType.Shield)
         {
-            // Heavy shield bash shockwave
+            Color shCol = hasModCol ? modCol : new Color(0.55f, 0.88f, 1f, 0.88f);
             SpawnSpriteFx("circle_02", targetPos, angle,
                 Vector3.one * 0.25f, Vector3.one * 1.10f,
-                new Color(0.55f, 0.88f, 1f, 0.88f), 0.24f, 34);
+                shCol, 0.24f, 34);
             SpawnSpriteFx("spark_01", targetPos, Random.Range(0f, 360f),
                 Vector3.one * 0.3f, Vector3.one * 0.85f,
-                new Color(1f, 0.92f, 0.6f, 0.9f), 0.20f, 35);
+                hasModCol ? modCol : new Color(1f, 0.92f, 0.6f, 0.9f), 0.20f, 35);
         }
         else
         {
-            // Sweeping sword slash arc (uses all 3 slash variants!)
             int variant = Random.Range(0, 3);
             string slashName = variant == 0 ? "slash_01" : (variant == 1 ? "slash_02" : "slash_03");
-            Color slashCol = isCounter
-                ? new Color(1f, 0.78f, 0.22f, 0.98f)
-                : new Color(0.96f, 0.92f, 0.82f, 0.94f);
+            Color slashCol = hasModCol
+                ? modCol
+                : (isCounter ? new Color(1f, 0.78f, 0.22f, 0.98f) : new Color(0.96f, 0.92f, 0.82f, 0.94f));
             SpawnSpriteFx(slashName, mid, angle - 45f,
                 Vector3.one * 0.45f, Vector3.one * (isCounter ? 1.38f : 1.12f),
                 slashCol, 0.22f, 34, Vector2.zero, rotSpeed: 180f);
@@ -128,6 +129,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnShieldBlock(Vector3 pos)
     {
+        IslesView.SpawnShieldBlock3D(pos);
         if (!ShouldShowAt(pos)) return;
         SpawnSpriteFx("circle_02", pos, 0f,
             Vector3.one * 0.35f, Vector3.one * 1.15f,
@@ -139,9 +141,31 @@ public class CombatVFX : MonoBehaviour
 
     // ── Arrow & Firebolt Impact ──────────────────────────────────────────────
 
-    public static void SpawnArrowImpact(Vector3 pos, bool isFireBolt)
+    public static void SpawnArrowImpact(Vector3 pos, bool isFireBolt, WeaponMod mod = WeaponMod.None)
     {
+        IslesView.SpawnArrowImpact3D(pos, isFireBolt, mod);
         if (!ShouldShowAt(pos)) return;
+
+        if (mod == WeaponMod.Bow_Poison)
+        {
+            SpawnSpriteFx("smoke_01", pos, Random.Range(0f, 360f),
+                Vector3.one * 0.26f, Vector3.one * 0.95f,
+                new Color(0.24f, 0.92f, 0.34f, 0.80f), 0.42f, 35, Vector2.up * 0.55f);
+            SpawnSpriteFx("circle_02", pos, 0f,
+                Vector3.one * 0.20f, Vector3.one * 0.88f,
+                new Color(0.35f, 1f, 0.42f, 0.85f), 0.28f, 34);
+            return;
+        }
+        if (mod == WeaponMod.Bow_Frost)
+        {
+            SpawnSpriteFx("circle_02", pos, 0f,
+                Vector3.one * 0.22f, Vector3.one * 1.02f,
+                new Color(0.45f, 0.92f, 1f, 0.90f), 0.30f, 35);
+            SpawnSpriteFx("star_07", pos, Random.Range(0f, 360f),
+                Vector3.one * 0.22f, Vector3.one * 0.72f,
+                new Color(0.75f, 0.98f, 1f, 0.95f), 0.28f, 36, Vector2.zero, rotSpeed: 140f);
+            return;
+        }
 
         if (isFireBolt)
         {
@@ -175,6 +199,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnTowerMuzzleFlash(Vector3 towerPos, Vector3 targetPos)
     {
+        IslesView.SpawnMuzzleFlash3D(towerPos, targetPos, false);
         if (!ShouldShowAt(towerPos)) return;
         Vector2 dir = ((Vector2)(targetPos - towerPos)).normalized;
         float angle = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg;
@@ -190,6 +215,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnCannonMuzzleFlash(Vector3 shipPos, Vector3 targetPos)
     {
+        IslesView.SpawnMuzzleFlash3D(shipPos, targetPos, true);
         if (!ShouldShowAt(shipPos)) return;
         Vector2 dir = ((Vector2)(targetPos - shipPos)).normalized;
         float angle = Mathf.Atan2(dir.y, dir.x) * Mathf.Rad2Deg;
@@ -205,6 +231,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnCannonExplosion(Vector3 pos)
     {
+        IslesView.SpawnCannonExplosion3D(pos);
         if (!ShouldShowAt(pos)) return;
 
         // Subtle camera shake for nearby cannon blasts
@@ -267,9 +294,23 @@ public class CombatVFX : MonoBehaviour
 
     // ── Projectile Motion Trail Puff (Low-Priority Reserve Safe!) ────────────
 
-    public static void SpawnTrailPuff(Vector3 pos, bool isCannon, bool isFireBolt)
+    public static void SpawnTrailPuff(Vector3 pos, bool isCannon, bool isFireBolt, WeaponMod mod = WeaponMod.None)
     {
         if (!ShouldShowAt(pos, highPriority: false)) return;
+        if (mod == WeaponMod.Bow_Poison)
+        {
+            SpawnSpriteFx("smoke_01", pos, Random.Range(0f, 360f),
+                Vector3.one * 0.14f, Vector3.one * 0.36f,
+                new Color(0.26f, 0.92f, 0.36f, 0.72f), 0.22f, 31, Vector2.up * 0.2f);
+            return;
+        }
+        if (mod == WeaponMod.Bow_Frost)
+        {
+            SpawnSpriteFx("star_04", pos, Random.Range(0f, 360f),
+                Vector3.one * 0.12f, Vector3.one * 0.28f,
+                new Color(0.52f, 0.94f, 1f, 0.82f), 0.20f, 31);
+            return;
+        }
         if (isCannon)
         {
             SpawnSpriteFx("smoke_01", pos, Random.Range(0f, 360f),
@@ -297,6 +338,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnWaterSplash(Vector3 pos, float scale = 1f)
     {
+        IslesView.SpawnWaterSplash3D(pos, scale);
         if (!ShouldShowAt(pos)) return;
         SpawnSpriteFx("circle_02", pos, 0f,
             Vector3.one * (0.28f * scale), Vector3.one * (1.45f * scale),
@@ -329,6 +371,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnPlacementBurst(Vector3 pos, bool isWater)
     {
+        IslesView.SpawnPlacementBurst3D(pos, isWater);
         if (!ShouldShowAt(pos)) return;
         if (isWater)
         {
@@ -350,6 +393,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnDamageSmoke(Vector3 pos, bool onFire)
     {
+        IslesView.SpawnDamageSmoke3D(pos, onFire);
         if (!ShouldShowAt(pos, highPriority: false)) return;
         SpawnSpriteFx("smoke_07", pos, Random.Range(0f, 360f),
             Vector3.one * 0.26f, Vector3.one * 0.92f,
@@ -366,6 +410,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnUnitDeathBurst(Vector3 pos, Color teamColor)
     {
+        IslesView.SpawnUnitDeath3D(pos, teamColor);
         if (!ShouldShowAt(pos)) return;
         SpawnSpriteFx("smoke_07", pos, Random.Range(0f, 360f),
             Vector3.one * 0.35f, Vector3.one * 1.25f,
@@ -384,6 +429,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnBuildingHitSparks(Vector3 pos, bool heavy = false)
     {
+        IslesView.SpawnBuildingHit3D(pos, heavy);
         if (!ShouldShowAt(pos)) return;
         SpawnSpriteFx("dirt_02", pos, Random.Range(0f, 360f),
             Vector3.one * 0.28f, Vector3.one * (heavy ? 1.25f : 0.85f),
@@ -395,6 +441,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnBuildingCollapse(Vector3 pos, float footprintSize)
     {
+        IslesView.SpawnBuildingCollapse3D(pos, footprintSize);
         if (!ShouldShowAt(pos)) return;
         float scale = Mathf.Clamp(footprintSize * 0.7f, 1.0f, 2.4f);
         if (IslandManager.IsLand(pos))
@@ -423,6 +470,7 @@ public class CombatVFX : MonoBehaviour
 
     public static void SpawnHealSparkles(Vector3 pos, bool isFruitBoosted)
     {
+        IslesView.SpawnHealSparkles3D(pos, isFruitBoosted);
         if (!ShouldShowAt(pos)) return;
         int count = isFruitBoosted ? 3 : 1;
         for (int i = 0; i < count; i++)
@@ -435,6 +483,25 @@ public class CombatVFX : MonoBehaviour
             SpawnSpriteFx(spr, pos + off, Random.Range(0f, 360f),
                 Vector3.one * 0.16f, Vector3.one * (isFruitBoosted ? 0.44f : 0.32f),
                 col, Random.Range(0.48f, 0.72f), 34, new Vector2(Random.Range(-0.25f, 0.25f), Random.Range(0.9f, 1.6f)), rotSpeed: 80f);
+        }
+    }
+
+    public static void SpawnStatusEffectTick(Vector3 pos, Color color, bool isRing = false)
+    {
+        IslesView.SpawnStatusEffect3D(pos, color, isRing);
+        if (!ShouldShowAt(pos, highPriority: false)) return;
+        if (isRing)
+        {
+            SpawnSpriteFx("circle_02", pos, 0f,
+                Vector3.one * 0.18f, Vector3.one * 0.86f,
+                color, 0.30f, 34);
+        }
+        else
+        {
+            Vector3 off = new Vector3(Random.Range(-0.22f, 0.22f), Random.Range(-0.08f, 0.18f), 0f);
+            SpawnSpriteFx("spark_04", pos + off, Random.Range(0f, 360f),
+                Vector3.one * 0.14f, Vector3.one * 0.34f,
+                color, 0.38f, 34, new Vector2(Random.Range(-0.3f, 0.3f), Random.Range(0.7f, 1.3f)));
         }
     }
 

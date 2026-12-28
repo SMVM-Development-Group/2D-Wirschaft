@@ -233,6 +233,27 @@ public class CameraController : MonoBehaviour
             return;
         }
 
+        // [V] instant 2D <-> 3D camera toggle!
+        if (Keyboard.current.vKey.wasPressedThisFrame)
+        {
+            IslesView.QuickToggleMode();
+            AudioManager.Instance?.PlaySelectSound();
+            return;
+        }
+
+        // [Q] / [E] smooth 3D camera orbit (huge QoL for trackpad & laptop players!)
+        if (IslesView.Is3D(cam))
+        {
+            float orbitDir = 0f;
+            if (Keyboard.current.qKey.isPressed) orbitDir -= 1f;
+            if (Keyboard.current.eKey.isPressed) orbitDir += 1f;
+            if (orbitDir != 0f)
+            {
+                IslesView.Orbit(cam, new Vector2(orbitDir * 320f * dt, 0f));
+                hasZoomAnchor = false;
+            }
+        }
+
         float dx = 0f;
         float dy = 0f;
         if (Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed) dy += 1f;

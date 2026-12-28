@@ -45,6 +45,7 @@ internal sealed class UnitSpriteAnimation
     internal string Model => current?.unit;
     internal string ActionName => current?.clip;
     internal float Phase => current?.sprites == null ? 0 : Mathf.Clamp01((dying?deathTime*current.fps:frame)/current.sprites.Length);
+    internal float DeathFade => !dying || current?.sprites == null ? 0f : Mathf.Clamp01((deathTime - current.sprites.Length / (float)Mathf.Max(1, current.fps) - 2.6f) / 1.0f);
     internal bool Visible => renderer && renderer.enabled && renderer.gameObject.activeInHierarchy;
     private Clip current;
     private float frame;

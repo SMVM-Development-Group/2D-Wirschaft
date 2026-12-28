@@ -40,6 +40,8 @@ public static class NetEvents
     public const byte ConstructionPhase   = 37;
     public const byte VillagerDamage      = 38;
     public const byte VillagerState       = 39;
+    public const byte SoldierModSync      = 40;
+    public const byte SoldierStatusSync   = 41;
     public const byte TradeActionRequest  = 97;
     public const byte TradeActionResult   = 98;
     public const byte GoldTransfer        = 99;

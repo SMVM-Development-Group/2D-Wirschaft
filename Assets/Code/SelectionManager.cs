@@ -641,6 +641,7 @@ public class SelectionManager : MonoBehaviour
                     : (Vector2)friendlyShip.transform.position;
 
                 IssueFormationMove(dockPoint, attackMove: false);
+                IslesView.SpawnOrderPing3D(friendlyShip.transform.position, UITheme.AccentGold, false);
                 FloatingCombatText.Spawn(friendlyShip.transform.position + Vector3.up * 0.9f, "EINSCHIFFEN!", UITheme.TextGold);
                 AudioManager.Instance?.PlaySelectSound();
                 return;
@@ -658,6 +659,7 @@ public class SelectionManager : MonoBehaviour
                 {
                     if (observeLineRenderer != null) observeLineRenderer.enabled = false;
                     foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackSoldier(enemy);
+                    IslesView.SpawnOrderPing3D(enemy.transform.position, UITheme.AccentRedHi, true);
                     FloatingCombatText.Spawn(enemy.transform.position + Vector3.up * 0.5f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
                     AudioManager.Instance?.PlaySelectSound();
                     return;
@@ -672,6 +674,7 @@ public class SelectionManager : MonoBehaviour
                 {
                     if (observeLineRenderer != null) observeLineRenderer.enabled = false;
                     foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackShip(enemyShip);
+                    IslesView.SpawnOrderPing3D(enemyShip.transform.position, UITheme.AccentRedHi, true);
                     FloatingCombatText.Spawn(enemyShip.transform.position + Vector3.up * 0.5f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
                     AudioManager.Instance?.PlaySelectSound();
                     return;
@@ -684,6 +687,7 @@ public class SelectionManager : MonoBehaviour
             {
                 if (observeLineRenderer != null) observeLineRenderer.enabled = false;
                 foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackVillager(resident);
+                IslesView.SpawnOrderPing3D(resident.transform.position, UITheme.AccentRedHi, true);
                 FloatingCombatText.Spawn(resident.transform.position + Vector3.up * 0.6f, "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
                 AudioManager.Instance?.PlaySelectSound();
                 return;
@@ -697,6 +701,7 @@ public class SelectionManager : MonoBehaviour
                 {
                     if (observeLineRenderer != null) observeLineRenderer.enabled = false;
                     foreach (Soldier s in selectedSoldiers) s.IssueFocusAttackBuilding(enemyBld);
+                    IslesView.SpawnOrderPing3D(enemyBld.transform.position, UITheme.AccentRedHi, true);
                     FloatingCombatText.Spawn(enemyBld.transform.position + Vector3.up * 0.6f, "BELAGERN!", UITheme.AccentRedHi, 0.10f);
                     AudioManager.Instance?.PlaySelectSound();
                     return;
@@ -708,6 +713,7 @@ public class SelectionManager : MonoBehaviour
         if (observeLineRenderer != null) observeLineRenderer.enabled = false;
         Vector2 safeDest = SnapToNearestWalkable(worldPos, 5);
         IssueFormationMove(safeDest, attackMove: false);
+        IslesView.SpawnOrderPing3D(safeDest, UITheme.AccentGreenHi, false);
         FloatingCombatText.Spawn(new Vector3(safeDest.x, safeDest.y, 0f), ">>", UITheme.AccentGold, 0.10f);
         AudioManager.Instance?.PlaySelectSound();
     }
@@ -719,6 +725,7 @@ public class SelectionManager : MonoBehaviour
         {
             if (observeLineRenderer != null) observeLineRenderer.enabled = false;
             IssueFormationMove(safePos, attackMove: false);
+            IslesView.SpawnOrderPing3D(safePos, UITheme.AccentGreenHi, false);
             pendingCommandMode = ArmyCommandMode.None;
             AudioManager.Instance?.PlaySelectSound();
         }
@@ -726,6 +733,7 @@ public class SelectionManager : MonoBehaviour
         {
             if (observeLineRenderer != null) observeLineRenderer.enabled = false;
             IssueFormationMove(safePos, attackMove: true);
+            IslesView.SpawnOrderPing3D(safePos, UITheme.AccentRedHi, true);
             FloatingCombatText.Spawn(new Vector3(safePos.x, safePos.y, 0f), "ANGRIFF!", UITheme.AccentRedHi, 0.10f);
             pendingCommandMode = ArmyCommandMode.None;
             AudioManager.Instance?.PlaySelectSound();
