@@ -29,6 +29,7 @@ public class Ship : MonoBehaviour
     public int ownerActorNumber = 1;
     public ShipData shipData;
     public int shipLevel = 1;
+    public static float RevealRadius(int level) => (level >= 3 ? 12f : level == 2 ? 10f : 9f) * 1.7f;
     public bool isLocal = true;
     public List<ShipSlot> slots = new List<ShipSlot>();
 
@@ -328,12 +329,12 @@ public class Ship : MonoBehaviour
             CombatVFX.SpawnShipWake(transform.position, newAngle, shipLevel >= 3 ? 1.35f : (shipLevel == 2 ? 1.12f : 0.92f));
         }
 
-        // Throttled exploration synced to actual ship FogRevealer radius (9/10/12 instead of hardcoded 16!)
+        // Keep permanent exploration in sync with the live sight radius.
         if (Vector2.Distance(nextPos, lastExploredPos) >= 3.0f)
         {
             lastExploredPos = nextPos;
             FogRevealer fr = GetComponent<FogRevealer>();
-            float rad = fr != null && fr.radius > 0f ? fr.radius : (shipLevel >= 3 ? 12f : (shipLevel == 2 ? 10f : 9f));
+            float rad = fr != null && fr.radius > 0f ? fr.radius : RevealRadius(shipLevel);
             FogProjector.RegisterExploration(nextPos, rad);
         }
     }

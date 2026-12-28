@@ -68,6 +68,21 @@ public static class IslesPreview
         tex.ReadPixels(new Rect(0,0,rt.width,rt.height),0,0);tex.Apply();
         File.WriteAllBytes("Night.png",tex.EncodeToPNG());
         RenderTexture.active=null;camera.targetTexture=null;
+        var cells=(HashSet<Vector2Int>)typeof(IslesView).GetField("nextWheat",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(test);
+        var field=GameObject.Find("Island display/Weizenfeld").GetComponent<MeshFilter>().sharedMesh;
+        void Sow()=>Run("UpdateWheat",123);
+        cells.Add(new Vector2Int(-4,-3));Sow();
+        int single=field.vertexCount;
+        cells.Add(new Vector2Int(-3,-3));Sow();
+        int joined=field.vertexCount;
+        bool bridge=false;
+        foreach(var p in field.vertices)if(Mathf.Abs(p.x+3.5f)<.065f&&Mathf.Abs(p.z+3)<.24f)bridge=true;
+        if(single==0||joined<=single||!bridge)throw new System.Exception("Missing wheat across cell edges");
+        cells.Remove(new Vector2Int(-3,-3));Sow();
+        if(field.vertexCount!=single)throw new System.Exception("Wheat changed after restoring cell");
+        cells.Clear();Sow();
+        if(field.vertexCount!=0)throw new System.Exception("Removed wheat still visible");
+        Debug.Log("ISLES wheat join, restore and clear OK");
         var cell=new Vector2(-4,-3);
         var nodes=(Dictionary<Vector2,ResourceType>)typeof(IslandManager).GetField("resourceNodes",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null);
         var surface=GameObject.Find("Island display/Shore").GetComponent<MeshCollider>();
@@ -89,11 +104,19 @@ public static class IslesPreview
         float removed=Ground();
         if(Mathf.Abs(high-low-1.15f)>.01f||Mathf.Abs(hidden-low)>.01f||Mathf.Abs(restored-high)>.01f||Mathf.Abs(removed-low)>.01f)
             throw new System.Exception("Resource terrain out of sync");
-        float before=surface.bounds.size.x;
-        camera.orthographicSize=32;
-        Ground();
-        if(surface.bounds.size.x<=before)throw new System.Exception("Zoom did not expand terrain");
-        Debug.Log("ISLES resource terrain hide/restore/remove and zoom collider OK");
+        var before=surface.sharedMesh;
+        camera.orthographicSize=120;
+        if(Mathf.Abs(Ground()-low)>.01f||surface.sharedMesh!=before)throw new System.Exception("Zoom changed terrain");
+        var origin=new Vector2Int(-60,-60);
+        var pixels=new Color32[121*121];
+        fog.transform.position=new Vector3(.35f,-2.16f,0);
+        FogProjector.PaintVisibility(pixels,origin,121);
+        for(int i=0;i<pixels.Length;i++){
+            Vector2 point=origin+new Vector2Int(i%121,i/121);
+            if(pixels[i].r!=(FogProjector.IsVisible(point)?255:FogProjector.IsExplored(point)?125:0))
+                throw new System.Exception("Visibility mismatch at "+point);
+        }
+        Debug.Log("ISLES resource terrain, zoom collider and visibility OK");
         Run("Close");
         for(int i=0;i<10;i++){
             Run("Open",cam,1+i%3);

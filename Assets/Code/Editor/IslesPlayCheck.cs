@@ -14,6 +14,42 @@ public static class IslesPlayCheck {
         EditorApplication.EnterPlaymode();
     }
     static int cycles,frame;
+    static int zoomFrame=-1;
+    static double zoomStart;
+    static float savedZoom;
+    static CameraController controller;
+    static void CheckZoom(){
+        var camera=Camera.main;
+        var view=Object.FindAnyObjectByType<IslesView>();
+        var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var update=typeof(IslesView).GetMethod("LateUpdate",flags);
+        var next=typeof(IslesView).GetField("next",flags);
+        controller=Object.FindAnyObjectByType<CameraController>();
+        if(controller)controller.enabled=false;
+        savedZoom=camera.orthographicSize;
+        camera.orthographicSize=120;
+        for(int i=0;i<3;i++){
+            next.SetValue(view,0f);
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            update.Invoke(view,null);
+            Debug.Log("ISLES ZOOM update "+i+" ms "+watch.Elapsed.TotalMilliseconds);
+        }
+        var cam=GameObject.Find("Strategy").GetComponent<Camera>();
+        var rt=RenderTexture.GetTemporary(1120,700,24);
+        var previous=RenderTexture.active;
+        var target=cam.targetTexture;
+        var capture=new Texture2D(1120,700,TextureFormat.RGB24,false);
+        try{
+            cam.targetTexture=rt;cam.Render();RenderTexture.active=rt;
+            capture.ReadPixels(new Rect(0,0,rt.width,rt.height),0,0);capture.Apply();
+            System.IO.File.WriteAllBytes("Overview.png",capture.EncodeToPNG());
+        }finally{
+            cam.targetTexture=target;RenderTexture.active=previous;
+            RenderTexture.ReleaseTemporary(rt);Object.Destroy(capture);
+        }
+        zoomFrame=Time.frameCount;
+        zoomStart=Time.realtimeSinceStartupAsDouble;
+    }
     static int[] buildings;
     static int[] hp;
     static int mask;
@@ -24,6 +60,17 @@ public static class IslesPlayCheck {
     }
     static void Check(){
         if(!SessionState.GetBool(Key,false))return;
+        if(zoomFrame>=0){
+            int count=Time.frameCount-zoomFrame;
+            if(count<30)return;
+            Debug.Log("ISLES ZOOM mean ms "+(Time.realtimeSinceStartupAsDouble-zoomStart)*1000/count);
+            Camera.main.orthographicSize=savedZoom;
+            if(controller)controller.enabled=true;
+            zoomFrame=-1;
+            IslesView.TestMode=0;
+            frame=Time.frameCount;
+            return;
+        }
         if(EditorApplication.timeSinceStartup-SessionState.GetFloat(Key+"time",0)>150){Debug.LogError("ISLES timeout");EditorApplication.Exit(2);return;}
         if(!Application.isPlaying||!IslandManager.Instance||!IslandManager.Instance.IsGenerated||Time.frameCount<frame+10)return;
         frame=Time.frameCount;
@@ -82,6 +129,20 @@ public static class IslesPlayCheck {
                 CheckResourceScale();
                 try{CheckHeadings();CheckPlacement();}
                 catch(System.Exception e){Debug.LogException(e);EditorApplication.Exit(5);return;}
+                var fields=GameObject.Find("Island display/Weizenfeld").GetComponent<MeshFilter>().sharedMesh;
+                if(fields.vertexCount>0){
+                    var positions=fields.vertices;
+                    var center=positions[positions.Length/2];
+                    var previous=cam.transform.position;
+                    float zoom=cam.orthographicSize;
+                    cam.transform.position=center-cam.transform.forward*26;
+                    cam.orthographicSize=3.7f;
+                    cam.Render();RenderTexture.active=rt;
+                    t.ReadPixels(new Rect(0,0,1120,700),0,0);t.Apply();
+                    System.IO.File.WriteAllBytes("Wheat.png",t.EncodeToPNG());
+                    cam.transform.position=previous;cam.orthographicSize=zoom;
+                    Debug.Log("ISLES wheat vertices "+fields.vertexCount);
+                }
             }
             if(three&&GameObject.Find("Island display/Worker") is GameObject worker){
                 cam.transform.position=worker.transform.position-cam.transform.forward*26;
@@ -92,6 +153,7 @@ public static class IslesPlayCheck {
             }
             RenderTexture.active=null;cam.targetTexture=null;Object.Destroy(rt);Object.Destroy(t);
         }
+        if(cycles==1){CheckZoom();cycles++;return;}
         if(++cycles>20){SessionState.SetBool(Key,false);EditorApplication.Exit(0);return;}
         IslesView.TestMode=three?0:1+cycles/2%3;
     }

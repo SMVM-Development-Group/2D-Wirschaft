@@ -72,11 +72,19 @@ public sealed partial class IslesView : MonoBehaviour
     readonly Vector4[] pools=new Vector4[12];
     int radius;
     Vector2Int origin;
-    Mesh terrain,seaMesh,meadow;
+    Mesh terrain,seaMesh,meadow,wheat;
+    Texture2D fields;
+    readonly HashSet<Vector2Int> nextWheat=new(),planted=new();
+    bool fieldDirty;
     MeshCollider surface;
     Material ground,water,leaves,wake;
     Texture2D vision;
-    Color32[] pixels;
+    Color32[] pixels,coast;
+    MeshRenderer grassRenderer,wheatRenderer;
+    byte[] wheatMask;
+    bool overview;
+    Vector2 grassCenter,lastRefresh;
+    int reach;
     int layoutHash;
     readonly Dictionary<Vector2Int,float> heights=new();
     static Vector3 XYZ(Vector2 p,float h)=>new Vector3(p.x,h,p.y);
@@ -132,9 +140,11 @@ public sealed partial class IslesView : MonoBehaviour
         if(world){world.SetActive(false);Release(world);}
         foreach(var m in materials.Values)Release(m);
         materials.Clear();proxies.Clear();lamps.Clear();heights.Clear();villagers.Clear();soldiers.Clear();
-        Release(meadow);Release(leaves);Release(wake);
+        Release(meadow);Release(leaves);Release(wake);Release(wheat);Release(fields);Release(leafTips);
+        planted.Clear();nextWheat.Clear();
         Release(circle);Release(marker);Release(stone);Release(ground);Release(water);Release(terrain);Release(seaMesh);Release(vision);
-        world=null;source=null;mode=radius=0;next=0;
+        world=null;source=null;mode=radius=reach=0;next=0;
+        overview=false;pixels=coast=null;vision=fields=null;wheatMask=null;
     }
     static void Release(Object item){
         if(!item)return;
@@ -179,12 +189,17 @@ public sealed partial class IslesView : MonoBehaviour
         var grass=Child("Wildflowers");
         meadow=new Mesh{indexFormat=UnityEngine.Rendering.IndexFormat.UInt32};
         grass.AddComponent<MeshFilter>().sharedMesh=meadow;
-        grass.AddComponent<MeshRenderer>().sharedMaterial=leaves;
+        grassRenderer=grass.AddComponent<MeshRenderer>();grassRenderer.sharedMaterial=leaves;
+        var crops=Child("Weizenfeld");
+        wheat=new Mesh{indexFormat=UnityEngine.Rendering.IndexFormat.UInt32};
+        crops.AddComponent<MeshFilter>().sharedMesh=wheat;
+        wheatRenderer=crops.AddComponent<MeshRenderer>();wheatRenderer.sharedMaterial=leaves;
         var land=Child("Shore");terrain=new Mesh{indexFormat=UnityEngine.Rendering.IndexFormat.UInt32};
         land.AddComponent<MeshFilter>().sharedMesh=terrain;
         land.AddComponent<MeshRenderer>().sharedMaterial=ground;
         surface=land.AddComponent<MeshCollider>();
         var sea=Child("Water");
+        sea.transform.localScale=Vector3.one*4096;
         seaMesh=new Mesh{vertices=new[]{new Vector3(-.5f,0,-.5f),new Vector3(-.5f,0,.5f),new Vector3(.5f,0,.5f),new Vector3(.5f,0,-.5f)},triangles=new[]{0,1,2,2,3,0}};
         seaMesh.RecalculateNormals();
         sea.AddComponent<MeshFilter>().sharedMesh=seaMesh;
@@ -204,7 +219,7 @@ public sealed partial class IslesView : MonoBehaviour
             sun.intensity=1.08f-night*.85f;
             sun.color=Color.Lerp(new Color(1,.94f,.82f),new Color(.44f,.56f,1),night);
             water.SetFloat("_Night",night);ground.SetFloat("_Night",night);leaves.SetFloat("_Night",night);wake.SetFloat("_Night",night);
-            if(Time.unscaledTime>=next||!vision||RequiredRadius()>radius||reliefVersion!=IslandManager.ReliefVersion||Vector2.Distance(center,origin+Vector2.one*radius)>10){
+            if(Time.unscaledTime>=next||!vision||RequiredRadius()>reach||reliefVersion!=IslandManager.ReliefVersion||Vector2.Distance(center,lastRefresh)>10){
                 next=Time.unscaledTime+.22f;
                 Landscape(center,im);
                 villagers.Clear();villagers.AddRange(FindObjectsByType<Villager>());
@@ -253,9 +268,15 @@ public sealed partial class IslesView : MonoBehaviour
     }
     static bool VisibleSite(BuildingInstance b)=>b&&b.data&&!b.data.shipData&&b.data.buildingName!="Steg"&&(b.isLocal||FogProjector.IsVisible(b.transform.position));
     void Landscape(Vector2 center,IslandManager im){
-        int r=RequiredRadius();
-        if(radius>r&&radius-r<=8)r=radius;
-        var start=Vector2Int.RoundToInt(center/8)*8-new Vector2Int(r,r);
+        lastRefresh=center;
+        reach=RequiredRadius()+16;
+        int r=radius;
+        if(r==0){
+            r=GridManager.Instance?GridManager.Instance.GetGridSize()/2+8:64;
+            foreach(var pos in IslandManager.GetAllLandCells())
+                r=Mathf.Max(r,Mathf.CeilToInt(Mathf.Max(Mathf.Abs(pos.x),Mathf.Abs(pos.y)))+8);
+        }
+        var start=new Vector2Int(-r,-r);
         reliefVersion=IslandManager.ReliefVersion;
         int hash=unchecked(im.VisualSeed*31+reliefVersion);
         foreach(var b in BuildingInstance.AllBuildings)if(VisibleSite(b))hash=unchecked(hash*31+b.netId+b.transform.position.GetHashCode()+b.FootprintWidth*397+b.FootprintHeight);
@@ -274,44 +295,67 @@ public sealed partial class IslesView : MonoBehaviour
                         heights[a]=heights.TryGetValue(a,out float other)?Mathf.Min(floor,other):floor;
                 }
             }
-            var verts=new Vector3[n*n];var indices=new int[(n-1)*(n-1)*6];int t=0;
-            for(int y=0;y<n;y++)for(int x=0;x<n;x++){
-                int i=y*n+x;var p=start+new Vector2Int(x,y);
-                float h=H(p);heights[p]=h;verts[i]=XYZ(p,h);
-                if(x==n-1||y==n-1)continue;
-                indices[t++]=i;indices[t++]=i+n;indices[t++]=i+1;
-                indices[t++]=i+1;indices[t++]=i+n;indices[t++]=i+n+1;
+            // The sea is a plane. Only cells touching dry land need geometry and collision.
+            var verts=new List<Vector3>();
+            var indices=new List<int>();
+            var vertices=new Dictionary<Vector2Int,int>();
+            var tiles=new HashSet<Vector2Int>();
+            int Vertex(Vector2Int p){
+                if(vertices.TryGetValue(p,out int index))return index;
+                index=verts.Count;
+                vertices.Add(p,index);
+                float h=H(p);heights[p]=h;verts.Add(XYZ(p,h));
+                return index;
+            }
+            void Tile(Vector2Int p){
+                if(!tiles.Add(p))return;
+                int a=Vertex(p),b=Vertex(p+Vector2Int.up),c=Vertex(p+Vector2Int.right),d=Vertex(p+Vector2Int.one);
+                indices.Add(a);indices.Add(b);indices.Add(c);
+                indices.Add(c);indices.Add(b);indices.Add(d);
+            }
+            foreach(var pos in IslandManager.GetAllLandCells()){
+                if(IslandManager.IsLake(pos))continue;
+                var cell=Vector2Int.RoundToInt(pos);
+                Tile(cell);Tile(cell-Vector2Int.right);Tile(cell-Vector2Int.up);Tile(cell-Vector2Int.one);
             }
             surface.sharedMesh=null;
-            terrain.Clear();terrain.vertices=verts;terrain.triangles=indices;terrain.RecalculateNormals();
-            surface.sharedMesh=terrain;
-            var sea=world.transform.Find("Water");sea.position=XYZ(start+new Vector2Int(r,r),0);sea.localScale=Vector3.one*n;
+            terrain.Clear();terrain.SetVertices(verts);terrain.SetTriangles(indices,0);terrain.RecalculateNormals();
+            if(indices.Count>0)surface.sharedMesh=terrain;
             if(!vision||vision.width!=n){
                 Release(vision);
                 vision=new Texture2D(n,n,TextureFormat.RGBA32,false,true){wrapMode=TextureWrapMode.Clamp};
+                Release(fields);
+                fields=new Texture2D(n,n,TextureFormat.R8,false,true){wrapMode=TextureWrapMode.Clamp};
+                wheatMask=new byte[n*n];
+                ground.SetTexture("_Fields",fields);
                 pixels=new Color32[n*n];
-            }
-            for(int i=0;i<pixels.Length;i++){
-                Vector2Int p=start+new Vector2Int(i%n,i/n);
-                bool dry=IslandManager.IsLand(p)&&!IslandManager.IsLake(p);
-                int depth=dry?255:IslandManager.IsShallowWater(p)?152:0;
-                if(!dry)for(int j=1;j<=4;j++){
-                    if(IslandManager.IsLand(p+Vector2Int.up*j)||IslandManager.IsLand(p+Vector2Int.down*j)||
-                       IslandManager.IsLand(p+Vector2Int.left*j)||IslandManager.IsLand(p+Vector2Int.right*j)){
-                        depth=Mathf.Max(depth,236-j*46);break;
+                coast=new Color32[n*n];
+                // Stamp the shallow-water falloff outwards from land once per map.
+                foreach(var pos in IslandManager.GetAllLandCells()){
+                    var cell=Vector2Int.RoundToInt(pos)-start;
+                    int i=cell.y*n+cell.x;
+                    if(!IslandManager.IsLake(pos))coast[i]=new Color32(0,255,255,0);
+                    for(int j=1;j<=4;j++){
+                        byte depth=(byte)(236-j*46);
+                        Stamp(i+j,depth);Stamp(i-j,depth);Stamp(i+j*n,depth);Stamp(i-j*n,depth);
                     }
                 }
-                pixels[i]=new Color32(0,(byte)depth,(byte)(dry?255:0),0);
+                void Stamp(int i,byte depth){if(coast[i].g<depth)coast[i].g=depth;}
+                var region=new Vector4(start.x-.5f,start.y-.5f,n,n);
+                foreach(var mat in new[]{ground,water,leaves,wake}){mat.SetTexture("_Vision",vision);mat.SetVector("_Region",region);}
             }
-            var region=new Vector4(start.x-.5f,start.y-.5f,n,n);
-            foreach(var mat in new[]{ground,water,leaves,wake}){mat.SetTexture("_Vision",vision);mat.SetVector("_Region",region);}
-            Plant(im.VisualSeed);
+            grassCenter=Vector2.positiveInfinity;
+            fieldDirty=true;
         }
-        for(int i=0;i<pixels.Length;i++){
-            Vector2 p=start+new Vector2Int(i%n,i/n);
-            pixels[i].r=(byte)(FogProjector.IsVisible(p)?255:FogProjector.IsExplored(p)?125:0);
-            pixels[i].a=0;
+        bool distant=view.orthographicSize>(overview?44:52);
+        overview=distant;
+        wheatRenderer.enabled=!overview;
+        if(!overview&&Vector2.Distance(center,grassCenter)>32){
+            grassCenter=center;Plant(im.VisualSeed);
         }
+        grassRenderer.enabled=!overview;
+        System.Array.Copy(coast,pixels,coast.Length);
+        FogProjector.PaintVisibility(pixels,start,n);
         foreach(var b in BuildingInstance.AllBuildings){
             if(!VisibleSite(b))continue;
             Vector2 site=(Vector2)b.transform.position-start;
@@ -325,6 +369,84 @@ public sealed partial class IslesView : MonoBehaviour
             }
         }
         vision.SetPixels32(pixels);vision.Apply(false);
+    }
+
+    // Sample one continuous density field, including the margins between adjacent resource cells.
+    void UpdateWheat(int seed){
+        if(!fieldDirty&&planted.SetEquals(nextWheat)&&
+            (overview||wheat.vertexCount!=0||planted.Count==0))return;
+        fieldDirty=false;
+        planted.Clear();planted.UnionWith(nextWheat);
+        int n=fields.width;
+        var mask=wheatMask;
+        System.Array.Clear(mask,0,mask.Length);
+        foreach(var cell in planted){
+            var p=cell-origin;
+            mask[p.x+n*p.y]=255;
+        }
+        fields.SetPixelData(mask,0);fields.Apply(false);
+        wheat.Clear();
+        if(planted.Count==0||overview)return;
+        var points=new List<Vector3>();
+        var colors=new List<Color>();
+        var indices=new List<int>();
+        void Quad(Vector3 a,Vector3 b,Vector3 c,Vector3 d,Color bottom,Color top){
+            int i=points.Count;
+            points.Add(a);points.Add(b);points.Add(c);points.Add(d);
+            colors.Add(bottom);colors.Add(bottom);colors.Add(top);colors.Add(top);
+            indices.Add(i);indices.Add(i+1);indices.Add(i+2);
+            indices.Add(i);indices.Add(i+2);indices.Add(i+3);
+        }
+        int rows=5+settings.detail;
+        var patches=new HashSet<Vector2Int>();
+        foreach(var p in planted){
+            var local=p-origin;
+            patches.Add(local);patches.Add(local-Vector2Int.up);
+            patches.Add(local-Vector2Int.right);patches.Add(local-Vector2Int.one);
+        }
+        foreach(var patch in patches){
+            int x=patch.x,z=patch.y;
+            if(x<0||x>=n-1||z<0||z>=n-1)continue;
+            int i=x+z*n;
+            float a=mask[i]/255f,b=mask[i+1]/255f,c=mask[i+n]/255f,d=mask[i+n+1]/255f;
+            if(a+b+c+d==0)continue;
+            Vector2Int cell=origin+new Vector2Int(x,z);
+            uint state=unchecked((uint)(cell.x*73856093^cell.y*19349663^seed));
+            float Rand(){state=unchecked(state*1664525u+1013904223u);return (state>>8)/16777216f;}
+            for(int j=0;j<rows*rows;j++){
+                float u=(j%rows+.1f+.8f*Rand())/rows,v=(j/rows+.1f+.8f*Rand())/rows;
+                float density=Mathf.Lerp(Mathf.Lerp(a,b,u),Mathf.Lerp(c,d,u),v);
+                var p=(Vector2)cell+new Vector2(u,v);
+                float h=Rand(),tone=Rand(),angle=Rand()*Mathf.PI;
+                if(density<.24f+.19f*Rand()||(!planted.Contains(Vector2Int.RoundToInt(p))&&
+                    (BuildingManager.IsOccupied(p)||IslandManager.GetResourceType(p)!=ResourceType.None||!IslandManager.IsLand(Vector2Int.RoundToInt(p)))))continue;
+                float band=Mathf.PerlinNoise(p.x*.62f+34,p.y*.62f);
+                float height=Height(p);
+                if(height<.145f)continue;
+                var foot=XYZ(p,height-.022f);
+                var side=new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle));
+                var ear=foot+new Vector3(.045f+(tone-.5f)*.07f,.13f+.13f*density+.1f*h+.11f*band,.03f);
+                var tip=ear+new Vector3(.022f+.028f*tone,.112f+.052f*h,.036f*(tone-.5f));
+                var gold=Color.Lerp(new Color(.65f,.30f,.045f),new Color(1,.79f,.25f),.55f*band+.45f*tone);
+                var straw=gold*.78f;straw.a=.69f;
+                var light=Color.Lerp(gold,new Color(1,.82f,.35f),.32f);
+                var root=new Color(.27f,.135f,.022f,0);
+                var axis=Vector3.Cross(side,Vector3.up);
+                Quad(foot-side*.026f,foot+side*.026f,ear+side*.011f,ear-side*.011f,root,straw);
+                Quad(foot-axis*.025f,foot+axis*.025f,ear+axis*.01f,ear-axis*.01f,root,straw);
+                var middle=Vector3.Lerp(ear,tip,.45f);
+                var seedColor=gold;seedColor.a=.84f;
+                Quad(ear-side*.014f,ear+side*.014f,middle+side*.042f,middle-side*.042f,straw,seedColor);
+                Quad(middle-side*.042f,middle+side*.042f,tip+side*.006f,tip-side*.006f,seedColor,light);
+                Quad(ear-axis*.018f,ear+axis*.018f,tip+axis*.009f,tip-axis*.009f,straw,light);
+                if(settings.detail>0){
+                    var joint=Vector3.Lerp(foot,ear,.44f);
+                    var leaf=ear+axis*.112f;
+                    Quad(joint-side*.023f,joint+side*.023f,leaf+side*.003f,leaf-side*.003f,root,straw);
+                }
+            }
+        }
+        wheat.SetVertices(points);wheat.SetColors(colors);wheat.SetTriangles(indices,0);
     }
 
     // One mesh per terrain update. The visibility texture hides grass in yards and unexplored areas.
@@ -356,13 +478,14 @@ public sealed partial class IslesView : MonoBehaviour
         }
         foreach(var pair in heights){
             Vector2 cell=pair.Key;
+            if((cell-grassCenter).sqrMagnitude>185*185)continue;
             if(pair.Value<.15f||pair.Value>1||IslandManager.GetResourceType(cell)!=ResourceType.None)continue;
             uint state=unchecked((uint)(pair.Key.x*73856093^pair.Key.y*19349663^seed));
             float Rand(){state=unchecked(state*1664525u+1013904223u);return (state>>8)/16777216f;}
-            if(Rand()*121>settings.decor)continue;
+            if(Rand()*100>settings.decor+12)continue;
             var patch=cell+new Vector2(Rand()-.5f,Rand()-.5f);
             bool beach=pair.Value<.28f;
-            if(Rand()<(beach?.34f:.22f)){
+            if(Rand()<(beach?.25f:.075f)){
                 bool bush=!beach&&Rand()>.27f;
                 float size=.13f+Rand()*(bush?.3f:.17f);
                 for(int j=0;j<4;j++){
@@ -372,18 +495,29 @@ public sealed partial class IslesView : MonoBehaviour
                     Boulder(XYZ(q,Height(q)),size*(1-j*.19f),color);
                 }
             }
-            if(beach||Mathf.PerlinNoise(cell.x*.39f+71,cell.y*.39f)<.32f)continue;
-            bool flowers=Rand()<.24f;
-            for(int j=0;j<5;j++){
-                var p=patch+new Vector2(Rand()-.5f,Rand()-.5f)*.82f;
+            float lush=Mathf.PerlinNoise(cell.x*.39f+71,cell.y*.39f);
+            if(beach||lush<.24f)continue;
+            bool flowers=Rand()<.135f;
+            for(int j=0;j<4+lush*(6+4*settings.detail);j++){
+                var p=patch+new Vector2(Rand()-.5f,Rand()-.5f)*1.12f;
+                if(Height(p)<.29f)continue;
                 var basePoint=XYZ(p,Height(p)-.018f);
-                var color=Color.Lerp(new Color(.14f,.38f,.04f),new Color(.57f,.78f,.15f),Rand());
-                for(int k=-1;k<=1;k++){
-                    var tip=basePoint+new Vector3(k*.085f,.09f+Rand()*.15f,.03f);
-                    Blade(basePoint-Vector3.right*.029f,basePoint+Vector3.right*.029f,tip,color);
-                    if(flowers&&k==0){
-                        Color petal=j%2==0?new Color(1,.66f,.04f):new Color(1,.97f,.71f);
-                        Blade(tip-Vector3.right*.055f,tip+Vector3.right*.055f,tip+Vector3.up*.088f,petal);
+                var color=Color.Lerp(new Color(.052f,.29f,.085f),new Color(.49f,.69f,.105f),Rand()*.6f+lush*.36f);
+                float phase=Rand()*6.28f;
+                for(int k=0;k<4;k++){
+                    float angle=phase+k*2.4f;
+                    var side=new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle));
+                    var tip=basePoint+Vector3.Cross(side,Vector3.up)*(.04f+Rand()*.105f)+Vector3.up*(.08f+Rand()*.17f);
+                    Blade(basePoint-side*.035f,basePoint+side*.035f,tip,color);
+                    if(flowers&&k==0&&j%2==0){
+                        Color petal=j%4==0?new Color(1,.67f,.06f):new Color(1,.98f,.84f);
+                        for(int l=0;l<5;l++){
+                            var dir=Quaternion.Euler(0,l*72,0)*side;
+                            var end=tip+dir*.052f+Vector3.up*.018f;
+                            var width=Vector3.Cross(dir,Vector3.up)*.025f;
+                            points.Add(tip);points.Add(end-width);points.Add(end+width);
+                            tint.Add(new Color(1,.42f,.018f));tint.Add(petal);tint.Add(petal);
+                        }
                     }
                 }
             }

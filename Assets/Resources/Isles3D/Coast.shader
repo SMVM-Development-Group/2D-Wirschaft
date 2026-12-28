@@ -15,11 +15,16 @@ float4 _Lanterns[12];
 int _LampCount;
 float _Sea,_Night,_Detail,_Speed;
 float4 _Region;
-sampler2D _Vision;
+sampler2D _Vision,_Fields;
 V vert(float3 pos:POSITION,float3 n:NORMAL,float4 tint:COLOR){
  V o;o.w=TransformObjectToWorld(pos);o.tint=tint;
  if(_Sea>2.5)o.tint.xy=pos.xz;
- else if(_Sea>1.5)o.w.x+=.028*tint.a*sin(o.w.x*2+o.w.z*3+_Time.y*2.6);
+ else if(_Sea>1.5){
+    float gust=sin(dot(o.w.xz,float2(1.7,.76))-_Time.y*2.15);
+    float bend=gust+.34*sin(o.w.z*4.3+o.w.x*3.1-_Time.y*3.4);
+    o.w.xz+=float2(.061,.026)*tint.a*bend;
+    o.tint.rgb*=1+.105*gust*tint.a;
+ }
  o.pos=TransformWorldToHClip(o.w);o.n=TransformObjectToWorldNormal(n);return o;
 }
 float hash(float2 p){float3 q=frac(p.xyx*float3(.1031,.103,.0973));q+=dot(q,q.yzx+33.33);return frac((q.x+q.y)*q.z);}
@@ -31,6 +36,17 @@ float4 frag(V i):SV_Target{
  float2 p=i.w.xz;
  float2 uv=(p-_Region.xy)/_Region.zw;
  float4 field=tex2D(_Vision,uv);
+ if(field.r==0&&_Sea<1.5){
+    float3 mist=lerp(float3(.014,.036,.082),float3(.036,.073,.135),noise(.074*p+.18*noise(p*.21)));
+    return float4(mist*(1-.48*_Night),1);
+ }
+ if(_Sea>1.5&&_Sea<2.5){
+    clip(min(field.r-.2,.24-field.a));
+    float light=MainLightRealtimeShadow(TransformWorldToShadowCoord(i.w));
+    float3 leaf=i.tint.rgb*lerp(float3(.45,.56,.67),float3(1,1,1),light);
+    leaf=lerp(float3(.024,.055,.1),leaf,field.r);
+    return float4(leaf*lerp(float3(1,1,1),float3(.17,.28,.54),_Night),1);
+ }
  float t=_Time.y*.33;
  float large=noise(p*.21);
  float mid=noise(p*1.17);
@@ -47,21 +63,27 @@ float4 frag(V i):SV_Target{
  float interior=smoothstep(.89,.995,bank);
  bank+=(1-interior)*(.145*(mid-.5)+.063*(fine-.5));
  float3 c;
- if(_Sea>1.5&&_Sea<2.5){
-    clip(min(field.r-.2,.18-field.a));
-    c=i.tint.rgb;
- }else if(bank<.47||_Sea>2.5){
-    float2 q=p*float2(1.05,4.6)+large*3;
-    float waves=noise(q+float2(t,t*.56));
-    if(_Detail>.5) waves=.57*waves+.43*noise(q*1.61+float2(-t,t*.7));
+ if(bank<.47||_Sea>2.5){
+    float2 q=float2(p.x+.32*p.y,p.y-.32*p.x);
+    float swell=noise(q*float2(.36,.92)+float2(-.52*t,t));
+    float roll=noise(q*float2(.89,3.8)+float2(t,.95*t)+1.85*swell);
+    float chop=noise(float2(q.x*1.68+q.y,q.y*6.8)+float2(-t,1.35*t)+roll);
+    float waves=.52*roll+.32*chop+.16*swell;
     float shoal=saturate(.89*field.g+.18*bank+.4*(large-.5)+.08*(mid-.5));
-    c=lerp(float3(.008,.066,.175),float3(.008,.29,.45),smoothstep(.0,.54,shoal));
-    c=lerp(c,float3(.026,.64,.65),smoothstep(.38,.93,shoal));
+    c=lerp(float3(.005,.047,.155),float3(.006,.245,.436),smoothstep(.0,.54,shoal));
+    c=lerp(c,float3(.014,.61,.596),smoothstep(.38,.93,shoal));
     c=lerp(c,float3(.37,.84,.72),smoothstep(.09,.47,bank));
-    c*=.93+.18*waves;
-    c+=.14*smoothstep(.76,.97,waves)*smoothstep(.2,.62,mid);
-    float crest=bank+.036*sin(5*t+large*20)+.056*(waves-.5);
-    float foam=smoothstep(.38,.46,crest)+.58*(1-smoothstep(.007,.036,abs(crest-.22)))*smoothstep(.24,.63,fine);
+    c*=.77+.38*waves+.14*(swell-.5);
+    float glint=smoothstep(.67,.84,waves)*smoothstep(.36,.73,chop);
+    c+=float3(.32,.54,.67)*glint*(1-.78*_Night)*(1-.55*smoothstep(.04,.18,footprint));
+    if(_Detail>.5){
+        float caustic=abs(noise(q*2.4+.68*roll+t*.48)+noise(q*1.76-t*.34)-1);
+        c+=float3(.055,.117,.082)*(1-smoothstep(.012,.094,caustic))*smoothstep(.48,.92,shoal);
+    }
+    float crest=bank+.049*sin(4*t+large*15)+.09*(waves-.5);
+    float lace=1-smoothstep(.008,.046,abs(crest-.235+.038*chop));
+    float foam=smoothstep(.35,.47,crest)+.79*lace*smoothstep(.22,.62,roll)+
+        .27*smoothstep(.64,.77,chop)*smoothstep(.15,.43,bank);
     c=lerp(c,float3(.86,1,.97),saturate(foam));
  if(_Sea>2.5){
     // Same water shading as the sea below. Only draw the narrow strip around the hull.
@@ -79,13 +101,17 @@ float4 frag(V i):SV_Target{
  }else{
     float3 sand=lerp(float3(.62,.35,.15),float3(1,.83,.49),smoothstep(.45,.83,bank));
     sand*=.8+.24*mid+.18*grain;
-    float lush=smoothstep(.21,.79,variation);
-    float3 grass=lerp(float3(.038,.19,.076),float3(.36,.60,.115),lush);
-    grass*=.79+.21*fine+.19*grain;
+    float lush=smoothstep(.16,.84,.64*large+.24*mid+.12*fine);
+    float3 grass=lerp(float3(.043,.225,.101),float3(.267,.509,.097),lush);
+    float strokes=noise(float2(p.x*11-p.y*4,p.y*4.4+p.x)+mid);
+    grass*=.88+.12*fine+.12*grain+.27*(strokes-.5)*(1-smoothstep(.04,.17,footprint));
+    grass+=float3(.034,.024,.002)*smoothstep(.54,.77,variation);
     float meadow=smoothstep(.73,.982,bank+(1-interior)*(.29*(variation-.5)+.12*(fine-.5)+.17*(i.w.y-.28)));
     c=lerp(sand,grass,meadow);
     float cliff=smoothstep(.21,.57,1-i.n.y+i.w.y*.12+.14*(mid-.5));
     c=lerp(c,lerp(float3(.18,.13,.12),float3(.51,.42,.31),fine),cliff);
+    float crop=tex2D(_Fields,uv).r;
+    c=lerp(c,float3(.48,.267,.045)*(.81+.34*fine),smoothstep(.1,.62,crop+.13*(fine-.5)));
     float yard=smoothstep(.26,.88,field.a+.24*(fine-.5));
     c=lerp(c,float3(.49,.295,.13)*(.66+grain*.47+mid*.23),yard);
     c*=1-.39*field.a;

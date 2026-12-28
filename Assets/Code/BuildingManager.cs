@@ -558,7 +558,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         {
             Ship shComp = building.GetComponent<Ship>();
             int lvl = shComp != null ? shComp.shipLevel : 1;
-            revealRad = lvl >= 3 ? 12f : (lvl == 2 ? 10f : 9f);
+            revealRad = Ship.RevealRadius(lvl);
         }
         else if (data.isDefenseTower) revealRad = data.fogRevealRadius > 0f ? data.fogRevealRadius : 20f;
         else if (data.isWarehouseType) revealRad = data.fogRevealRadius > 0f ? data.fogRevealRadius : 15f;

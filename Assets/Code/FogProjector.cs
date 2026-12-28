@@ -71,6 +71,30 @@ public class FogProjector : MonoBehaviour
 
     public static bool IsVisible(Vector2 pos) => QueryDepth(pos, true) >= 0f;
 
+    // Same integer samples as IsVisible/IsExplored. Visit each local vision disc once.
+    public static void PaintVisibility(Color32[] map, Vector2Int origin, int width)
+    {
+        foreach (var cell in exploredCells)
+        {
+            var p = cell - origin;
+            if ((uint)p.x < width && (uint)p.y < width) map[p.y * width + p.x].r = 125;
+        }
+        foreach (var r in revealers)
+        {
+            if (!r || !r.isLocalPlayer || !r.isActiveAndEnabled || r.radius < 0) continue;
+            Vector2 center = r.transform.position;
+            float radius = r.radius;
+            int left = Mathf.Max(origin.x, Mathf.CeilToInt(center.x - radius));
+            int right = Mathf.Min(origin.x + width - 1, Mathf.FloorToInt(center.x + radius));
+            int bottom = Mathf.Max(origin.y, Mathf.CeilToInt(center.y - radius));
+            int top = Mathf.Min(origin.y + width - 1, Mathf.FloorToInt(center.y + radius));
+            for (int y = bottom; y <= top; y++)
+            for (int x = left; x <= right; x++)
+                if (Vector2.Distance(center, new Vector2(x, y)) <= radius)
+                    map[(y - origin.y) * width + x - origin.x].r = 255;
+        }
+    }
+
     public static void RegisterSingleCell(Vector2Int cell)
     {
         if (exploredCells.Add(cell))

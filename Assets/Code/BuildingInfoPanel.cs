@@ -26,7 +26,7 @@ public class BuildingInfoPanel : MonoBehaviour
     private float refreshTimer;
 
     private const float PanelWidth = 412f;
-    private const float HiddenPosX = 444f;
+    private const float HiddenPosX = 500f;
     private const float VisiblePosX = -16f;
 
     // Header & Core
@@ -112,10 +112,24 @@ public class BuildingInfoPanel : MonoBehaviour
         isOpen = true;
         targetPosX = VisiblePosX;
         panelRoot.gameObject.SetActive(true);
-        if (contentScroll != null) contentScroll.verticalNormalizedPosition = 1f;
-
         SetTowerRangeVisible(currentBuilding, true);
         RefreshAll();
+        FitPanel();
+        LayoutRebuilder.ForceRebuildLayoutImmediate(contentScroll.content);
+        contentScroll.StopMovement();
+        contentScroll.verticalNormalizedPosition = 1f;
+    }
+
+    private void FitPanel()
+    {
+        var area = ((RectTransform)panelRoot.parent).rect;
+        if (area.width <= 0 || area.height <= 0) return;
+        bool barracks = currentBuilding && currentBuilding.data && currentBuilding.data.isBarracks;
+        float width = Mathf.Min(barracks ? 468f : PanelWidth, Mathf.Max(1f, area.width - 32f));
+        float margins = Mathf.Clamp01((area.height - 360f) / 380f);
+        float bottom = 232f * margins, top = 148f * margins;
+        panelRoot.sizeDelta = new Vector2(width, -bottom - top);
+        panelRoot.anchoredPosition = new Vector2(currentPosX, (bottom - top) * .5f);
     }
 
     public void Hide()
@@ -152,7 +166,7 @@ public class BuildingInfoPanel : MonoBehaviour
         if (panelRoot.gameObject.activeSelf)
         {
             currentPosX = Mathf.Lerp(currentPosX, targetPosX, Mathf.Min(1f, Time.unscaledDeltaTime * 16f));
-            panelRoot.anchoredPosition = new Vector2(currentPosX, 0f);
+            FitPanel();
 
             if (!isOpen && Mathf.Abs(currentPosX - HiddenPosX) < 4f)
             {
@@ -222,11 +236,33 @@ public class BuildingInfoPanel : MonoBehaviour
         scrollRT.anchorMin = Vector2.zero;
         scrollRT.anchorMax = Vector2.one;
         scrollRT.offsetMin = new Vector2(0f, 10f);
-        scrollRT.offsetMax = new Vector2(0f, -10f);
+        scrollRT.offsetMax = new Vector2(-20f, -10f);
+        scrollRT.gameObject.AddComponent<Image>().color = Color.clear;
         scrollRT.gameObject.AddComponent<RectMask2D>();
 
         contentScroll = scrollRT.gameObject.AddComponent<ScrollRect>();
         UITheme.ConfigureScrollRect(contentScroll);
+        contentScroll.horizontal = false;
+        RectTransform track = UITheme.CreateRect("BuildingScrollbar", panelRoot);
+        track.anchorMin = Vector2.right;
+        track.anchorMax = Vector2.one;
+        track.offsetMin = new Vector2(-20f, 14f);
+        track.offsetMax = new Vector2(-6f, -14f);
+        track.gameObject.AddComponent<Image>().color = UITheme.PanelBgDeep;
+        var bar = track.gameObject.AddComponent<Scrollbar>();
+        bar.direction = Scrollbar.Direction.BottomToTop;
+        RectTransform handle = UITheme.CreateRect("Handle", track);
+        handle.anchorMin = Vector2.zero;
+        handle.anchorMax = Vector2.one;
+        handle.offsetMin = handle.offsetMax = Vector2.zero;
+        var thumb = handle.gameObject.AddComponent<Image>();
+        thumb.sprite = UITheme.RoundedSmallSprite;
+        thumb.type = Image.Type.Sliced;
+        thumb.color = UITheme.BorderGold;
+        bar.handleRect = handle;
+        bar.targetGraphic = thumb;
+        contentScroll.verticalScrollbar = bar;
+        contentScroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
 
         RectTransform content = UITheme.CreateRect("Content", scrollRT);
         content.anchorMin = new Vector2(0f, 1f);
@@ -439,19 +475,22 @@ public class BuildingInfoPanel : MonoBehaviour
         UITheme.CreateText(bSec, "MatHdr", "WAFFENMATERIAL (STÄRKE-MULTIPLIKATOR)", 11.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
             .gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
 
-        RectTransform matRow = UITheme.CreateRect("MatRow", bSec);
-        matRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
-        HorizontalLayoutGroup mhlg = matRow.gameObject.AddComponent<HorizontalLayoutGroup>();
-        mhlg.spacing = 6f;
-        mhlg.childControlWidth = true;
-        mhlg.childControlHeight = true;
-        mhlg.childForceExpandWidth = true;
+        RectTransform matRow = null;
 
         string[] matLabels = { "Holz 0.8x", "Stein 1.0x", "Gold 1.25x", "Eisen 1.5x" };
         string[] matResIds = { "holz", "stein", "gold", "eisen" };
         matButtons = new Button[4];
         for (int i = 0; i < 4; i++)
         {
+            if (i % 2 == 0)
+            {
+                matRow = UITheme.CreateRect("MatRow_" + i / 2, bSec);
+                matRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+                var row = matRow.gameObject.AddComponent<HorizontalLayoutGroup>();
+                row.spacing = 8f;
+                row.childControlWidth = row.childControlHeight = true;
+                row.childForceExpandWidth = true;
+            }
             int idx = i;
             Button mb = UITheme.CreateButton(matRow, "Mat_" + i, "", UITheme.ButtonNeutral, UITheme.BorderSubtle, 11f, () =>
             {
@@ -459,14 +498,18 @@ public class BuildingInfoPanel : MonoBehaviour
                 currentBuilding.selectedResource = (BuildingInstance.BarracksResource)idx;
                 RefreshAll();
             });
+            var column = mb.gameObject.AddComponent<LayoutElement>();
+            column.minWidth = column.preferredWidth = 0;
+            column.flexibleWidth = 1;
             HorizontalLayoutGroup bHLG = mb.gameObject.AddComponent<HorizontalLayoutGroup>();
             bHLG.padding = new RectOffset(4, 4, 2, 2);
             bHLG.spacing = 4f;
             bHLG.childAlignment = TextAnchor.MiddleCenter;
-            bHLG.childControlWidth = false;
+            bHLG.childControlWidth = true;
+            bHLG.childForceExpandWidth = false;
             bHLG.childControlHeight = true;
-            UITheme.CreateIcon(mb.transform, "Icon", UITheme.GetResourceIcon(matResIds[i]), 16f);
-            UITheme.CreateText(mb.transform, "Lbl", matLabels[i], 10.5f, UITheme.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
+            UITheme.CreateIcon(mb.transform, "Icon", UITheme.GetResourceIcon(matResIds[i]), 20f);
+            UITheme.CreateText(mb.transform, "Lbl", matLabels[i], 13f, UITheme.TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold);
             matButtons[i] = mb;
         }
 

@@ -44,7 +44,7 @@ public sealed partial class IslesView
     void Refresh(Vector2 center,IslandManager im,float night){
         darkness=night;
         seen.Clear();lights.Clear();
-        bool Near(Vector2 p)=>Mathf.Abs(center.x-p.x)<radius&&Mathf.Abs(center.y-p.y)<radius;
+        bool Near(Vector2 p)=>Mathf.Abs(center.x-p.x)<reach&&Mathf.Abs(center.y-p.y)<reach;
         void Show(Component owner,string id,int w=1,int d=1,UnitSpriteAnimation unit=null,BuildingInstance site=null){
             if(!owner||id==null||!Near(owner.transform.position)||!seen.Add(owner))return;
             if(proxies.TryGetValue(owner,out var old)){
@@ -63,7 +63,15 @@ public sealed partial class IslesView
                 lights.Add(XYZ(b.transform.position,Height(b.transform.position)+.72f)+front*(depth*.5f+.09f));
             }
         }
+        nextWheat.Clear();
         foreach(var node in im.Nodes){
+            if(node.type==ResourceType.Wheat){
+                if(node.sr&&node.sr.enabled&&!BuildingManager.IsOccupied(node.pos)){
+                    var cell=Vector2Int.RoundToInt(node.pos);
+                    if((cell-origin).x>=0&&(cell-origin).y>=0&&(cell-origin).x<=radius*2&&(cell-origin).y<=radius*2)nextWheat.Add(cell);
+                }
+                continue;
+            }
             if(!node.sr||!node.sr.enabled||node.type==ResourceType.None||!Near(node.pos)||BuildingManager.IsOccupied(node.pos))continue;
             string id=deposits[(int)node.type];
             float cluster=Mathf.PerlinNoise(node.pos.x*.32f+13,node.pos.y*.32f+35);
@@ -71,15 +79,15 @@ public sealed partial class IslesView
             Show(node.sr,id);
             if(proxies.TryGetValue(node.sr,out var deposit)){
                 var cell=Vector2Int.RoundToInt(node.pos);
-                bool crop=node.type==ResourceType.Wheat;
                 bool tree=node.type==ResourceType.Wood||node.type==ResourceType.Fruit;
                 float jitter=Mathf.Repeat(cell.x*.75487766f+cell.y*.5698403f,1);
-                float size=tree?1.06f+jitter*.5f:crop?1.01f+.06f*cluster:.78f+.37f*jitter;
+                float size=tree?1.06f+jitter*.5f:.78f+.37f*jitter;
                 deposit.root.transform.localScale=Vector3.one*size;
-                deposit.root.transform.localRotation=Quaternion.Euler(0,crop?cluster*5:jitter*360,0);
-                deposit.scatter=new Vector2(jitter-.5f,Mathf.Repeat(jitter*7,1)-.5f)*(crop?.09f:.42f);
+                deposit.root.transform.localRotation=Quaternion.Euler(0,jitter*360,0);
+                deposit.scatter=new Vector2(jitter-.5f,Mathf.Repeat(jitter*7,1)-.5f)*.42f;
             }
         }
+        UpdateWheat(im.VisualSeed);
         var assigned=new HashSet<BuildingInstance>();
         foreach(var v in villagers){
             if(!v||v.IsOnShip()||(!v.isLocal&&!FogProjector.IsVisible(v.transform.position)))continue;
@@ -106,8 +114,14 @@ public sealed partial class IslesView
         ground.SetVectorArray("_Lanterns",pools);
     }
 
-    Material Convert(Material original){
+    Material leafTips;
+    Material Convert(Material original,bool tree){
         if(!original)return null;
+        if(tree&&original.name.StartsWith("Akzente")){
+            if(!leafTips)leafTips=new Material(Resources.Load<Material>(Folder+"Surface")){
+                enableInstancing=true,color=new Color(.32f,.54f,.18f)};
+            return leafTips;
+        }
         if(materials.TryGetValue(original,out var existing))return existing;
         var m=new Material(Resources.Load<Material>(Folder+"Surface")){enableInstancing=true};
         string key=original.name;
@@ -199,7 +213,7 @@ public sealed partial class IslesView
                 var mats=r.sharedMaterials;
                 for(int i=0;i<mats.Length;i++){
                     if(mats[i]&&mats[i].name.Contains("Window"))windows.Add((r,i));
-                    mats[i]=view.Convert(mats[i]);
+                    mats[i]=view.Convert(mats[i],id=="Laubbaum"||id=="Nadelbaum"||id=="Obstbaum");
                 }
                 r.sharedMaterials=mats;
             }
