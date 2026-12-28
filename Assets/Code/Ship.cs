@@ -29,7 +29,7 @@ public class Ship : MonoBehaviour
     public int ownerActorNumber = 1;
     public ShipData shipData;
     public int shipLevel = 1;
-    public static float RevealRadius(int level) => (level >= 3 ? 12f : level == 2 ? 10f : 9f) * 1.7f;
+    public static float RevealRadius(int level) => (level >= 3 ? 12f : level == 2 ? 10f : 9f) * 2.55f;
     public bool isLocal = true;
     /// <summary>True for locally-simulated AI opponent warships (Solo Island Warlord).</summary>
     public bool isLocalAI;
@@ -101,6 +101,7 @@ public class Ship : MonoBehaviour
 
     private void OnDisable()
     {
+        if (IsExploring) StopMovementCommand();
         ActiveShips.Remove(this);
         if (netId > 0 && shipByNetId.TryGetValue(netId, out Ship cur) && cur == this)
             shipByNetId.Remove(netId);
@@ -190,6 +191,12 @@ public class Ship : MonoBehaviour
 
         if (isLocal && assignedCrew == null) AssignFirstAvailableVillager();
 
+        if (IsExploring)
+        {
+            if (!isLocal || !HasCrew()) StopMovementCommand();
+            else if (!isMoving) SearchUnexploredWater();
+        }
+
         if (isMoving)
         {
             UpdateSailingMovement();
@@ -251,6 +258,12 @@ public class Ship : MonoBehaviour
             return;
         }
 
+        CancelExploration();
+        StartRoute(path, destination);
+    }
+
+    private void StartRoute(List<Vector2> path, Vector3 destination)
+    {
         // Free initial dock footprint on first sail!
         if (!HasLeftDock && buildingInstance != null)
         {
@@ -267,16 +280,115 @@ public class Ship : MonoBehaviour
 
     public void StopMovementCommand()
     {
+        CancelExploration();
+        EndRoute();
+    }
+
+    private void EndRoute()
+    {
         isMoving = false;
         currentPath.Clear();
         pendingStopSync = true;
+    }
+
+    public bool IsExploring { get; private set; }
+
+    // Share one search buffer across the fleet. Only the ship planning a route
+    // needs it, and even a fully explored map is scanned in bounded slices.
+    private static Ship planner;
+    private static readonly Queue<Vector2Int> frontier = new Queue<Vector2Int>();
+    private static readonly List<Vector2> route = new List<Vector2>();
+    private static readonly Vector2Int[] directions =
+        { Vector2Int.right, Vector2Int.up, Vector2Int.left, Vector2Int.down };
+    private static byte[,] parents;
+    private int preferredDirection;
+
+    public void ToggleExploration()
+    {
+        if (IsExploring) { StopMovementCommand(); return; }
+        if (!isLocal || isLocalAI || isSinking || !IsConstructed() || !HasCrew()) return;
+        EndRoute();
+        IsExploring = true;
+        preferredDirection = netId & 3;
+    }
+
+    private void CancelExploration()
+    {
+        IsExploring = false;
+        if (planner == this) planner = null;
+    }
+
+    private void SearchUnexploredWater()
+    {
+        if (planner != null && planner != this) return;
+        int bound = BuildingManager.MapCellLimit;
+        int size = 2 * bound + 1;
+        if (planner == null)
+        {
+            planner = this;
+            frontier.Clear();
+            if (parents == null || parents.GetLength(0) != size) parents = new byte[size, size];
+            else System.Array.Clear(parents, 0, parents.Length);
+
+            Vector2Int start = BuildingManager.ToGrid(transform.position);
+            FogProjector.RegisterExploration(start, SightRadius());
+            if (Mathf.Abs(start.x) <= bound && Mathf.Abs(start.y) <= bound)
+            {
+                parents[start.x + bound, start.y + bound] = 5;
+                frontier.Enqueue(start);
+            }
+        }
+
+        // Cardinal steps cannot cut across pier or island corners. Store the
+        // incoming direction plus one, leaving zero for unvisited cells.
+        for (int budget = 2048; budget > 0 && frontier.Count > 0; budget--)
+        {
+            Vector2Int cell = frontier.Dequeue();
+            if (!FogProjector.IsExplored(cell) && BuildingManager.IsNavigableWater(cell))
+            {
+                route.Clear();
+                Vector2Int p = cell;
+                int incoming;
+                while ((incoming = parents[p.x + bound, p.y + bound]) != 5)
+                {
+                    route.Add(p);
+                    preferredDirection = incoming - 1;
+                    p -= directions[preferredDirection];
+                }
+                route.Reverse();
+                planner = null;
+                StartRoute(route, (Vector2)cell);
+                return;
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                int d = (preferredDirection + i) & 3;
+                Vector2Int next = cell + directions[d];
+                if (Mathf.Abs(next.x) > bound || Mathf.Abs(next.y) > bound ||
+                    parents[next.x + bound, next.y + bound] != 0 ||
+                    !BuildingManager.IsNavigableWater(next)) continue;
+                parents[next.x + bound, next.y + bound] = (byte)(d + 1);
+                frontier.Enqueue(next);
+            }
+        }
+
+        if (frontier.Count != 0) return;
+        StopMovementCommand();
+        NotificationManager.Instance?.Notify("ship_explored", "Alle erreichbaren Gewässer sind erkundet.", 3f, NotificationType.Info);
+    }
+
+    private float SightRadius()
+    {
+        FogRevealer fr = GetComponent<FogRevealer>();
+        return fr != null && fr.radius > 0f ? fr.radius : RevealRadius(shipLevel);
     }
 
     private void UpdateSailingMovement()
     {
         if (currentPath.Count == 0 || currentWaypointIndex >= currentPath.Count)
         {
-            StopMovementCommand();
+            EndRoute();
             return;
         }
 
@@ -296,7 +408,7 @@ public class Ship : MonoBehaviour
             }
             else
             {
-                StopMovementCommand();
+                EndRoute();
                 return;
             }
         }
@@ -309,7 +421,7 @@ public class Ship : MonoBehaviour
             currentWaypointIndex++;
             if (currentWaypointIndex >= currentPath.Count)
             {
-                StopMovementCommand();
+                EndRoute();
             }
             return;
         }
@@ -340,9 +452,7 @@ public class Ship : MonoBehaviour
         if (isLocal && Vector2.Distance(nextPos, lastExploredPos) >= 3.0f)
         {
             lastExploredPos = nextPos;
-            FogRevealer fr = GetComponent<FogRevealer>();
-            float rad = fr != null && fr.radius > 0f ? fr.radius : RevealRadius(shipLevel);
-            FogProjector.RegisterExploration(nextPos, rad);
+            FogProjector.RegisterExploration(nextPos, SightRadius());
         }
     }
 
@@ -1044,7 +1154,7 @@ public class Ship : MonoBehaviour
     {
         if (isSinking) return;
         isSinking = true;
-        isMoving = false;
+        StopMovementCommand();
         currentPath.Clear();
 
         ActiveShips.Remove(this);
