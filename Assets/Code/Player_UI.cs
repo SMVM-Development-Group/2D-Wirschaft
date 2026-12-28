@@ -2665,12 +2665,23 @@ public class Player_UI : MonoBehaviour
                 int whCount = CountWarehousesForActor(p.ActorNumber);
                 AddScoreboardRow(p.NickName, p.ActorNumber, p.IsLocal, p.IsMasterClient, whCount);
             }
+            for (int slot = 0; slot < IslandWarlordAI.ConfiguredMatchAICount; slot++)
+            {
+                int aiActor = IslandWarlordAI.GetActorForSlot(slot);
+                int whCount = CountWarehousesForActor(aiActor);
+                AddScoreboardRow(IslandWarlordAI.GetNameForActor(aiActor) + " [KI]", aiActor, false, false, whCount);
+            }
         }
         else
         {
             AddScoreboardRow(string.IsNullOrEmpty(PhotonNetwork.NickName) ? "Du" : PhotonNetwork.NickName, 1, true, true, CountWarehousesForActor(1));
-            int enemyCount = CountWarehousesForActor(99);
-            if (enemyCount > 0) AddScoreboardRow(IslandWarlordAI.WarlordName, 99, false, false, enemyCount);
+            int aiSlots = Mathf.Max(1, IslandWarlordAI.ConfiguredMatchAICount);
+            for (int slot = 0; slot < aiSlots; slot++)
+            {
+                int aiActor = IslandWarlordAI.GetActorForSlot(slot);
+                int enemyCount = CountWarehousesForActor(aiActor);
+                if (enemyCount > 0) AddScoreboardRow(IslandWarlordAI.GetNameForActor(aiActor) + " [KI]", aiActor, false, false, enemyCount);
+            }
         }
     }
 

@@ -82,6 +82,7 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         if (!props.ContainsKey(LobbySettingsKeys.StartGold)) updates[LobbySettingsKeys.StartGold] = 500;
         if (!props.ContainsKey(LobbySettingsKeys.StartTimber)) updates[LobbySettingsKeys.StartTimber] = 100;
         if (!props.ContainsKey(LobbySettingsKeys.ResourceAbundance)) updates[LobbySettingsKeys.ResourceAbundance] = "Normal";
+        if (!props.ContainsKey(LobbySettingsKeys.AICount)) updates[LobbySettingsKeys.AICount] = 0;
         if (!props.ContainsKey(LobbySettingsKeys.DisplayName)) updates[LobbySettingsKeys.DisplayName] = PhotonNetwork.CurrentRoom.Name;
         if (!props.ContainsKey(LobbySettingsKeys.CaptainName)) updates[LobbySettingsKeys.CaptainName] = PhotonNetwork.NickName;
         if (!props.ContainsKey(LobbySettingsKeys.DebugMode)) updates[LobbySettingsKeys.DebugMode] = false;
@@ -112,14 +113,21 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
         pendingStartAfterPropSync = true;
 
         Player[] sortedPlayers = PhotonNetwork.PlayerList;
-        List<string> pairs = new List<string>(sortedPlayers.Length);
+        int aiCount = Mathf.Clamp(GetRoomSetting(LobbySettingsKeys.AICount, 0), 0, 3);
+        List<string> pairs = new List<string>(sortedPlayers.Length + aiCount);
         for (int i = 0; i < sortedPlayers.Length; i++)
         {
             pairs.Add($"{sortedPlayers[i].ActorNumber}:{i}");
         }
+        // Assign deterministic starting islands to configured AI Warlords (Actors 99, 98, 97)
+        for (int a = 0; a < aiCount; a++)
+        {
+            int aiActor = IslandWarlordAI.GetActorForSlot(a);
+            pairs.Add($"{aiActor}:{sortedPlayers.Length + a}");
+        }
         string assignmentStr = string.Join(",", pairs);
 
-        int initialPlayers = Mathf.Max(sortedPlayers.Length, IsTestMode() ? 2 : sortedPlayers.Length);
+        int initialPlayers = Mathf.Max(sortedPlayers.Length + aiCount, IsTestMode() ? 2 : sortedPlayers.Length + aiCount);
 
         ExitGames.Client.Photon.Hashtable props = new ExitGames.Client.Photon.Hashtable
         {

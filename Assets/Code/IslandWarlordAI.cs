@@ -1,22 +1,47 @@
 using System.Collections.Generic;
 using UnityEngine;
+using Photon.Pun;
 
 /// <summary>
-/// Living Solo Rival Empire ("Korsaren-Lord Varek", Actor 99):
-/// - Replaces the static dummy opponent in Solo / Offline matches with a real, escalating AI rival!
-/// - Organically builds out its home island (Woodcutter, Houses, Barracks, Defense Towers, Quarry)
-/// - Trains real AI-driven soldiers with escalating Weapon Forge paths (Stufe I -> II -> III)
-///   complete with 2D & 3D War-Skins and elemental combat effects!
-/// - Constructs a real Raider Warship that sails across the sea, announces coastal raids,
-///   disembarks amphibious raiding parties onto the player's beach, and drops juicy bounties!
-/// - Colonizes a neutral outpost island in the mid/late-game for epic archipelago warfare!
+/// Multi-Warlord Living AI Empire System — works seamlessly in BOTH Solo AND Public/Private Multiplayer Lobbies!
+/// - Supports up to 3 concurrent AI Rival Empires configured in Lobby settings (Actors 99, 98, 97):
+///   "Korsaren-Lord Varek", "Eisenfürstin Freya", "Sturmkapitän Draken"
+/// - In Online Multiplayer: MasterClient simulates all AI brains & broadcasts EVERY building, soldier,
+///   weapon-forge upgrade, warship, and movement via standard NetEvents so all human players stay 100% synced!
+/// - Seamless Host Migration: TakeOverAsMasterClient() adopts live AI entities if the Host leaves mid-match.
+/// - Smart, verified coastal landings: targets real living rival islands & verifies water paths before sailing!
 /// </summary>
 public class IslandWarlordAI : MonoBehaviour
 {
-    public static IslandWarlordAI Instance { get; private set; }
-
-    public const int WarlordActor = 99;
+    public const int BaseWarlordActor = 99;
+    public const int WarlordActor = 99; // Legacy convenience alias for slot 0
     public const string WarlordName = "Korsaren-Lord Varek";
+
+    private static readonly string[] WarlordNames =
+    {
+        "Korsaren-Lord Varek",
+        "Eisenfürstin Freya",
+        "Sturmkapitän Draken"
+    };
+
+    public static readonly List<IslandWarlordAI> AllWarlords = new List<IslandWarlordAI>();
+    public static IslandWarlordAI Instance => AllWarlords.Count > 0 ? AllWarlords[0] : null;
+
+    public static int GetActorForSlot(int slot) => BaseWarlordActor - Mathf.Clamp(slot, 0, 2);
+
+    public static bool IsWarlordActor(int actor) => actor <= BaseWarlordActor && actor >= BaseWarlordActor - 2;
+
+    public static string GetNameForActor(int actor)
+    {
+        int slot = BaseWarlordActor - actor;
+        if (slot >= 0 && slot < WarlordNames.Length) return WarlordNames[slot];
+        return "KI-Korsar";
+    }
+
+    public static int ConfiguredMatchAICount { get; private set; }
+
+    public int actorNumber = BaseWarlordActor;
+    public string warlordName = WarlordName;
 
     private int homeIslandIndex = 1;
     private Vector2 homeIslandPos;
@@ -25,23 +50,23 @@ public class IslandWarlordAI : MonoBehaviour
 
     private float buildTimer = 18f;
     private float recruitTimer = 24f;
-    private float raidTimer = 135f; // First coastal raid after ~2.25 minutes (Day 2-3)
+    private float raidTimer = 135f;
     private float shipStepTimer = 2.5f;
     private int buildStage;
     private int currentWeaponTier;
     private bool colonizedSecondIsland;
 
-    // Warlord's match-randomized signature Weapon Forge specializations!
+    // Match-randomized signature Weapon Forge paths
     private WeaponMod modSpear;
     private WeaponMod modShield;
     private WeaponMod modSword;
     private WeaponMod modBow;
 
-    // Active AI assets
     private readonly List<Soldier> garrison = new List<Soldier>();
     private readonly List<Soldier> activeRaiders = new List<Soldier>();
     private Ship raiderShip;
-    private bool raiderShipHeadingToPlayer;
+    private bool raiderShipHeadingToTarget;
+    private Vector2 raiderTargetCenter;
     private Vector2 raiderLandingWater;
     private Vector2 raiderLandingBeach;
     private bool raidWaveActive;
@@ -50,92 +75,179 @@ public class IslandWarlordAI : MonoBehaviour
     public bool IsActive => initialized && HasLivingWarehouse();
     public int RaidsRepelled { get; private set; }
 
+    private static bool IsOnlineMultiplayer => PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode;
+    private static bool HasAISimulationAuthority => !IsOnlineMultiplayer || PhotonNetwork.IsMasterClient;
+
     private void Awake()
     {
-        if (Instance == null) Instance = this;
-        else { Destroy(gameObject); return; }
+        if (!AllWarlords.Contains(this)) AllWarlords.Add(this);
     }
 
     private void OnDestroy()
     {
-        if (Instance == this) Instance = null;
+        AllWarlords.Remove(this);
+    }
+
+    public static void ResetForNewMatch()
+    {
+        ConfiguredMatchAICount = 0;
+        for (int i = AllWarlords.Count - 1; i >= 0; i--)
+        {
+            if (AllWarlords[i] != null) Destroy(AllWarlords[i].gameObject);
+        }
+        AllWarlords.Clear();
+    }
+
+    /// <summary>
+    /// Spawns deterministic Main Warehouses for all configured AI Warlords on ALL clients,
+    /// and starts the live AI simulation brains on Solo or MasterClient!
+    /// </summary>
+    public static void SpawnWarlordsForMatch(int aiCount)
+    {
+        ConfiguredMatchAICount = Mathf.Clamp(aiCount, 0, 3);
+        if (ConfiguredMatchAICount <= 0 || IslandManager.Instance == null || BuildingManager.Instance == null) return;
+
+        for (int slot = 0; slot < ConfiguredMatchAICount; slot++)
+        {
+            int actor = GetActorForSlot(slot);
+            int islandIdx = GameManager.Instance != null
+                ? GameManager.Instance.GetIslandIndexForActor(actor)
+                : (slot + 1);
+            Vector2 islandPos = IslandManager.Instance.GetIslandPosition(islandIdx);
+
+            // Every client spawns the deterministic AI Main Warehouse locally (identical netId!)
+            BuildingManager.Instance.SpawnMainWarehouse(islandPos, false, actor);
+
+            if (HasAISimulationAuthority)
+            {
+                var go = new GameObject($"IslandWarlordAI_{actor}");
+                var ai = go.AddComponent<IslandWarlordAI>();
+                ai.Setup(actor, GetNameForActor(actor), islandIdx, slot);
+            }
+        }
     }
 
     public static void StartForSoloMatch(int warlordIslandIndex)
     {
-        if (Instance == null)
+        ConfiguredMatchAICount = 1;
+        if (IslandManager.Instance == null || BuildingManager.Instance == null) return;
+        Vector2 islandPos = IslandManager.Instance.GetIslandPosition(warlordIslandIndex);
+        BuildingManager.Instance.SpawnMainWarehouse(islandPos, false, BaseWarlordActor);
+
+        var go = new GameObject($"IslandWarlordAI_{BaseWarlordActor}");
+        var ai = go.AddComponent<IslandWarlordAI>();
+        ai.Setup(BaseWarlordActor, WarlordName, warlordIslandIndex, 0);
+    }
+
+    /// <summary>
+    /// Seamless Host Migration: if the MasterClient leaves an online lobby mid-match,
+    /// the new MasterClient adopts all living AI Warlords and resumes their brains!
+    /// </summary>
+    public static void TakeOverAsMasterClient()
+    {
+        if (!HasAISimulationAuthority || ConfiguredMatchAICount <= 0) return;
+
+        for (int slot = 0; slot < ConfiguredMatchAICount; slot++)
         {
-            var go = new GameObject("IslandWarlordAI");
-            Instance = go.AddComponent<IslandWarlordAI>();
+            int actor = GetActorForSlot(slot);
+            if (FindByActor(actor) != null) continue;
+
+            int islandIdx = GameManager.Instance != null ? GameManager.Instance.GetIslandIndexForActor(actor) : (slot + 1);
+            var go = new GameObject($"IslandWarlordAI_{actor}");
+            var ai = go.AddComponent<IslandWarlordAI>();
+            ai.AdoptExistingEntities(actor, GetNameForActor(actor), islandIdx, slot);
         }
-        Instance.Setup(warlordIslandIndex);
+    }
+
+    public static IslandWarlordAI FindByActor(int actor)
+    {
+        for (int i = 0; i < AllWarlords.Count; i++)
+            if (AllWarlords[i] != null && AllWarlords[i].actorNumber == actor) return AllWarlords[i];
+        return null;
     }
 
     public static void DelayNextRaid(float extraSeconds)
     {
-        if (Instance == null) return;
-        Instance.raidTimer = Mathf.Max(Instance.raidTimer + extraSeconds, extraSeconds);
+        for (int i = 0; i < AllWarlords.Count; i++)
+        {
+            var ai = AllWarlords[i];
+            if (ai != null) ai.raidTimer = Mathf.Max(ai.raidTimer + extraSeconds, extraSeconds);
+        }
     }
 
     public static void BoostAggression()
     {
-        if (Instance == null) return;
-        Instance.raidTimer = Mathf.Min(Instance.raidTimer, 35f);
+        for (int i = 0; i < AllWarlords.Count; i++)
+        {
+            var ai = AllWarlords[i];
+            if (ai != null) ai.raidTimer = Mathf.Min(ai.raidTimer, 35f);
+        }
     }
 
     public static void NotifyAISoldierDied(Soldier s)
     {
-        if (Instance == null || s == null || s.ownerActorNumber != WarlordActor) return;
-        Instance.garrison.Remove(s);
-        bool wasRaider = Instance.activeRaiders.Remove(s);
-        if (wasRaider && Instance.raidWaveActive && Instance.activeRaiders.Count == 0)
+        if (s == null || !IsWarlordActor(s.ownerActorNumber)) return;
+        var ai = FindByActor(s.ownerActorNumber);
+        if (ai == null) return;
+
+        ai.garrison.Remove(s);
+        bool wasRaider = ai.activeRaiders.Remove(s);
+        if (wasRaider && ai.raidWaveActive && ai.activeRaiders.Count == 0)
         {
-            Instance.raidWaveActive = false;
-            Instance.RaidsRepelled++;
-            ResourceManager.Instance?.AddResource("gold", 55);
-            ResourceManager.Instance?.AddResource("eisen", 15);
-            if (Player_UI.Instance != null)
+            ai.raidWaveActive = false;
+            ai.RaidsRepelled++;
+
+            // Only grant local bounty if the player's home island was the raided island (or in Solo)
+            bool localDefended = !IsOnlineMultiplayer ||
+                (GameManager.Instance != null && Vector2.Distance(ai.raiderTargetCenter, GameManager.Instance.LocalHomeIslandPos) < 28f);
+            if (localDefended)
             {
-                int mood = Player_UI.Instance.GetResource("stimmung");
-                Player_UI.Instance.SetResource("stimmung", Mathf.Min(100, mood + 8));
+                ResourceManager.Instance?.AddResource("gold", 55);
+                ResourceManager.Instance?.AddResource("eisen", 15);
+                if (Player_UI.Instance != null)
+                {
+                    int mood = Player_UI.Instance.GetResource("stimmung");
+                    Player_UI.Instance.SetResource("stimmung", Mathf.Min(100, mood + 8));
+                }
+                NotificationManager.Instance?.Notify(
+                    "raid_repelled_" + ai.actorNumber,
+                    $"Überfall von {ai.warlordName} abgewehrt! +55 Gold, +15 Eisen, +8% Stimmung!",
+                    6f,
+                    NotificationType.Success);
+                AudioManager.Instance?.PlayCompleteSound(s.transform.position);
             }
-            NotificationManager.Instance?.Notify(
-                "raid_repelled",
-                $"Korsaren-Überfall abgewehrt! Belohnung: +55 Gold, +15 Eisen, +8% Stimmung!",
-                6f,
-                NotificationType.Success);
-            AudioManager.Instance?.PlayCompleteSound(s.transform.position);
         }
     }
 
     public static void NotifyAIShipSunk(Ship ship)
     {
-        if (Instance == null || ship == null || ship.ownerActorNumber != WarlordActor) return;
-        if (Instance.raiderShip == ship)
+        if (ship == null || !IsWarlordActor(ship.ownerActorNumber)) return;
+        var ai = FindByActor(ship.ownerActorNumber);
+        if (ai != null && ai.raiderShip == ship)
         {
-            Instance.raiderShip = null;
-            Instance.raiderShipHeadingToPlayer = false;
+            ai.raiderShip = null;
+            ai.raiderShipHeadingToTarget = false;
         }
-        ResourceManager.Instance?.AddResource("gold", 90);
-        ResourceManager.Instance?.AddResource("eisen", 30);
-        FloatingCombatText.Spawn(ship.transform.position + Vector3.up * 0.9f, "+90 Gold  +30 Eisen!", UITheme.TextGold);
-        NotificationManager.Instance?.NotifyAt(
-            "warlord_ship_sunk",
-            $"Korsaren-Kriegsschiff versenkt! Beute: +90 Gold, +30 Eisen!",
-            ship.transform.position,
-            5f,
-            NotificationType.Success);
+
+        // Award bounty locally in Solo or when local player's forces were in sight/combat range
+        if (!IsOnlineMultiplayer || FogProjector.IsVisible(ship.transform.position))
+        {
+            ResourceManager.Instance?.AddResource("gold", 90);
+            ResourceManager.Instance?.AddResource("eisen", 30);
+            FloatingCombatText.Spawn(ship.transform.position + Vector3.up * 0.9f, "+90 Gold  +30 Eisen!", UITheme.TextGold);
+            NotificationManager.Instance?.NotifyAt(
+                "warlord_ship_sunk_" + ship.netId,
+                $"Kriegsschiff von {GetNameForActor(ship.ownerActorNumber)} versenkt! +90 Gold, +30 Eisen!",
+                ship.transform.position,
+                5f,
+                NotificationType.Success);
+        }
     }
 
-    private int AllocId() => WarlordActor * 100000 + (++aiNetSeq);
+    private int AllocId() => actorNumber * 100000 + (++aiNetSeq);
 
-    private void Setup(int islandIndex)
+    private void PickSignatureMods()
     {
-        if (IslandManager.Instance == null || BuildingManager.Instance == null) return;
-        homeIslandIndex = islandIndex;
-        homeIslandPos = IslandManager.Instance.GetIslandPosition(homeIslandIndex);
-
-        // Pick randomized signature weapon paths so every Solo match feels fresh!
         WeaponMod[] spears  = { WeaponMod.Spear_Halberd, WeaponMod.Spear_Venom, WeaponMod.Spear_Phalanx };
         WeaponMod[] shields = { WeaponMod.Shield_Thorns, WeaponMod.Shield_Fortress, WeaponMod.Shield_Ember };
         WeaponMod[] swords  = { WeaponMod.Sword_Flame, WeaponMod.Sword_Bleed, WeaponMod.Sword_Storm };
@@ -144,56 +256,86 @@ public class IslandWarlordAI : MonoBehaviour
         modShield = shields[Random.Range(0, shields.Length)];
         modSword  = swords[Random.Range(0, swords.Length)];
         modBow    = bows[Random.Range(0, bows.Length)];
+    }
 
-        // Spawn Main Warehouse + initial Woodcutter + 3 living AI guards!
-        BuildingManager.Instance.SpawnMainWarehouse(homeIslandPos, false, WarlordActor);
-        TryBuildStructure("Holzhütte", new Vector2(0f, 4f));
+    private void Setup(int actor, string displayName, int islandIndex, int slot)
+    {
+        if (IslandManager.Instance == null || BuildingManager.Instance == null) return;
+        actorNumber = actor;
+        warlordName = displayName;
+        homeIslandIndex = islandIndex;
+        homeIslandPos = IslandManager.Instance.GetIslandPosition(homeIslandIndex);
+        PickSignatureMods();
 
-        SpawnAISoldier(SoldierType.Spear, WeaponMaterial.Stone, homeIslandPos + new Vector2(-3.5f, -2.5f), false);
-        SpawnAISoldier(SoldierType.Sword, WeaponMaterial.Stone, homeIslandPos + new Vector2( 3.5f, -2.5f), false);
-        SpawnAISoldier(SoldierType.Bow,   WeaponMaterial.Stone, homeIslandPos + new Vector2( 0.0f, -4.2f), false);
+        // Stagger timers slightly across multiple AI warlords so raids don't all hit on the exact same second
+        buildTimer = 16f + slot * 7f;
+        recruitTimer = 22f + slot * 6f;
+        raidTimer = 135f + slot * 42f;
+
+        TryBuildStructure("Holzhütte", new Vector2(0f, 4.5f));
+
+        SpawnAISoldier(SoldierType.Spear, WeaponMaterial.Stone, homeIslandPos + new Vector2(-3.5f, -3.0f), false);
+        SpawnAISoldier(SoldierType.Sword, WeaponMaterial.Stone, homeIslandPos + new Vector2( 3.5f, -3.0f), false);
+        SpawnAISoldier(SoldierType.Bow,   WeaponMaterial.Stone, homeIslandPos + new Vector2( 0.0f, -4.5f), false);
+
+        initialized = true;
+    }
+
+    private void AdoptExistingEntities(int actor, string displayName, int islandIndex, int slot)
+    {
+        if (IslandManager.Instance == null) return;
+        actorNumber = actor;
+        warlordName = displayName;
+        homeIslandIndex = islandIndex;
+        homeIslandPos = IslandManager.Instance.GetIslandPosition(homeIslandIndex);
+        PickSignatureMods();
+        aiNetSeq = 5000 + Random.Range(100, 900);
+        buildStage = CountAIBuildings();
+        raidTimer = 95f + slot * 35f;
+
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (s != null && !s.IsDead && s.ownerActorNumber == actorNumber)
+            {
+                s.isLocalAI = true;
+                garrison.Add(s);
+                if (s.weaponMod != WeaponMod.None) currentWeaponTier = Mathf.Max(currentWeaponTier, s.weaponModTier);
+            }
+        }
+        for (int i = 0; i < Ship.ActiveShips.Count; i++)
+        {
+            Ship sh = Ship.ActiveShips[i];
+            if (sh != null && sh.currentHP > 0 && sh.ownerActorNumber == actorNumber)
+            {
+                sh.isLocalAI = true;
+                raiderShip = sh;
+            }
+        }
 
         initialized = true;
     }
 
     private void Update()
     {
-        if (!initialized || Voyage.Loading) return;
+        if (!initialized || Voyage.Loading || !HasAISimulationAuthority) return;
         if (GameManager.Instance != null && GameManager.Instance.IsMatchEnded) return;
         if (!HasLivingWarehouse()) return;
 
         int day = DayNightManager.Instance != null ? DayNightManager.Instance.currentDay : 1;
 
-        // 1. Progressive Weapon Forge Tier Evolution (Stufe I @ Tag 2, Stufe II @ Tag 4, Stufe III @ Tag 6!)
+        // 1. Progressive Weapon Forge Tier Evolution (Stufe I @ Tag 2, Stufe II @ Tag 4, Stufe III @ Tag 6)
         int desiredTier = day >= 6 ? 3 : (day >= 4 ? 2 : (day >= 2 ? 1 : 0));
         if (desiredTier > currentWeaponTier)
         {
             currentWeaponTier = desiredTier;
             UpgradeAllGarrisonMods();
             if (currentWeaponTier == 1)
-            {
-                NotificationManager.Instance?.Notify(
-                    "ai_forge_1",
-                    $"{WarlordName} hat seine Waffenschmiede auf Stufe I ausgebaut!",
-                    6f,
-                    NotificationType.Warning);
-            }
+                NotificationManager.Instance?.Notify($"ai_forge_1_{actorNumber}", $"{warlordName} hat seine Waffenschmiede auf Stufe I ausgebaut!", 6f, NotificationType.Warning);
             else if (currentWeaponTier == 2)
-            {
-                NotificationManager.Instance?.Notify(
-                    "ai_forge_2",
-                    $"Achtung: {WarlordName} rüstet seine Truppen auf Stufe II auf!",
-                    6f,
-                    NotificationType.Combat);
-            }
+                NotificationManager.Instance?.Notify($"ai_forge_2_{actorNumber}", $"Achtung: {warlordName} rüstet seine Truppen auf Stufe II auf!", 6f, NotificationType.Combat);
             else if (currentWeaponTier >= 3)
-            {
-                NotificationManager.Instance?.Notify(
-                    "ai_forge_3",
-                    $"Gefahr! {WarlordName} entfesselt legendäre Stufe-III-Krieger!",
-                    6f,
-                    NotificationType.Combat);
-            }
+                NotificationManager.Instance?.Notify($"ai_forge_3_{actorNumber}", $"Gefahr! {warlordName} entfesselt legendäre Stufe-III-Krieger!", 6f, NotificationType.Combat);
         }
 
         // 2. Organic Enemy Base Construction
@@ -204,7 +346,7 @@ public class IslandWarlordAI : MonoBehaviour
             AdvanceBaseConstruction(day);
         }
 
-        // 3. Garrison Reinforcement (maintains fair defense proportional to day)
+        // 3. Garrison Reinforcement
         recruitTimer -= Time.deltaTime;
         if (recruitTimer <= 0f)
         {
@@ -224,7 +366,7 @@ public class IslandWarlordAI : MonoBehaviour
         raidTimer -= Time.deltaTime;
         if (raidTimer <= 0f)
         {
-            raidTimer = Mathf.Clamp(155f - day * 10f, 88f, 155f);
+            raidTimer = Mathf.Clamp(155f - day * 10f, 90f, 155f);
             LaunchAmphibiousRaid(day);
         }
 
@@ -235,7 +377,7 @@ public class IslandWarlordAI : MonoBehaviour
             UpdateRaiderShipLogic(day);
         }
 
-        // 5. Mid-Game Expansion: Colonize a neutral island on Day 5+!
+        // 5. Mid-Game Expansion: Colonize an unclaimed neutral island on Day 5+
         if (!colonizedSecondIsland && day >= 5)
         {
             colonizedSecondIsland = true;
@@ -271,29 +413,65 @@ public class IslandWarlordAI : MonoBehaviour
         PruneDead(activeRaiders);
         if (activeRaiders.Count >= 5) return;
 
-        // Ensure Warlord has a Raider Warship ready
-        if (raiderShip == null)
+        if (raiderShip == null || raiderShip.currentHP <= 0)
         {
             raiderShip = SpawnAIWarship();
             if (raiderShip == null) return;
         }
 
-        // Pick a safe coastal water tile & adjacent beach tile on the player's home island!
-        Vector2 playerHome = GameManager.Instance != null ? GameManager.Instance.LocalHomeIslandPos : Vector2.zero;
-        if (!FindLandingPairNearIsland(playerHome, out raiderLandingWater, out raiderLandingBeach))
+        // Pick a real living opponent island (human player preferred in MP, or any rival warehouse!)
+        if (!TryPickRaidTargetIsland(out Vector2 targetCenter, out bool isLocalPlayersIsland))
             return;
 
-        raiderShipHeadingToPlayer = true;
+        if (!FindLandingPairNearIsland(targetCenter, out Vector2 waterTile, out Vector2 beachTile))
+            return;
+
+        // Verify a valid sea path actually exists before committing & alerting!
+        var testPath = BuildingManager.FindWaterPath(raiderShip.transform.position, waterTile, 60000);
+        if (testPath == null || testPath.Count == 0)
+            return;
+
+        raiderTargetCenter = targetCenter;
+        raiderLandingWater = waterTile;
+        raiderLandingBeach = beachTile;
+        raiderShipHeadingToTarget = true;
         raiderShip.MoveTo(new Vector3(raiderLandingWater.x, raiderLandingWater.y, raiderShip.transform.position.z));
         raidsLaunched++;
 
-        NotificationManager.Instance?.NotifyAt(
-            "warlord_raid_incoming",
-            $"Korsaren-Alarm! {WarlordName} schickt ein Kriegsschiff Richtung deiner Küste!",
-            raiderLandingBeach,
-            8f,
-            NotificationType.Combat);
-        Player_UI.Instance?.TriggerMinimapPing(raiderLandingBeach, UITheme.AccentRedHi);
+        if (isLocalPlayersIsland)
+        {
+            NotificationManager.Instance?.NotifyAt(
+                "warlord_raid_incoming_" + actorNumber,
+                $"Korsaren-Alarm! {warlordName} schickt ein Kriegsschiff Richtung deiner Küste!",
+                raiderLandingBeach,
+                8f,
+                NotificationType.Combat);
+            Player_UI.Instance?.TriggerMinimapPing(raiderLandingBeach, UITheme.AccentRedHi);
+        }
+    }
+
+    private bool TryPickRaidTargetIsland(out Vector2 targetCenter, out bool isLocalPlayersIsland)
+    {
+        targetCenter = Vector2.zero;
+        isLocalPlayersIsland = false;
+        if (WarehouseManager.Instance == null) return false;
+
+        List<Warehouse> humanTargets = new List<Warehouse>();
+        List<Warehouse> anyTargets = new List<Warehouse>();
+        foreach (var w in WarehouseManager.Instance.GetAllWarehouses())
+        {
+            if (w == null || w.ownerActorNumber == actorNumber) continue;
+            anyTargets.Add(w);
+            if (!IsWarlordActor(w.ownerActorNumber)) humanTargets.Add(w);
+        }
+
+        List<Warehouse> pool = humanTargets.Count > 0 ? humanTargets : anyTargets;
+        if (pool.Count == 0) return false;
+
+        Warehouse chosen = pool[Random.Range(0, pool.Count)];
+        targetCenter = chosen.transform.position;
+        isLocalPlayersIsland = chosen.isLocal;
+        return true;
     }
 
     private void UpdateRaiderShipLogic(int day)
@@ -301,23 +479,21 @@ public class IslandWarlordAI : MonoBehaviour
         if (raiderShip == null || raiderShip.currentHP <= 0)
         {
             raiderShip = null;
-            raiderShipHeadingToPlayer = false;
+            raiderShipHeadingToTarget = false;
             return;
         }
 
-        if (!raiderShipHeadingToPlayer) return;
+        if (!raiderShipHeadingToTarget) return;
 
         float dist = Vector2.Distance(raiderShip.transform.position, raiderLandingWater);
         if (dist <= 6.5f || !raiderShip.Underway)
         {
-            raiderShipHeadingToPlayer = false;
+            raiderShipHeadingToTarget = false;
 
-            // Only disembark if we actually reached within striking range of the player's coast!
-            if (dist <= 12f)
+            if (dist <= 13f)
             {
                 int count = Mathf.Clamp(2 + raidsLaunched + (day >= 5 ? 1 : 0), 3, 6);
                 WeaponMaterial mat = day >= 5 ? WeaponMaterial.Iron : (day >= 3 ? WeaponMaterial.Gold : WeaponMaterial.Stone);
-                Vector2 playerHome = GameManager.Instance != null ? GameManager.Instance.LocalHomeIslandPos : Vector2.zero;
 
                 for (int i = 0; i < count; i++)
                 {
@@ -327,23 +503,28 @@ public class IslandWarlordAI : MonoBehaviour
                     if (raider != null)
                     {
                         raider.stance = SoldierStance.Aggressive;
-                        raider.IssueAttackMoveOrder(playerHome);
+                        raider.IssueAttackMoveOrder(raiderTargetCenter);
                     }
                 }
 
                 raidWaveActive = true;
                 CombatVFX.SpawnWaterSplash(raiderShip.transform.position, 1.4f);
-                NotificationManager.Instance?.NotifyAt(
-                    "warlord_landed",
-                    $"{count} Korsaren-Krieger sind an deiner Küste gelandet! Verteidige deine Insel!",
-                    raiderLandingBeach,
-                    8f,
-                    NotificationType.Combat);
-                Player_UI.Instance?.TriggerMinimapPing(raiderLandingBeach, UITheme.AccentRedHi);
 
-                // Ship patrols slightly offshore after dropping raiders
-                Vector2 standoff = raiderLandingWater + (raiderLandingWater - playerHome).normalized * 7f;
-                Vector2Int safeW = BuildingManager.FindNearestWaterCell(BuildingManager.ToGrid(standoff), 20);
+                bool hitLocal = GameManager.Instance != null && Vector2.Distance(raiderTargetCenter, GameManager.Instance.LocalHomeIslandPos) < 28f;
+                if (hitLocal)
+                {
+                    NotificationManager.Instance?.NotifyAt(
+                        "warlord_landed_" + actorNumber,
+                        $"{count} Krieger von {warlordName} sind an deiner Küste gelandet!",
+                        raiderLandingBeach,
+                        8f,
+                        NotificationType.Combat);
+                    Player_UI.Instance?.TriggerMinimapPing(raiderLandingBeach, UITheme.AccentRedHi);
+                }
+
+                // Patrol slightly offshore after disembarking raiders
+                Vector2 standoff = raiderLandingWater + (raiderLandingWater - raiderTargetCenter).normalized * 7f;
+                Vector2Int safeW = FindOpenWaterCell(BuildingManager.ToGrid(standoff), 18);
                 if (BuildingManager.IsNavigableWater(safeW))
                     raiderShip.MoveTo(new Vector3(safeW.x, safeW.y, raiderShip.transform.position.z));
             }
@@ -358,22 +539,24 @@ public class IslandWarlordAI : MonoBehaviour
                              ?? Resources.Load<BuildingData>("BuildingData/SmallShip");
         if (shipData == null) return null;
 
-        Vector2Int shoreWater = BuildingManager.FindNearestWaterCell(BuildingManager.ToGrid(homeIslandPos), 55);
+        Vector2Int shoreWater = FindOpenWaterCell(BuildingManager.ToGrid(homeIslandPos), 60);
         if (!BuildingManager.IsNavigableWater(shoreWater)) return null;
 
+        int shipId = AllocId();
+        Vector2 pos = new Vector2(shoreWater.x, shoreWater.y);
         BuildingInstance bi = BuildingManager.Instance.SpawnBuilding(
-            shipData,
-            new Vector2(shoreWater.x, shoreWater.y),
-            false, 0, -1, -1, WarlordActor, AllocId(), true);
+            shipData, pos, false, 0, -1, -1, actorNumber, shipId, true);
 
         if (bi == null) return null;
+        BroadcastAIBuilding(shipData.buildingName, pos, bi.FootprintWidth, bi.FootprintHeight, shipId);
+
         Ship ship = bi.GetComponent<Ship>();
         if (ship != null)
         {
             ship.isLocal = false;
             ship.isLocalAI = true;
-            ship.ownerActorNumber = WarlordActor;
-            ship.HasLeftDock = true; // Never trap AI dock tiles
+            ship.ownerActorNumber = actorNumber;
+            ship.HasLeftDock = true;
             BuildingManager.UnregisterOccupancy(ship.transform.position, bi.FootprintWidth, bi.FootprintHeight);
         }
         return ship;
@@ -382,14 +565,12 @@ public class IslandWarlordAI : MonoBehaviour
     private void TryColonizeOutpostIsland()
     {
         if (IslandManager.Instance == null || BuildingManager.Instance == null) return;
-        int playerIdx = GameManager.Instance != null ? GameManager.Instance.LocalIslandIndex : 0;
         int count = IslandManager.Instance.IslandCount;
 
         for (int i = 0; i < count; i++)
         {
-            if (i == playerIdx || i == homeIslandIndex) continue;
+            if (i == homeIslandIndex) continue;
             Vector2 pos = IslandManager.Instance.GetIslandPosition(i);
-            // Skip islands that already have a warehouse
             bool taken = false;
             if (WarehouseManager.Instance != null)
             {
@@ -404,19 +585,25 @@ public class IslandWarlordAI : MonoBehaviour
             Vector2 whPos = FindSafeLand(pos, 3, 3, avoidResources: true);
             if (colonyWh != null && IslandManager.IsLand(whPos))
             {
-                BuildingManager.Instance.SpawnBuilding(colonyWh, whPos, false, 0, -1, -1, WarlordActor, AllocId(), true);
+                int whId = AllocId();
+                var whBi = BuildingManager.Instance.SpawnBuilding(colonyWh, whPos, false, 0, -1, -1, actorNumber, whId, true);
+                if (whBi != null) BroadcastAIBuilding(colonyWh.buildingName, whPos, whBi.FootprintWidth, whBi.FootprintHeight, whId);
+
                 BuildingData tower = Resources.Load<BuildingData>("BuildingData/Turm");
                 if (tower != null)
                 {
                     Vector2 tPos = FindSafeLand(whPos + new Vector2(3.5f, -3f));
-                    BuildingManager.Instance.SpawnBuilding(tower, tPos, false, 0, -1, -1, WarlordActor, AllocId(), true);
+                    int tId = AllocId();
+                    var tBi = BuildingManager.Instance.SpawnBuilding(tower, tPos, false, 0, -1, -1, actorNumber, tId, true);
+                    if (tBi != null) BroadcastAIBuilding(tower.buildingName, tPos, tBi.FootprintWidth, tBi.FootprintHeight, tId);
                 }
+
                 SpawnAISoldier(SoldierType.Shield, WeaponMaterial.Gold, whPos + new Vector2(-3f, -2f), false);
                 SpawnAISoldier(SoldierType.Bow, WeaponMaterial.Gold, whPos + new Vector2(3f, 2f), false);
 
                 NotificationManager.Instance?.Notify(
-                    "warlord_colony",
-                    $"{WarlordName} hat einen Außenposten auf einer fernen Insel errichtet!",
+                    "warlord_colony_" + actorNumber,
+                    $"{warlordName} hat einen Außenposten auf einer fernen Insel errichtet!",
                     8f,
                     NotificationType.Warning);
                 return;
@@ -433,7 +620,17 @@ public class IslandWarlordAI : MonoBehaviour
 
         Vector2 pos = FindSafeLand(homeIslandPos + offsetFromHome, data.width, data.height);
         if (!IslandManager.IsLand(pos) || BuildingManager.IsOccupied(pos)) return;
-        BuildingManager.Instance.SpawnBuilding(data, pos, false, 0, -1, -1, WarlordActor, AllocId(), true);
+
+        int id = AllocId();
+        var bi = BuildingManager.Instance.SpawnBuilding(data, pos, false, 0, -1, -1, actorNumber, id, true);
+        if (bi != null) BroadcastAIBuilding(data.buildingName, pos, bi.FootprintWidth, bi.FootprintHeight, id);
+    }
+
+    private void BroadcastAIBuilding(string bName, Vector2 pos, int w, int h, int netId)
+    {
+        if (!IsOnlineMultiplayer || !PhotonNetwork.IsMasterClient) return;
+        NetEvents.RaiseReliable(NetEvents.BuildingSpawn, new object[] { bName, pos, 0, w, h, actorNumber, netId, false });
+        NetEvents.RaiseReliable(NetEvents.ConstructionPhase, new object[] { netId, true });
     }
 
     private Soldier SpawnAISoldier(SoldierType type, WeaponMaterial mat, Vector2 preferredPos, bool isRaider)
@@ -442,32 +639,42 @@ public class IslandWarlordAI : MonoBehaviour
         Vector2 safe = FindSafeLand(preferredPos);
         WeaponMod mod = GetWarlordModFor(type);
         int tier = Mathf.Max(1, currentWeaponTier);
+        int sid = AllocId();
 
         Soldier s = GameManager.Instance.SpawnSoldierFromNetwork(
-            AllocId(), type, mat, WarlordActor, new Vector3(safe.x, safe.y, 0f), mod, tier);
+            sid, type, mat, actorNumber, new Vector3(safe.x, safe.y, 0f), mod, tier);
         if (s != null)
         {
             s.isLocalAI = true;
             s.stance = isRaider ? SoldierStance.Aggressive : SoldierStance.Defensive;
             if (isRaider) activeRaiders.Add(s);
             else garrison.Add(s);
+
+            if (IsOnlineMultiplayer && PhotonNetwork.IsMasterClient)
+            {
+                NetEvents.RaiseReliable(NetEvents.SoldierSpawn, new object[]
+                {
+                    sid, (int)type, (int)mat, actorNumber, safe.x, safe.y, (int)mod, tier
+                });
+            }
         }
         return s;
     }
 
     private void UpgradeAllGarrisonMods()
     {
+        bool broadcast = IsOnlineMultiplayer && PhotonNetwork.IsMasterClient;
         PruneDead(garrison);
         for (int i = 0; i < garrison.Count; i++)
         {
             Soldier s = garrison[i];
-            s.ApplyWeaponMod(GetWarlordModFor(s.soldierType), currentWeaponTier, broadcast: false);
+            s.ApplyWeaponMod(GetWarlordModFor(s.soldierType), currentWeaponTier, broadcast: broadcast);
         }
         PruneDead(activeRaiders);
         for (int i = 0; i < activeRaiders.Count; i++)
         {
             Soldier s = activeRaiders[i];
-            s.ApplyWeaponMod(GetWarlordModFor(s.soldierType), currentWeaponTier, broadcast: false);
+            s.ApplyWeaponMod(GetWarlordModFor(s.soldierType), currentWeaponTier, broadcast: broadcast);
         }
     }
 
@@ -499,7 +706,7 @@ public class IslandWarlordAI : MonoBehaviour
     {
         if (WarehouseManager.Instance == null) return false;
         foreach (var w in WarehouseManager.Instance.GetAllWarehouses())
-            if (w != null && w.ownerActorNumber == WarlordActor) return true;
+            if (w != null && w.ownerActorNumber == actorNumber) return true;
         return false;
     }
 
@@ -508,7 +715,7 @@ public class IslandWarlordAI : MonoBehaviour
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
             var b = BuildingInstance.AllBuildings[i];
-            if (b != null && b.ownerActorNumber == WarlordActor && b.currentHP > 0 && b.data != null && b.data.isBarracks == isBarracks)
+            if (b != null && b.ownerActorNumber == actorNumber && b.currentHP > 0 && b.data != null && b.data.isBarracks == isBarracks)
                 return true;
         }
         return false;
@@ -520,7 +727,7 @@ public class IslandWarlordAI : MonoBehaviour
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
             var b = BuildingInstance.AllBuildings[i];
-            if (b != null && b.ownerActorNumber == WarlordActor && b.currentHP > 0) c++;
+            if (b != null && b.ownerActorNumber == actorNumber && b.currentHP > 0) c++;
         }
         return c;
     }
@@ -529,6 +736,32 @@ public class IslandWarlordAI : MonoBehaviour
     {
         for (int i = list.Count - 1; i >= 0; i--)
             if (list[i] == null || list[i].IsDead) list.RemoveAt(i);
+    }
+
+    private static Vector2Int FindOpenWaterCell(Vector2Int origin, int maxRadius)
+    {
+        Vector2Int nearest = BuildingManager.FindNearestWaterCell(origin, maxRadius);
+        if (!BuildingManager.IsNavigableWater(nearest)) return nearest;
+
+        // Step 1-2 tiles into open water so 2x3 Warships never spawn wedged against the beach!
+        for (int r = 1; r <= 6; r++)
+        {
+            for (int dx = -r; dx <= r; dx++)
+            for (int dy = -r; dy <= r; dy++)
+            {
+                if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
+                Vector2Int c = nearest + new Vector2Int(dx, dy);
+                if (BuildingManager.IsNavigableWater(c) &&
+                    BuildingManager.IsNavigableWater(c + Vector2Int.right) &&
+                    BuildingManager.IsNavigableWater(c + Vector2Int.left) &&
+                    BuildingManager.IsNavigableWater(c + Vector2Int.up) &&
+                    BuildingManager.IsNavigableWater(c + Vector2Int.down))
+                {
+                    return c;
+                }
+            }
+        }
+        return nearest;
     }
 
     private static Vector2 FindSafeLand(Vector2 preferred, int w = 1, int h = 1, bool avoidResources = false)
@@ -568,15 +801,14 @@ public class IslandWarlordAI : MonoBehaviour
         waterTile = islandCenter;
         beachTile = islandCenter;
 
-        // Pick a random coastal direction around the player's island and walk outward to the beach + navigable water
-        for (int attempt = 0; attempt < 16; attempt++)
+        for (int attempt = 0; attempt < 20; attempt++)
         {
             float ang = Random.Range(0f, Mathf.PI * 2f);
             Vector2 dir = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang));
             Vector2Int lastLand = BuildingManager.ToGrid(islandCenter);
             bool foundBeach = false;
 
-            for (int step = 2; step <= 42; step++)
+            for (int step = 2; step <= 44; step++)
             {
                 Vector2Int cell = BuildingManager.ToGrid(islandCenter + dir * step);
                 if (IslandManager.IsLand(cell) && !IslandManager.IsTerrainBlocked(cell) && !BuildingManager.IsOccupied(cell))

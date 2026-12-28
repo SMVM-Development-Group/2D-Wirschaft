@@ -348,7 +348,7 @@ public class Ship : MonoBehaviour
 
     internal void CollectMovement(MovementBatch moving, MovementBatch stopped)
     {
-        if (!isLocal || isSinking || netId <= 0 || (!isMoving && !pendingStopSync)) return;
+        if ((!isLocal && !isLocalAI) || isSinking || netId <= 0 || (!isMoving && !pendingStopSync)) return;
         MovementBatch batch = isMoving ? moving : stopped;
         batch.Add(netId, transform.position, transform.rotation.eulerAngles.z);
         pendingStopSync = false;

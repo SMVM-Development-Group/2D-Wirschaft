@@ -47,6 +47,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
     internal bool hidden;
     internal int selectedMaxPlayers = DefaultMaxPlayers;
     internal string selectedWorldSize = "Standard";
+    internal int selectedAICount = 0;
 
     private bool isJoiningOrCreating;
     private bool pendingOfflineSolo;
@@ -386,6 +387,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
                 { LobbySettingsKeys.StartGold, 500 },
                 { LobbySettingsKeys.StartTimber, 100 },
                 { LobbySettingsKeys.ResourceAbundance, "Normal" },
+                { LobbySettingsKeys.AICount, Mathf.Clamp(selectedAICount, 0, 3) },
                 { LobbySettingsKeys.DebugMode, false },
                 { LobbySettingsKeys.GameStarted, false }
             },
@@ -394,6 +396,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
                 LobbySettingsKeys.DisplayName,
                 LobbySettingsKeys.CaptainName,
                 LobbySettingsKeys.WorldSize,
+                LobbySettingsKeys.AICount,
                 LobbySettingsKeys.GameStarted
             }
         };
@@ -501,10 +504,11 @@ public class MainMenu : MonoBehaviourPunCallbacks
                 { LobbySettingsKeys.StartGold, 500 },
                 { LobbySettingsKeys.StartTimber, 100 },
                 { LobbySettingsKeys.ResourceAbundance, "Normal" },
+                { LobbySettingsKeys.AICount, 1 },
                 { LobbySettingsKeys.DebugMode, false },
                 { LobbySettingsKeys.GameStarted, true },
                 { LobbySettingsKeys.InitialPlayerCount, 2 },
-                { LobbySettingsKeys.IslandAssignments, "1:0" },
+                { LobbySettingsKeys.IslandAssignments, "1:0,99:1" },
                 { LobbySettingsKeys.GameStartTime, PhotonNetwork.Time }
             }
         };
