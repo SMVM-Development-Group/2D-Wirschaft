@@ -44,6 +44,8 @@ public class ShipCargoUI : MonoBehaviour
     private Button btnAutoBoardToggle;
     private TextMeshProUGUI txtAutoBoardToggle;
     private Button btnSail;
+    private Button btnExplore;
+    private TextMeshProUGUI txtExplore;
 
     // Sub-modal for choosing Soldier Type or Material to load
     private GameObject subModalRoot;
@@ -365,7 +367,7 @@ public class ShipCargoUI : MonoBehaviour
         UITheme.CreateButton(loadRow, "LoadBuilderBtn", "+ Bauarbeiter", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 12.5f, OnLoadBuilderClicked);
         UITheme.CreateButton(loadRow, "LoadMatBtn", "+ Material", UITheme.ButtonGold, UITheme.BorderGold, 12.5f, OpenLoadMaterialModal);
 
-        // Action Row (Sail + Unload All)
+        // Sailing and cargo actions
         RectTransform actRow = UITheme.CreateRect("ActionRow", ctrlGroup);
         actRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 42f;
         HorizontalLayoutGroup ahlg = actRow.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -375,7 +377,14 @@ public class ShipCargoUI : MonoBehaviour
         ahlg.childForceExpandWidth = true;
 
         btnSail = UITheme.CreateButton(actRow, "SailBtn", "SEGELN", UITheme.AccentBlue, UITheme.BorderGold, 14.5f, OnSailClicked);
-        UITheme.CreateButton(actRow, "UnloadAllBtn", "ALLES AUSLADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 13.5f, OnUnloadAllClicked);
+        btnExplore = UITheme.CreateButton(actRow, "ExploreBtn", "ERKUNDEN", UITheme.ButtonNeutral, UITheme.BorderGold, 13f, () =>
+        {
+            if (currentShip == null) return;
+            currentShip.ToggleExploration();
+            RefreshHeaderStatsOnly();
+        });
+        txtExplore = btnExplore.GetComponentInChildren<TextMeshProUGUI>();
+        UITheme.CreateButton(actRow, "UnloadAllBtn", "ALLES AUSLADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 11.5f, OnUnloadAllClicked);
 
         panelRoot.gameObject.SetActive(false);
         BuildSubModal(modalParent);
@@ -509,6 +518,11 @@ public class ShipCargoUI : MonoBehaviour
         {
             bool canSail = built && currentShip.HasCrew();
             btnSail.interactable = canSail;
+            bool exploring = currentShip.IsExploring;
+            btnExplore.interactable = canSail || exploring;
+            txtExplore.text = exploring ? "STOPP" : "ERKUNDEN";
+            UITheme.SetButtonBaseColor(btnExplore, exploring ? UITheme.ButtonGold :
+                canSail ? UITheme.ButtonNeutral : UITheme.ButtonDisabled);
             UITheme.SetButtonBaseColor(btnSail, canSail ? UITheme.AccentBlue : UITheme.ButtonDisabled);
         }
 
