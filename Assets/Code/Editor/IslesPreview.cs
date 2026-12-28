@@ -42,7 +42,13 @@ public static class IslesPreview
         var rt=new RenderTexture(1120,700,24);
         camera.targetTexture=rt;
         var proxies=(System.Collections.IDictionary)typeof(IslesView).GetField("proxies",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(test);
-        foreach(var p in proxies.Values)p.GetType().GetMethod("Tick").Invoke(p,new object[]{test});
+        foreach(var p in proxies.Values){
+            p.GetType().GetMethod("Tick").Invoke(p,new object[]{test});
+            if((string)p.GetType().GetField("id").GetValue(p)=="SmallShip")
+                p.GetType().GetMethod("SetWake",BindingFlags.NonPublic|BindingFlags.Instance).Invoke(p,new object[]{1f,1f});
+        }
+        var plinth=GameObject.Find("Island display/Turm/Foundation").GetComponent<Renderer>();
+        if(Mathf.Abs(plinth.bounds.size.x-1.88f)>.01f)throw new System.Exception("Tower foundation mismatch");
         var sun=GameObject.Find("Sun").GetComponent<Light>();
         sun.transform.rotation=Quaternion.Euler(42,46,0);
         camera.Render();
@@ -57,10 +63,37 @@ public static class IslesPreview
         foreach(var m in Object.FindObjectsByType<MeshRenderer>())
             if(m.sharedMaterial&&m.sharedMaterial.shader.name=="Isles/Coast")m.sharedMaterial.SetFloat("_Night",1);
         Run("Refresh",Vector2.zero,im,1f);
+        foreach(var p in proxies.Values)p.GetType().GetMethod("Tick").Invoke(p,new object[]{test});
         camera.Render();RenderTexture.active=rt;
         tex.ReadPixels(new Rect(0,0,rt.width,rt.height),0,0);tex.Apply();
         File.WriteAllBytes("Night.png",tex.EncodeToPNG());
         RenderTexture.active=null;camera.targetTexture=null;
+        var cell=new Vector2(-4,-3);
+        var nodes=(Dictionary<Vector2,ResourceType>)typeof(IslandManager).GetField("resourceNodes",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null);
+        var surface=GameObject.Find("Island display/Shore").GetComponent<MeshCollider>();
+        float Ground(){
+            Run("Landscape",Vector2.zero,im);
+            if(!surface.Raycast(new Ray(new Vector3(cell.x,5,cell.y),Vector3.down),out var hit,10))throw new System.Exception("Missing terrain collider");
+            return hit.point.y;
+        }
+        float low=Ground();
+        nodes.Add(cell,ResourceType.Iron);
+        IslandManager.SetResourceNodeHidden(cell,true);
+        IslandManager.SetResourceNodeHidden(cell,false);
+        float high=Ground();
+        IslandManager.SetResourceNodeHidden(cell,true);
+        float hidden=Ground();
+        IslandManager.SetResourceNodeHidden(cell,false);
+        float restored=Ground();
+        IslandManager.RemoveResourceNodeAt(cell);
+        float removed=Ground();
+        if(Mathf.Abs(high-low-1.15f)>.01f||Mathf.Abs(hidden-low)>.01f||Mathf.Abs(restored-high)>.01f||Mathf.Abs(removed-low)>.01f)
+            throw new System.Exception("Resource terrain out of sync");
+        float before=surface.bounds.size.x;
+        camera.orthographicSize=32;
+        Ground();
+        if(surface.bounds.size.x<=before)throw new System.Exception("Zoom did not expand terrain");
+        Debug.Log("ISLES resource terrain hide/restore/remove and zoom collider OK");
         Run("Close");
         for(int i=0;i<10;i++){
             Run("Open",cam,1+i%3);

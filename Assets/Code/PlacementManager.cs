@@ -48,6 +48,7 @@ public class PlacementManager : MonoBehaviour
     private Vector2Int pierDragEnd;
     private readonly List<GameObject> pierPreviewPool = new List<GameObject>();
     internal IReadOnlyList<GameObject> PierPreviews => pierPreviewPool;
+    internal bool ValidPierPreview(Vector2Int cell) => validSet.Contains(cell);
     private Material pierValidMat;
     private Material pierInvalidMat;
 
@@ -844,6 +845,7 @@ public class PlacementManager : MonoBehaviour
 
     private void HidePierPreview()
     {
+        validSet.Clear();
         for (int i = 0; i < pierPreviewPool.Count; i++)
         {
             if (pierPreviewPool[i] != null) pierPreviewPool[i].SetActive(false);

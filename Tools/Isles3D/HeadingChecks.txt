@@ -1,0 +1,41 @@
+ISLES SETTINGS OK
+ISLES MATCH 0 buildings 3 memory 330314055
+ISLES MATCH 1 buildings 3 memory 377022812
+ISLES orbit OK
+ISLES crossing OK Weizenfeld
+ISLES crossing OK Laubbaum
+ISLES crossing OK Steinhaufen
+ISLES crossing OK Obstbaum
+ISLES crossing OK Kuehe
+ISLES crossing OK Felsen_Eisen
+ISLES actions OK Worker
+ISLES heading OK Worker
+ISLES actions OK Villager
+ISLES heading OK Villager
+ISLES actions OK Spearman
+ISLES heading OK Spearman
+ISLES actions OK Swordsman
+ISLES heading OK Swordsman
+ISLES actions OK Shieldbearer
+ISLES heading OK Shieldbearer
+ISLES actions OK Archer
+ISLES heading OK Archer
+ISLES MATCH 2 buildings 3 memory 506966187
+ISLES MATCH 3 buildings 3 memory 518907139
+ISLES MATCH 4 buildings 3 memory 508742727
+ISLES MATCH 5 buildings 3 memory 520528245
+ISLES MATCH 6 buildings 3 memory 509105913
+ISLES MATCH 7 buildings 3 memory 518307081
+ISLES MATCH 8 buildings 3 memory 509182237
+ISLES MATCH 9 buildings 3 memory 519423653
+ISLES MATCH 10 buildings 3 memory 509259193
+ISLES MATCH 11 buildings 3 memory 520813786
+ISLES MATCH 12 buildings 3 memory 509458231
+ISLES MATCH 13 buildings 3 memory 518731837
+ISLES MATCH 14 buildings 3 memory 509335919
+ISLES MATCH 15 buildings 3 memory 519795277
+ISLES MATCH 16 buildings 3 memory 509633847
+ISLES MATCH 17 buildings 3 memory 520930821
+ISLES MATCH 18 buildings 3 memory 509710151
+ISLES MATCH 19 buildings 3 memory 518913245
+ISLES MATCH 20 buildings 3 memory 509786959

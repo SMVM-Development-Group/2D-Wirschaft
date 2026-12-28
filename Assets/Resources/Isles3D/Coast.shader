@@ -13,12 +13,13 @@ HLSLPROGRAM
 struct V {float4 pos:SV_POSITION; float3 w:TEXCOORD0; float3 n:TEXCOORD1; float4 tint:COLOR;};
 float4 _Lanterns[12];
 int _LampCount;
-float _Sea,_Night,_Detail;
+float _Sea,_Night,_Detail,_Speed;
 float4 _Region;
 sampler2D _Vision;
 V vert(float3 pos:POSITION,float3 n:NORMAL,float4 tint:COLOR){
  V o;o.w=TransformObjectToWorld(pos);o.tint=tint;
- if(_Sea>1.5)o.w.x+=.028*tint.a*sin(o.w.x*2+o.w.z*3+_Time.y*2.6);
+ if(_Sea>2.5)o.tint.xy=pos.xz;
+ else if(_Sea>1.5)o.w.x+=.028*tint.a*sin(o.w.x*2+o.w.z*3+_Time.y*2.6);
  o.pos=TransformWorldToHClip(o.w);o.n=TransformObjectToWorldNormal(n);return o;
 }
 float hash(float2 p){float3 q=frac(p.xyx*float3(.1031,.103,.0973));q+=dot(q,q.yzx+33.33);return frac((q.x+q.y)*q.z);}
@@ -46,10 +47,10 @@ float4 frag(V i):SV_Target{
  float interior=smoothstep(.89,.995,bank);
  bank+=(1-interior)*(.145*(mid-.5)+.063*(fine-.5));
  float3 c;
- if(_Sea>1.5){
+ if(_Sea>1.5&&_Sea<2.5){
     clip(min(field.r-.2,.18-field.a));
     c=i.tint.rgb;
- }else if(bank<.47){
+ }else if(bank<.47||_Sea>2.5){
     float2 q=p*float2(1.05,4.6)+large*3;
     float waves=noise(q+float2(t,t*.56));
     if(_Detail>.5) waves=.57*waves+.43*noise(q*1.61+float2(-t,t*.7));
@@ -62,6 +63,19 @@ float4 frag(V i):SV_Target{
     float crest=bank+.036*sin(5*t+large*20)+.056*(waves-.5);
     float foam=smoothstep(.38,.46,crest)+.58*(1-smoothstep(.007,.036,abs(crest-.22)))*smoothstep(.24,.63,fine);
     c=lerp(c,float3(.86,1,.97),saturate(foam));
+ if(_Sea>2.5){
+    // Same water shading as the sea below. Only draw the narrow strip around the hull.
+    clip(min(.45-bank,field.r-.55));
+    float aft=i.tint.y+.5;
+    float side=abs(i.tint.x);
+    float ripple=noise(float2(side*21,aft*32-t*5)+mid);
+    float edge=side-.405*aft-.032*(ripple-.5);
+    float bow=1-smoothstep(.008,.045,abs(edge));
+    float churn=(1-smoothstep(.01,.115,side))*smoothstep(.42,.56,aft);
+    float spray=saturate(bow+.8*churn)*smoothstep(0,.12,aft)*(1-smoothstep(.35,1,aft));
+    clip(spray-.01);
+    c=lerp(c,float3(.83,1,.98),saturate(_Speed*spray*(.24+1.1*ripple)));
+    }
  }else{
     float3 sand=lerp(float3(.62,.35,.15),float3(1,.83,.49),smoothstep(.45,.83,bank));
     sand*=.8+.24*mid+.18*grain;

@@ -49,6 +49,8 @@ internal sealed class UnitSpriteAnimation
     private Clip current;
     private float frame;
     public string Facing { get; private set; } = "Down";
+    // The sprites only have four directions. Keep the original vector for the 3D rig.
+    internal Vector2 Heading { get; private set; } = Vector2.down;
     private bool dying;
     private float deathTime;
     private Color deathColor;
@@ -99,6 +101,7 @@ internal sealed class UnitSpriteAnimation
         SetFacing(Mathf.Abs(direction.x) > Mathf.Abs(direction.y)
             ? (direction.x > 0 ? "Right" : "Left")
             : (direction.y > 0 ? "Up" : "Down"));
+        Heading = direction.normalized;
     }
 
     public void SetFacing(string direction)
@@ -107,6 +110,10 @@ internal sealed class UnitSpriteAnimation
         string previous = Facing;
         Facing = direction;
         if (!Play(current.clip)) Facing = previous;
+        Heading = Facing switch {
+            "Right" => Vector2.right, "Left" => Vector2.left,
+            "Up" => Vector2.up, _ => Vector2.down
+        };
     }
 
     public bool Play(string name, bool restart = false)

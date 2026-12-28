@@ -18,6 +18,8 @@ public class IslandManager : MonoBehaviour
 {
     internal int VisualSeed {get; private set;}
     internal IReadOnlyList<(Vector2 pos, SpriteRenderer sr, ResourceType type)> Nodes => resourceNodeRenderers;
+    internal static int ReliefVersion { get; private set; }
+    static bool RaisesTerrain(ResourceType type) => type == ResourceType.Stone || type == ResourceType.Iron || type == ResourceType.Gold;
     public static IslandManager Instance;
     private static readonly Dictionary<Vector2, ResourceType> resourceNodes = new Dictionary<Vector2, ResourceType>();
     private static readonly List<Vector2> removedResourceNodes = new List<Vector2>();
@@ -41,8 +43,8 @@ public class IslandManager : MonoBehaviour
     public static void SetResourceNodeHidden(Vector2 pos, bool hidden)
     {
         Vector2 snapped = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
-        if (hidden) hiddenResourceNodes.Add(snapped);
-        else hiddenResourceNodes.Remove(snapped);
+        bool changed = hidden ? hiddenResourceNodes.Add(snapped) : hiddenResourceNodes.Remove(snapped);
+        if (changed && resourceNodes.TryGetValue(snapped, out var type) && RaisesTerrain(type)) ReliefVersion++;
 
         if (Instance != null)
         {
@@ -64,6 +66,7 @@ public class IslandManager : MonoBehaviour
     public static void RemoveResourceNodeAt(Vector2 pos, bool broadcast = false)
     {
         Vector2 snapped = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
+        if (RaisesTerrain(GetResourceType(snapped))) ReliefVersion++;
         hiddenResourceNodes.Remove(snapped);
         bool removed = resourceNodes.Remove(snapped);
         if (removed)

@@ -2,6 +2,7 @@ using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using System.Linq;
+using System.Reflection;
 [InitializeOnLoad]
 public static class IslesPlayCheck {
     const string Key="IslesPlayCheck.active";
@@ -79,6 +80,8 @@ public static class IslesPlayCheck {
                 }
                 Debug.Log("ISLES orbit OK");
                 CheckResourceScale();
+                try{CheckHeadings();CheckPlacement();}
+                catch(System.Exception e){Debug.LogException(e);EditorApplication.Exit(5);return;}
             }
             if(three&&GameObject.Find("Island display/Worker") is GameObject worker){
                 cam.transform.position=worker.transform.position-cam.transform.forward*26;
@@ -91,6 +94,104 @@ public static class IslesPlayCheck {
         }
         if(++cycles>20){SessionState.SetBool(Key,false);EditorApplication.Exit(0);return;}
         IslesView.TestMode=three?0:1+cycles/2%3;
+    }
+    static void CheckPlacement(){
+        var view=Object.FindAnyObjectByType<IslesView>();
+        var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var pm=PlacementManager.Instance;
+        var previews=(System.Collections.IDictionary)typeof(IslesView).GetField("previews",flags).GetValue(view);
+        void Sync()=>typeof(IslesView).GetMethod("SyncPreviews",flags).Invoke(view,null);
+        GameObject Root(object proxy)=>(GameObject)proxy.GetType().GetField("root").GetValue(proxy);
+        var data=ScriptableObject.CreateInstance<BuildingData>();
+        try{
+            data.buildingName="Kleines Haus";data.width=3;data.height=2;
+            pm.StartPlacement(data);Sync();
+            var old=Root(previews.Values.Cast<object>().Single());
+            pm.RotateOrFlipCurrent();Sync();
+            var rotated=Root(previews.Values.Cast<object>().Single());
+            if(old.activeSelf||Quaternion.Angle(rotated.transform.rotation,Quaternion.Euler(0,-90,0))>.01f)
+                throw new System.Exception("Stale placement after rotation");
+            pm.CancelPlacement(true);Sync();
+            if(previews.Count!=0||rotated.activeSelf)throw new System.Exception("Stale cancelled preview");
+            data.placementRule=PlacementRule.Pier;data.buildingName="Steg";
+            pm.StartPlacement(data);
+            var cells=new System.Collections.Generic.List<Vector2Int>{new(100,100),new(101,100),new(102,100)};
+            typeof(PlacementManager).GetMethod("RenderPierPreview",flags).Invoke(pm,new object[]{cells,cells.GetRange(0,2)});
+            Sync();
+            var block=new MaterialPropertyBlock();
+            foreach(var p in previews.Values){
+                var root=Root(p);
+                bool valid=root.transform.position.x<102;
+                root.GetComponentInChildren<Renderer>().GetPropertyBlock(block);
+                Color color=block.GetColor("_BaseColor");
+                if(valid!=(color.g>color.r)||valid&&Mathf.Abs(root.transform.forward.x)<.99f)
+                    throw new System.Exception("Pier color or direction mismatch");
+            }
+            if(previews.Count!=3)throw new System.Exception("Missing pier previews");
+            Debug.Log("ISLES placement rotation, cancellation, pier colors and alignment OK");
+        }finally{pm.CancelPlacement(true);Sync();Object.Destroy(data);}
+    }
+    static void CheckHeadings(){
+        // Use the actual imported meshes. Measuring the eyes relative to the ears
+        // catches an inverted model axis even when the transform itself looks right.
+        var view=Object.FindAnyObjectByType<IslesView>();
+        var walker=Object.FindObjectsByType<Villager>().First(v=>v.isLocal&&v.Exposed);
+        var original=walker.transform.position;
+        var dummy=new GameObject("Heading test").AddComponent<SpriteRenderer>();
+        var type=typeof(Villager).Assembly.GetType("UnitSpriteAnimation");
+        var proxyType=typeof(IslesView).GetNestedType("Proxy",BindingFlags.NonPublic);
+        try{
+            foreach(string id in new[]{"Worker","Villager","Spearman","Swordsman","Shieldbearer","Archer"}){
+                var anim=type.GetMethod("Create").Invoke(null,new object[]{dummy,id});
+                var proxy=System.Activator.CreateInstance(proxyType,new object[]{view,Resources.Load<GameObject>("Isles3D/"+id),walker,id,1,1,anim,null});
+                var root=(GameObject)proxyType.GetField("root").GetValue(proxy);
+                var parts=root.GetComponentsInChildren<MeshRenderer>();
+                Vector3 Mid(string prefix){
+                    var pair=parts.Where(r=>r.name.Split('.')[0]==prefix).ToArray();
+                    if(pair.Length!=2)throw new System.Exception(id+" "+prefix+" missing");
+                    return (pair[0].bounds.center+pair[1].bounds.center)*.5f;
+                }
+                for(int i=0;i<8;i++){
+                    float angle=i*Mathf.PI/4;
+                    var dir=new Vector2(Mathf.Sin(angle),Mathf.Cos(angle));
+                    type.GetMethod("Face").Invoke(anim,new object[]{dir});
+                    type.GetMethod("Play").Invoke(anim,new object[]{"Walk",true});
+                    walker.transform.position+=(Vector3)(dir*.1f);
+                    foreach(var action in new[]{"Walk","Idle"}){
+                        type.GetMethod("Play").Invoke(anim,new object[]{action,false});
+                        proxyType.GetMethod("Tick").Invoke(proxy,new object[]{view});
+                        var face=Mid("Eye")-Mid("Ear");
+                        if(Vector2.Dot(dir,new Vector2(face.x,face.z).normalized)<.94f)
+                            throw new System.Exception(id+" wrong heading "+action+" "+dir+" "+face);
+                    }
+                }
+                var rig=root.GetComponentInChildren<Animation>();
+                foreach(string action in (id switch {
+                    "Worker"=>"Build Chop Harvest Mine", "Villager"=>"Gather",
+                    "Spearman"=>"Thrust", "Swordsman"=>"Slash",
+                    "Shieldbearer"=>"Guard Bash", _=>"Shoot"
+                }).Split(' ')){
+                    if(rig[action]==null||!(bool)type.GetMethod("Play").Invoke(anim,new object[]{action,true}))
+                        throw new System.Exception(id+" missing "+action);
+                    proxyType.GetMethod("Tick").Invoke(proxy,new object[]{view});
+                    var positions=parts.Select(r=>r.bounds.center).ToArray();
+                    type.GetField("frame",BindingFlags.NonPublic|BindingFlags.Instance).SetValue(anim,3f);
+                    proxyType.GetMethod("Tick").Invoke(proxy,new object[]{view});
+                    if(!parts.Where((part,index)=>Vector3.Distance(positions[index],part.bounds.center)>.001f).Any())
+                        throw new System.Exception(id+" frozen "+action);
+                }
+                type.GetMethod("BeginDeath").Invoke(anim,new object[]{"Down",0f});
+                proxyType.GetMethod("Tick").Invoke(proxy,new object[]{view});
+                float eyeHeight=Mid("Eye").y;
+                type.GetMethod("AdvanceDeath").Invoke(anim,new object[]{2f});
+                proxyType.GetMethod("Tick").Invoke(proxy,new object[]{view});
+                if(Mid("Eye").y>eyeHeight-.16f||root.transform.Find("Team").gameObject.activeSelf)
+                    throw new System.Exception(id+" invalid death pose");
+                Debug.Log("ISLES actions OK "+id);
+                proxyType.GetMethod("Dispose").Invoke(proxy,null);
+                Debug.Log("ISLES heading OK "+id);
+            }
+        }finally{walker.transform.position=original;Object.Destroy(dummy.gameObject);}
     }
     static void CheckResourceScale(){
         var view=Object.FindAnyObjectByType<IslesView>();
