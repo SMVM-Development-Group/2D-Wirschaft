@@ -1,0 +1,25 @@
+ISLES SETTINGS OK
+ISLES MATCH 0 buildings 3 memory 331766628
+ISLES MATCH 1 buildings 3 memory 379999890
+ISLES MATCH 2 buildings 3 memory 379105398
+ISLES MATCH 3 buildings 3 memory 388084659
+ISLES MATCH 4 buildings 3 memory 380572528
+ISLES MATCH 5 buildings 3 memory 392416603
+ISLES MATCH 6 buildings 3 memory 382577703
+ISLES MATCH 7 buildings 3 memory 391071193
+ISLES MATCH 8 buildings 3 memory 382683160
+ISLES MATCH 9 buildings 3 memory 394170613
+ISLES MATCH 10 buildings 3 memory 385383708
+ISLES MATCH 11 buildings 3 memory 395445658
+ISLES MATCH 12 buildings 3 memory 385538690
+ISLES MATCH 13 buildings 3 memory 396678081
+ISLES MATCH 14 buildings 3 memory 388290014
+ISLES MATCH 15 buildings 3 memory 398454462
+ISLES MATCH 16 buildings 3 memory 389670147
+ISLES MATCH 17 buildings 3 memory 399680190
+ISLES MATCH 18 buildings 3 memory 389773019
+ISLES MATCH 19 buildings 3 memory 398536638
+ISLES MATCH 20 buildings 3 memory 391151080
+ISLES SUPPORT 400
+ISLES SCREEN 7
+ISLES 10 cycles OK

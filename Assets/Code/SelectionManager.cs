@@ -567,8 +567,9 @@ public class SelectionManager : MonoBehaviour
     {
         if (!additive) ClearSoldierSelection();
 
-        Vector3 wA = IslesView.Pointer(mainCam, screenA);
-        Vector3 wB = IslesView.Pointer(mainCam, screenB);
+        bool three = IslesView.Is3D(mainCam);
+        Vector3 wA = three ? mainCam.ScreenToViewportPoint(screenA) : IslesView.Pointer(mainCam, screenA);
+        Vector3 wB = three ? mainCam.ScreenToViewportPoint(screenB) : IslesView.Pointer(mainCam, screenB);
         float minX = Mathf.Min(wA.x, wB.x);
         float maxX = Mathf.Max(wA.x, wB.x);
         float minY = Mathf.Min(wA.y, wB.y);
@@ -579,7 +580,7 @@ public class SelectionManager : MonoBehaviour
         {
             Soldier s = Soldier.ActiveSoldiers[i];
             if (s == null || s.IsDead || !s.IsOwnedByLocalPlayer || !s.gameObject.activeInHierarchy) continue;
-            Vector2 p = s.Position2D;
+            Vector2 p = three ? (Vector2)IslesView.Viewport(mainCam,s.Position2D) : s.Position2D;
             if (p.x >= minX && p.x <= maxX && p.y >= minY && p.y <= maxY)
             {
                 AddSoldierToSelection(s);

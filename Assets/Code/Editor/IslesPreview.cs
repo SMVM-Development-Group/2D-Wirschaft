@@ -37,14 +37,14 @@ public static class IslesPreview
         Run("Landscape",Vector2.zero,im);
         Run("Refresh",Vector2.zero,im,0f);
         var camera=GameObject.Find("Strategy").GetComponent<Camera>();
-        camera.transform.position=-camera.transform.forward*400;
+        camera.transform.position=-camera.transform.forward*31;
         camera.orthographicSize=8;
         var rt=new RenderTexture(1120,700,24);
         camera.targetTexture=rt;
         var proxies=(System.Collections.IDictionary)typeof(IslesView).GetField("proxies",BindingFlags.NonPublic|BindingFlags.Instance).GetValue(test);
         foreach(var p in proxies.Values)p.GetType().GetMethod("Tick").Invoke(p,new object[]{test});
         var sun=GameObject.Find("Sun").GetComponent<Light>();
-        sun.transform.rotation=Quaternion.Euler(52,-35,0);
+        sun.transform.rotation=Quaternion.Euler(42,46,0);
         camera.Render();
         camera.Render();
         RenderTexture.active=rt;

@@ -1940,8 +1940,27 @@ public class Player_UI : MonoBehaviour
             if (bright) PlotMinimapDot(minimapPings[i].pos, half, minimapPings[i].color, 3);
         }
 
-        // Draw crisp Camera Viewport Frame Rectangle on Minimap!
-        if (Camera.main != null)
+        if (IslesView.Is3D(Camera.main))
+        {
+            Camera cam=Camera.main;
+            Vector2 center=cam.transform.position;
+            Vector2 right=IslesView.GroundDelta(cam,Vector2.right*cam.orthographicSize*cam.aspect);
+            Vector2 up=IslesView.GroundDelta(cam,Vector2.up*cam.orthographicSize);
+            void Edge(Vector2 a,Vector2 b)
+            {
+                int steps=Mathf.Clamp(Mathf.CeilToInt((a-b).magnitude*MinimapRes/half),1,MinimapRes*4);
+                for(int i=0;i<=steps;i++){
+                    Vector2 p=Vector2.Lerp(a,b,i/(float)steps);
+                    if(Mathf.Abs(p.x)<=half&&Mathf.Abs(p.y)<=half)
+                        PlotMinimapDot(p,half,new Color32(250,220,120,255),1);
+                }
+            }
+            Edge(center-right-up,center+right-up);
+            Edge(center-right+up,center+right+up);
+            Edge(center-right-up,center-right+up);
+            Edge(center+right-up,center+right+up);
+        }
+        else if (Camera.main != null)
         {
             Camera cam = Camera.main;
             float camHalfH = cam.orthographicSize;
@@ -2230,6 +2249,7 @@ public class Player_UI : MonoBehaviour
             "Bauplatz antippen und bestätigen. Mehrfachbau hält das Werkzeug aktiv." :
             "<color=#F7D77F><b>STEUERUNG</b></color>\n" +
             "• <b>WASD / Rechtsklick ziehen:</b> Kamera   ·   <b>Mausrad:</b> Zoom\n" +
+            "• <b>3D:</b> Mausrad gedrückt ziehen zum Drehen und Neigen · Ende setzt den Blick zurück\n" +
             "• <b>[Space]:</b> Heimatinsel   ·   <b>[T]:</b> Chat   ·   <b>[Tab]:</b> Spielerliste\n" +
             "• <b>Linksklick / Rahmen:</b> Auswählen (+Shift erweitern, Doppelklick = Typ)\n" +
             "• <b>Rechtsklick (Armee/Schiff/Minimap):</b> Bewegen, Segeln oder Angreifen\n" +

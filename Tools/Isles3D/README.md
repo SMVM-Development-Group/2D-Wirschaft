@@ -1,5 +1,7 @@
 # Isles of Wealth · lokale 3D-Ansicht
 
+Im 3D-Modus das Mausrad gedrückt halten und seitlich ziehen, um die Kamera zu drehen. Vertikales Ziehen verändert die Neigung zwischen 30 und 82 Grad. Die Taste **Ende** stellt die Nordausrichtung mit 49 Grad Neigung wieder her. Scrollen zoomt, Rechtsziehen und WASD verschieben den Ausschnitt in Blickrichtung. In 2D verschiebt auch das gedrückte Mausrad die Karte.
+
 Im Startmenü Einstellungen oder im Spiel das Spielmenü öffnen. Unter **Darstellung / View** zwischen 2D und 3D wechseln. In 3D über Qualität zwischen Normal, Expensive und Low wechseln. Übernehmen schreibt den lokalen PlayerPrefs-Wert Isles.View. Abbrechen verwirft den Entwurf. Ohne gesetzten Wert startet das Spiel in 2D.
 
 Die Kamera nutzt den Mittelpunkt und die sichtbare Breite der bisherigen Kamera. Die logischen Spielobjekte und Photon-IDs bleiben bestehen. Die 3D-Darstellung lebt im Objekt Island display auf Ebene 30. Das Spiel nutzt weiterhin seine 2D-Collider. Die 3D-Mausposition kommt aus einem Strahl auf das Terrain oder die Wasserebene. Der Menü- und Lobbyhintergrund bleibt in 2D.

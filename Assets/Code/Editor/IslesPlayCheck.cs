@@ -16,7 +16,11 @@ public static class IslesPlayCheck {
     static int[] buildings;
     static int[] hp;
     static int mask;
-    static IslesPlayCheck(){if(Application.isBatchMode)EditorApplication.update+=Check;}
+    static IslesPlayCheck(){
+        if(!Application.isBatchMode)return;
+        if(SessionState.GetBool(Key,false))IslesView.TestMode=0;
+        EditorApplication.update+=Check;
+    }
     static void Check(){
         if(!SessionState.GetBool(Key,false))return;
         if(EditorApplication.timeSinceStartup-SessionState.GetFloat(Key+"time",0)>150){Debug.LogError("ISLES timeout");EditorApplication.Exit(2);return;}
@@ -59,8 +63,25 @@ public static class IslesPlayCheck {
             var t=new Texture2D(1120,700,TextureFormat.RGB24,false);
             t.ReadPixels(new Rect(0,0,1120,700),0,0);t.Apply();
             System.IO.File.WriteAllBytes("Match"+cycles+".png",t.EncodeToPNG());
+            if(three){
+                var main=Camera.main;
+                var start=cam.transform.rotation;
+                IslesView.Orbit(main,new Vector2(360,150));
+                bool ok=Vector2.Distance(IslesView.GroundDelta(main,Vector2.right),Vector2.down)<.001f
+                    && Mathf.Abs(cam.transform.eulerAngles.x-30)<.01f;
+                IslesView.Orbit(main,new Vector2(-190,-40));
+                cam.Render();RenderTexture.active=rt;
+                t.ReadPixels(new Rect(0,0,1120,700),0,0);t.Apply();
+                System.IO.File.WriteAllBytes("Orbit.png",t.EncodeToPNG());
+                IslesView.Orbit(main,Vector2.zero,true);
+                if(!ok||Quaternion.Angle(start,cam.transform.rotation)>.1f){
+                    Debug.LogError("ISLES orbit failed");EditorApplication.Exit(4);return;
+                }
+                Debug.Log("ISLES orbit OK");
+                CheckResourceScale();
+            }
             if(three&&GameObject.Find("Island display/Worker") is GameObject worker){
-                cam.transform.position=worker.transform.position-cam.transform.forward*400;
+                cam.transform.position=worker.transform.position-cam.transform.forward*26;
                 cam.orthographicSize=3;
                 cam.Render();RenderTexture.active=rt;
                 t.ReadPixels(new Rect(0,0,1120,700),0,0);t.Apply();
@@ -70,5 +91,28 @@ public static class IslesPlayCheck {
         }
         if(++cycles>20){SessionState.SetBool(Key,false);EditorApplication.Exit(0);return;}
         IslesView.TestMode=three?0:1+cycles/2%3;
+    }
+    static void CheckResourceScale(){
+        var view=Object.FindAnyObjectByType<IslesView>();
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var proxies=(System.Collections.IDictionary)typeof(IslesView).GetField("proxies",flags).GetValue(view);
+        var refresh=typeof(IslesView).GetMethod("Refresh",flags);
+        var walker=Object.FindObjectsByType<Villager>().First(v=>v.isLocal&&v.Exposed);
+        var original=walker.transform.position;
+        var targets=proxies.Keys.OfType<SpriteRenderer>().GroupBy(r=>IslandManager.GetResourceType(r.transform.position)).Select(g=>g.First()).ToArray();
+        try{
+            foreach(var sr in targets){
+                var proxy=proxies[sr];
+                var root=(GameObject)proxy.GetType().GetField("root").GetValue(proxy);
+                var size=root.transform.localScale;
+                foreach(float step in new[]{-1f,0f,1f}){
+                    walker.transform.position=sr.transform.position+Vector3.up*step;
+                    refresh.Invoke(view,new object[]{(Vector2)Camera.main.transform.position,IslandManager.Instance,0f});
+                    if(proxies[sr]!=proxy||!root.activeInHierarchy||root.transform.localScale!=size)
+                        throw new System.Exception("Resource changed during crossing: "+root.name);
+                }
+                Debug.Log("ISLES crossing OK "+root.name);
+            }
+        }finally{walker.transform.position=original;}
     }
 }

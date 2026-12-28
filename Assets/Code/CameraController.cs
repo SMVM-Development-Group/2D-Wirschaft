@@ -34,6 +34,7 @@ public class CameraController : MonoBehaviour
     private Vector3 targetPosition;
     private bool isJumpingToTarget;
     private bool isDraggingCamera;
+    private bool orbiting;
     private Vector2 lastMousePos;
     private bool isTouchPanning;
     private bool touchPanStartedOnUI;
@@ -152,6 +153,7 @@ public class CameraController : MonoBehaviour
         else
         {
             isDraggingCamera = false;
+            orbiting = false;
             isTouchPanning = false;
             isPinching = false;
             panVelocity = Vector2.zero;
@@ -245,7 +247,7 @@ public class CameraController : MonoBehaviour
             hasZoomAnchor = false;
             float shiftBoost = (Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed) ? 1.85f : 1f;
             float speed = cam.orthographicSize * 1.45f * Mathf.Max(0.6f, panSpeed) * shiftBoost;
-            desiredVel = new Vector2(dx, dy).normalized * speed;
+            desiredVel = IslesView.GroundDelta(cam,new Vector2(dx, dy)).normalized * speed;
         }
 
         float damp = desiredVel.sqrMagnitude > 0.001f ? 14f : 18f;
@@ -315,7 +317,7 @@ public class CameraController : MonoBehaviour
                 if (centerDelta.sqrMagnitude > 0.01f)
                 {
                     float unitsPerPixel = (cam.orthographicSize * 2f) / Mathf.Max(1f, Screen.height);
-                    transform.position += new Vector3(-centerDelta.x * unitsPerPixel, -centerDelta.y * unitsPerPixel, 0f);
+                    transform.position -= (Vector3)IslesView.GroundDelta(cam,centerDelta)*unitsPerPixel;
                 }
 
                 // Pinch zoom anchored to the pinch midpoint
@@ -371,7 +373,7 @@ public class CameraController : MonoBehaviour
                     hasZoomAnchor = false;
                     panVelocity = Vector2.zero;
                     float unitsPerPixel = (cam.orthographicSize * 2f) / Mathf.Max(1f, Screen.height);
-                    transform.position += new Vector3(-delta.x * unitsPerPixel, -delta.y * unitsPerPixel, 0f);
+                    transform.position -= (Vector3)IslesView.GroundDelta(cam,delta)*unitsPerPixel;
                 }
             }
 
@@ -386,7 +388,29 @@ public class CameraController : MonoBehaviour
     {
         if (Mouse.current == null) return;
 
-        bool startDrag = !overUI && (Mouse.current.middleButton.wasPressedThisFrame || Mouse.current.rightButton.wasPressedThisFrame);
+        bool three = IslesView.Is3D(cam);
+        var middle = Mouse.current.middleButton;
+        if (!three || !middle.isPressed || !Application.isFocused) orbiting = false;
+        if (three && Keyboard.current != null && Keyboard.current.endKey.wasPressedThisFrame && !UITheme.IsTypingInInputField())
+        {
+            IslesView.Orbit(cam,Vector2.zero,true);
+            orbiting = hasZoomAnchor = false;
+        }
+        if (three && middle.wasPressedThisFrame && !overUI)
+        {
+            orbiting = true;
+            isDraggingCamera = isJumpingToTarget = hasZoomAnchor = false;
+            panVelocity = Vector2.zero;
+            lastMousePos = Mouse.current.position.ReadValue();
+        }
+        if (orbiting)
+        {
+            Vector2 current = Mouse.current.position.ReadValue();
+            IslesView.Orbit(cam,current-lastMousePos);
+            lastMousePos = current;
+            return;
+        }
+        bool startDrag = !overUI && ((!three && middle.wasPressedThisFrame) || Mouse.current.rightButton.wasPressedThisFrame);
         if (startDrag)
         {
             isDraggingCamera = true;
@@ -396,7 +420,7 @@ public class CameraController : MonoBehaviour
             lastMousePos = Mouse.current.position.ReadValue();
         }
 
-        bool stillHolding = Mouse.current.middleButton.isPressed || Mouse.current.rightButton.isPressed;
+        bool stillHolding = (!three && middle.isPressed) || Mouse.current.rightButton.isPressed;
         if (!stillHolding)
         {
             isDraggingCamera = false;
@@ -412,7 +436,7 @@ public class CameraController : MonoBehaviour
             if (delta.sqrMagnitude > 0.01f)
             {
                 float unitsPerPixel = (cam.orthographicSize * 2f) / Mathf.Max(1f, Screen.height);
-                transform.position += new Vector3(-delta.x * unitsPerPixel, -delta.y * unitsPerPixel, 0f);
+                transform.position -= (Vector3)IslesView.GroundDelta(cam,delta)*unitsPerPixel;
             }
         }
     }

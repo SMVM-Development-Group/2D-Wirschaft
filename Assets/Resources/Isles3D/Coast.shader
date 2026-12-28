@@ -6,13 +6,20 @@ Cull Off
 HLSLPROGRAM
 #pragma vertex vert
 #pragma fragment frag
+#pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
+#pragma multi_compile_fragment _ _SHADOWS_SOFT
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
-struct V {float4 pos:SV_POSITION; float3 w:TEXCOORD0; float3 n:TEXCOORD1;};
+struct V {float4 pos:SV_POSITION; float3 w:TEXCOORD0; float3 n:TEXCOORD1; float4 tint:COLOR;};
+float4 _Lanterns[12];
+int _LampCount;
 float _Sea,_Night,_Detail;
 float4 _Region;
 sampler2D _Vision;
-V vert(float3 pos:POSITION,float3 n:NORMAL){
- V o;o.w=TransformObjectToWorld(pos);o.pos=TransformWorldToHClip(o.w);o.n=TransformObjectToWorldNormal(n);return o;
+V vert(float3 pos:POSITION,float3 n:NORMAL,float4 tint:COLOR){
+ V o;o.w=TransformObjectToWorld(pos);o.tint=tint;
+ if(_Sea>1.5)o.w.x+=.028*tint.a*sin(o.w.x*2+o.w.z*3+_Time.y*2.6);
+ o.pos=TransformWorldToHClip(o.w);o.n=TransformObjectToWorldNormal(n);return o;
 }
 float hash(float2 p){float3 q=frac(p.xyx*float3(.1031,.103,.0973));q+=dot(q,q.yzx+33.33);return frac((q.x+q.y)*q.z);}
 float noise(float2 p){
@@ -22,25 +29,66 @@ float noise(float2 p){
 float4 frag(V i):SV_Target{
  float2 p=i.w.xz;
  float2 uv=(p-_Region.xy)/_Region.zw;
- float3 field=tex2D(_Vision,uv).rgb;
- float h=i.w.y;
- float grain=noise(p*3)*.65+noise(p*15)*.35;
- float patch=noise(p*.54);
- float3 grass=lerp(float3(.09,.35,.07),float3(.42,.68,.12),patch);
- float3 c=lerp(float3(.87,.64,.32),grass,smoothstep(.11,.35,h+.21*(grain-.5)));
- c=lerp(c,float3(.51,.43,.35),smoothstep(.26,.65,1-i.n.y+h*.15));
- c*=.64+.42*saturate(dot(i.n,normalize(float3(-.6,1,-.4))))+.08*grain;
- if(_Sea>.5){
- float t=_Time.y*.38;
- float2 q=p*float2(1.9,5.6)+2*patch;
- float w=noise(q+float2(t,t));
- if(_Detail>.5)w=.54*w+.46*noise(q*1.6+float2(-t,t*.7));
- float depth=saturate(field.g+.22*(patch-.5));
- c=lerp(float3(.012,.14,.29),float3(.018,.58,.57),depth);
- c+=.055*(w-.5)+.22*smoothstep(.79,.94,w);
- c+=.46*smoothstep(.35,.52,field.b+.24*(w-.5));
+ float4 field=tex2D(_Vision,uv);
+ float t=_Time.y*.33;
+ float large=noise(p*.21);
+ float mid=noise(p*1.17);
+ float footprint=max(length(ddx(p)),length(ddy(p)));
+ float fine=lerp(noise(float2(p.x+p.y*.55,p.y-p.x*.55)*5.5),.5,smoothstep(.08,.27,footprint));
+ float grain=lerp(noise(float2(p.x-p.y*.68,p.y+p.x*.68)*27),.5,smoothstep(.016,.085,footprint));
+ float variation=.42*large+.29*mid+.19*fine+.10*grain;
+ float3 fog=lerp(float3(.014,.036,.082),float3(.036,.073,.135),noise(.074*p+.18*large));
+ float visible=field.r;
+ // Blur the tile mask across cell corners and break up the tideline in world units.
+ float2 d=.54/_Region.zw;
+ float bank=.4*field.b+.15*(tex2D(_Vision,uv+d).b+tex2D(_Vision,uv-d).b+
+        tex2D(_Vision,uv+float2(d.x,-d.y)).b+tex2D(_Vision,uv+float2(-d.x,d.y)).b);
+ float interior=smoothstep(.89,.995,bank);
+ bank+=(1-interior)*(.145*(mid-.5)+.063*(fine-.5));
+ float3 c;
+ if(_Sea>1.5){
+    clip(min(field.r-.2,.18-field.a));
+    c=i.tint.rgb;
+ }else if(bank<.47){
+    float2 q=p*float2(1.05,4.6)+large*3;
+    float waves=noise(q+float2(t,t*.56));
+    if(_Detail>.5) waves=.57*waves+.43*noise(q*1.61+float2(-t,t*.7));
+    float shoal=saturate(.89*field.g+.18*bank+.4*(large-.5)+.08*(mid-.5));
+    c=lerp(float3(.008,.066,.175),float3(.008,.29,.45),smoothstep(.0,.54,shoal));
+    c=lerp(c,float3(.026,.64,.65),smoothstep(.38,.93,shoal));
+    c=lerp(c,float3(.37,.84,.72),smoothstep(.09,.47,bank));
+    c*=.93+.18*waves;
+    c+=.14*smoothstep(.76,.97,waves)*smoothstep(.2,.62,mid);
+    float crest=bank+.036*sin(5*t+large*20)+.056*(waves-.5);
+    float foam=smoothstep(.38,.46,crest)+.58*(1-smoothstep(.007,.036,abs(crest-.22)))*smoothstep(.24,.63,fine);
+    c=lerp(c,float3(.86,1,.97),saturate(foam));
+ }else{
+    float3 sand=lerp(float3(.62,.35,.15),float3(1,.83,.49),smoothstep(.45,.83,bank));
+    sand*=.8+.24*mid+.18*grain;
+    float lush=smoothstep(.21,.79,variation);
+    float3 grass=lerp(float3(.038,.19,.076),float3(.36,.60,.115),lush);
+    grass*=.79+.21*fine+.19*grain;
+    float meadow=smoothstep(.73,.982,bank+(1-interior)*(.29*(variation-.5)+.12*(fine-.5)+.17*(i.w.y-.28)));
+    c=lerp(sand,grass,meadow);
+    float cliff=smoothstep(.21,.57,1-i.n.y+i.w.y*.12+.14*(mid-.5));
+    c=lerp(c,lerp(float3(.18,.13,.12),float3(.51,.42,.31),fine),cliff);
+    float yard=smoothstep(.26,.88,field.a+.24*(fine-.5));
+    c=lerp(c,float3(.49,.295,.13)*(.66+grain*.47+mid*.23),yard);
+    c*=1-.39*field.a;
+    c*=.58+.52*saturate(dot(i.n,normalize(float3(-.6,1,-.4))));
  }
- return float4(lerp(float3(.014,.032,.066),c*lerp(float3(1,1,1),float3(.2,.34,.58),_Night),field.r),1);
+ float4 shadowCoord=TransformWorldToShadowCoord(i.w);
+ float shade=MainLightRealtimeShadow(shadowCoord);
+ c*=lerp(float3(.45,.56,.67),float3(1,1,1),shade);
+ c*=lerp(float3(1,1,1),float3(.17,.28,.54),_Night);
+ if(_Night>.03){
+    for(int k=0;k<_LampCount;k++){
+        float2 dist=p-_Lanterns[k].xz;
+        float pool=saturate(1-dot(dist,dist)*.43);
+        c+=float3(.59,.22,.036)*pool*pool*_Night*(.96+.04*sin(t*13+k));
+    }
+ }
+ return float4(lerp(fog*(1-.48*_Night),c,visible),1);
 }
 ENDHLSL
 }

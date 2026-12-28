@@ -10,8 +10,7 @@ public sealed partial class IslesView
         return null;
     }
     static readonly string[] deposits={"Laubbaum","Steinhaufen","Felsen_Eisen","Felsen_Gold","Kuehe","Obstbaum","Weizenfeld"};
-    readonly List<Matrix4x4> rocks=new();
-    readonly HashSet<Vector2Int> occupied=new();
+
     void Refresh(Vector2 center,IslandManager im,float night){
         seen.Clear();lights.Clear();
         bool Near(Vector2 p)=>Mathf.Abs(center.x-p.x)<radius&&Mathf.Abs(center.y-p.y)<radius;
@@ -30,34 +29,22 @@ public sealed partial class IslesView
             if(b.IsConstructed()&&!b.data.shipData&&night>.05f)
                 lights.Add(XYZ(b.transform.position,Height(b.transform.position)+.65f)-Vector3.forward*b.FootprintHeight*.47f);
         }
-        occupied.Clear();
-        foreach(var v in villagers)if(v&&v.Exposed&&(v.isLocal||FogProjector.IsVisible(v.transform.position)))
-            occupied.Add(Vector2Int.RoundToInt(v.transform.position));
-        foreach(var s in Soldier.ActiveSoldiers)if(s&&(s.IsOwnedByLocalPlayer||FogProjector.IsVisible(s.transform.position)))
-            occupied.Add(Vector2Int.RoundToInt(s.transform.position));
         foreach(var node in im.Nodes){
             if(!node.sr||!node.sr.enabled||node.type==ResourceType.None||!Near(node.pos))continue;
             string id=deposits[(int)node.type];
-            if(node.type==ResourceType.Wood&&((int)node.pos.x&1)==0)id="Nadelbaum";
+            float cluster=Mathf.PerlinNoise(node.pos.x*.32f+13,node.pos.y*.32f+35);
+            if(node.type==ResourceType.Wood&&cluster>.54f)id="Nadelbaum";
             Show(node.sr,id);
             if(proxies.TryGetValue(node.sr,out var deposit)){
                 var cell=Vector2Int.RoundToInt(node.pos);
-                bool near=occupied.Contains(cell)||(node.type==ResourceType.Wood&&occupied.Contains(cell+Vector2Int.up));
-                deposit.root.transform.localScale=Vector3.one*(near?.27f:1);
+                bool crop=node.type==ResourceType.Wheat;
+                bool tree=node.type==ResourceType.Wood||node.type==ResourceType.Fruit;
+                float jitter=Mathf.Repeat(cell.x*.75487766f+cell.y*.5698403f,1);
+                float size=tree?1.06f+jitter*.5f:crop?.82f+.15f*cluster:.78f+.37f*jitter;
+                deposit.root.transform.localScale=Vector3.one*size;
+                deposit.root.transform.localRotation=Quaternion.Euler(0,crop?4+cluster*12:jitter*360,0);
+                deposit.scatter=new Vector2(jitter-.5f,Mathf.Repeat(jitter*7,1)-.5f)*(crop?.09f:.42f);
             }
-        }
-        rocks.Clear();
-        foreach(var p in heights){
-            int hash=unchecked((p.Key.x*73856093)^(p.Key.y*19349663)^im.VisualSeed)&0x7fffffff;
-            if(p.Value<.4f||hash%1800>=settings.decor||IslandManager.GetResourceType(p.Key)!=ResourceType.None||
-               !FogProjector.IsExplored(p.Key)||!Near(p.Key))continue;
-            bool clear=true;
-            foreach(var b in BuildingInstance.AllBuildings){
-                if(!b)continue;
-                Vector2 delta=(Vector2)b.transform.position-p.Key;
-                if(Mathf.Abs(delta.x)<b.FootprintWidth*.5f+1&&Mathf.Abs(delta.y)<b.FootprintHeight*.5f+1){clear=false;break;}
-            }
-            if(clear)rocks.Add(Matrix4x4.TRS(XYZ(p.Key,p.Value-.06f),Quaternion.Euler(12,hash%90,18),new Vector3(.26f,.19f,.24f)));
         }
         var assigned=new HashSet<BuildingInstance>();
         foreach(var v in villagers){
@@ -83,8 +70,10 @@ public sealed partial class IslesView
         lights.Sort((a,b)=>(a-XYZ(center,0)).sqrMagnitude.CompareTo((b-XYZ(center,0)).sqrMagnitude));
         for(int i=0;i<lamps.Count;i++){
             lamps[i].enabled=i<lights.Count;
-            if(lamps[i].enabled){lamps[i].transform.position=lights[i];lamps[i].intensity=night*3;}
+            if(lamps[i].enabled){pools[i]=lights[i];lamps[i].transform.position=lights[i];lamps[i].intensity=night*1.35f;}
         }
+        ground.SetInt("_LampCount",Mathf.Min(lamps.Count,lights.Count));
+        ground.SetVectorArray("_Lanterns",pools);
     }
 
     Material Convert(Material original){
@@ -102,7 +91,10 @@ public sealed partial class IslesView
             string fabric=key.StartsWith("Serge")?"02 Twill":key.StartsWith("Leather")?"03 Tanned hide":key.StartsWith("Canvas")?"01 Sailcloth":key.StartsWith("Alloy")?"04 Forged steel":null;
             if(fabric!=null)m.mainTexture=Resources.Load<Texture2D>(Folder+"Maps/"+fabric);
         }
-        m.SetFloat("_Smoothness",.22f);
+        m.SetFloat("_Smoothness",.14f);
+        if(key.StartsWith("Akzente"))m.color=new Color(.39f,.26f,.13f);
+        if(key.Contains("Wheat")||key.Contains("Thatch"))m.color=new Color(.83f,.69f,.48f);
+        if(key.Contains("Foliage")||key.Contains("Needles"))m.color=new Color(.59f,.79f,.65f);
         if(key.Contains("Window"))m.EnableKeyword("_EMISSION");
         materials.Add(original,m);return m;
     }
@@ -127,6 +119,7 @@ public sealed partial class IslesView
         readonly int angle;
         readonly Ship ship;
         readonly Transform ring;
+        public Vector2 scatter;
         float floor;
         public Proxy(IslesView view,GameObject prefab,Component key,string name,int width,int depth,UnitSpriteAnimation anim,BuildingInstance job){
             owner=key;id=name;w=width;d=depth;site=job;unit=anim;
@@ -190,7 +183,7 @@ public sealed partial class IslesView
             }
         }
         public void Tick(IslesView v){
-            Vector2 pos=site?site.transform.position:owner.transform.position;
+            Vector2 pos=site?site.transform.position:(Vector2)owner.transform.position+scatter;
             if(owner is Transform){
                 if(!PlacementManager.Instance)return;
                 floor=v.Floor(pos,w,d);
@@ -244,4 +237,5 @@ public sealed partial class IslesView
         return stone;
     }
 }
+
 
