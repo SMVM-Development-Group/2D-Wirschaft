@@ -1117,7 +1117,7 @@ public class BuildingInstance : MonoBehaviour
             ResourceManager.Instance.SpendResource(data.consumedResourceId, data.consumedAmount);
         }
 
-        int produced = Mathf.Max(1, Mathf.RoundToInt(data.productionAmount * GetMoodEfficiency()));
+        int produced = Mathf.Max(1, Mathf.RoundToInt(data.productionAmount * GetMoodEfficiency() * WorldEventSystem.GetProductionMultiplier()));
         ResourceManager.Instance.AddResource(data.productionResourceId, produced);
         TotalProduced += produced;
         workPulseTimer = 0.35f;
@@ -1371,7 +1371,7 @@ public class BuildingInstance : MonoBehaviour
             : null;
         if (candidate == null) return;
 
-        recruitTimer += Time.deltaTime;
+        recruitTimer += Time.deltaTime * WorldEventSystem.GetTrainingSpeedMultiplier();
         if (recruitTimer >= RecruitDuration)
         {
             recruitTimer = 0f;

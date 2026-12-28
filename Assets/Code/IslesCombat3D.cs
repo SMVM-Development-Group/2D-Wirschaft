@@ -1063,6 +1063,49 @@ public sealed partial class IslesView
 
         // 5. Draw 3D Build-Mode Resource Overlay Icons (Wood -> Wood icon, Stone -> Stone icon, etc.!)
         if (buildIconsActive) DrawBuildResourceIcons3D(camRot);
+
+        // 6. Draw 3D Floating Ocean Treasure Wrecks (bobbing golden chests + pulsing shimmer rings!)
+        DrawOceanTreasures3D();
+    }
+
+    private void DrawOceanTreasures3D()
+    {
+        if (unitCubeMesh == null || ringVfxMesh == null || vfxOpaqueMat == null || vfxTransMat == null) return;
+        var list = OceanTreasureSystem.ActiveTreasures;
+        if (list.Count == 0) return;
+
+        float t = Time.time;
+        Vector2 camCenter = source != null ? (Vector2)source.transform.position : Vector2.zero;
+        float maxDist = Mathf.Max(34f, reach + 10f);
+
+        for (int i = 0; i < list.Count; i++)
+        {
+            var n = list[i];
+            if (n == null || n.claimed) continue;
+            if (Mathf.Abs(n.pos.x - camCenter.x) > maxDist || Mathf.Abs(n.pos.y - camCenter.y) > maxDist) continue;
+            if (!FogProjector.IsExplored(n.pos)) continue;
+
+            float bob = 0.08f + Mathf.Sin(t * 2.4f + n.phase) * 0.07f;
+            Quaternion rock = Quaternion.Euler(Mathf.Sin(t * 1.9f + n.phase) * 8f, t * 24f + n.phase * 57f, Mathf.Cos(t * 1.5f + n.phase) * 7f);
+            Vector3 p = XYZ(n.pos, bob);
+            Color accent = OceanTreasureSystem.GetKindColor(n.kind);
+
+            // Wooden treasure chest body
+            vfxBlock.Clear();
+            vfxBlock.SetColor("_BaseColor", new Color(0.46f, 0.27f, 0.13f, 1f));
+            Graphics.DrawMesh(unitCubeMesh, Matrix4x4.TRS(p + Vector3.up * 0.18f, rock, new Vector3(0.62f, 0.36f, 0.44f)), vfxOpaqueMat, Layer, view, 0, vfxBlock);
+
+            // Glowing golden trim lid
+            vfxBlock.Clear();
+            vfxBlock.SetColor("_BaseColor", Color.Lerp(new Color(0.98f, 0.80f, 0.24f, 1f), accent, 0.45f));
+            Graphics.DrawMesh(unitCubeMesh, Matrix4x4.TRS(p + Vector3.up * 0.38f, rock, new Vector3(0.66f, 0.12f, 0.48f)), vfxOpaqueMat, Layer, view, 0, vfxBlock);
+
+            // Pulsing shimmer ring on the water surface
+            float pulse = 0.85f + 0.28f * Mathf.Sin(t * 3.2f + n.phase);
+            vfxBlock.Clear();
+            vfxBlock.SetColor("_BaseColor", new Color(accent.r, accent.g, accent.b, 0.62f));
+            Graphics.DrawMesh(ringVfxMesh, Matrix4x4.TRS(XYZ(n.pos, 0.05f), Quaternion.identity, Vector3.one * (0.95f * pulse)), vfxTransMat, Layer, view, 0, vfxBlock);
+        }
     }
 
     private void DrawWeaponAuras3D(float dt)

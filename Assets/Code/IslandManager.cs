@@ -458,7 +458,7 @@ public class IslandManager : MonoBehaviour
         islandCellSets.Add(islandGridSet);
 
         TryAddLake(Vector2Int.RoundToInt(startPos), type, islandGridSet);
-        DistributeResources(occupiedCells, type, islandIdx);
+        DistributeResources(occupiedCells, type, islandIdx, startPos);
 
         RenderIsland(startPos, type, islandIdx, islandGridSet);
     }
@@ -608,7 +608,18 @@ public class IslandManager : MonoBehaviour
         { type = t; clusterCount = count; clusterRadius = radius; spawnChance = chance; }
     }
 
-    private void DistributeResources(HashSet<Vector2> cells, IslandType biome, int islandIdx)
+    private static readonly ResourceType[] AllRequiredMaterials =
+    {
+        ResourceType.Wood,
+        ResourceType.Stone,
+        ResourceType.Iron,
+        ResourceType.Gold,
+        ResourceType.Animal,
+        ResourceType.Fruit,
+        ResourceType.Wheat
+    };
+
+    private void DistributeResources(HashSet<Vector2> cells, IslandType biome, int islandIdx, Vector2 islandCenter)
     {
         List<Vector2> cellList = new List<Vector2>(cells);
         cellList.RemoveAll(p => IsTerrainBlocked(Vector2Int.RoundToInt(p)));
@@ -648,6 +659,65 @@ public class IslandManager : MonoBehaviour
             {
                 Vector2 hubCenter = cellList[resRng.Next(0, cellList.Count)];
                 CreateResourceCluster(hubCenter, cfg.type, radius, chance, resRng);
+            }
+        }
+
+        // Guarantee at least 1 usable deposit of EVERY material on EVERY island
+        // (strictly outside the central 5x5 warehouse clearance so the starting warehouse never overwrites it!)
+        EnsureMinimumOneOfEachMaterial(cellList, islandCenter, resRng);
+    }
+
+    private void EnsureMinimumOneOfEachMaterial(List<Vector2> islandCells, Vector2 islandCenter, System.Random rng)
+    {
+        bool IsOutsideCenterWarehouse(Vector2 p) =>
+            Mathf.Abs(p.x - islandCenter.x) > 2.5f || Mathf.Abs(p.y - islandCenter.y) > 2.5f;
+
+        HashSet<ResourceType> present = new HashSet<ResourceType>();
+        List<Vector2> freeCandidates = new List<Vector2>();
+
+        for (int i = 0; i < islandCells.Count; i++)
+        {
+            Vector2 p = new Vector2(Mathf.Round(islandCells[i].x), Mathf.Round(islandCells[i].y));
+            if (!IsOutsideCenterWarehouse(p)) continue;
+
+            if (resourceNodes.TryGetValue(p, out ResourceType existing))
+            {
+                present.Add(existing);
+            }
+            else if (IsLand(p) && !IsTerrainBlocked(Vector2Int.RoundToInt(p)))
+            {
+                freeCandidates.Add(p);
+            }
+        }
+
+        for (int m = 0; m < AllRequiredMaterials.Length; m++)
+        {
+            ResourceType req = AllRequiredMaterials[m];
+            if (present.Contains(req)) continue;
+
+            if (freeCandidates.Count > 0)
+            {
+                int idx = rng.Next(0, freeCandidates.Count);
+                Vector2 spot = freeCandidates[idx];
+                freeCandidates.RemoveAt(idx);
+                SpawnResourceNode(spot, req);
+                present.Add(req);
+            }
+            else
+            {
+                // Extreme fallback if island is 100% packed: replace one cell of the most abundant resource
+                for (int i = 0; i < islandCells.Count; i++)
+                {
+                    Vector2 p = new Vector2(Mathf.Round(islandCells[i].x), Mathf.Round(islandCells[i].y));
+                    if (!IsOutsideCenterWarehouse(p)) continue;
+                    if (resourceNodes.TryGetValue(p, out ResourceType cur) && cur != req)
+                    {
+                        RemoveResourceNodeAt(p, false);
+                        SpawnResourceNode(p, req);
+                        present.Add(req);
+                        break;
+                    }
+                }
             }
         }
     }

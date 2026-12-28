@@ -80,6 +80,7 @@ public class Player_UI : MonoBehaviour
         (gameOverAnimator != null ? gameOverAnimator.IsShowing : (gameOverModal != null && gameOverModal.activeSelf)) ||
         (TradingUI.Instance != null && TradingUI.Instance.IsOpen) ||
         (WeaponForgeUI.Instance != null && WeaponForgeUI.Instance.IsOpen) ||
+        (WorldEventSystem.Instance != null && WorldEventSystem.Instance.IsDilemmaOpen) ||
         (ShipCargoUI.Instance != null && ShipCargoUI.Instance.IsSubModalOpen);
 
     // Resource state
@@ -2669,7 +2670,7 @@ public class Player_UI : MonoBehaviour
         {
             AddScoreboardRow(string.IsNullOrEmpty(PhotonNetwork.NickName) ? "Du" : PhotonNetwork.NickName, 1, true, true, CountWarehousesForActor(1));
             int enemyCount = CountWarehousesForActor(99);
-            if (enemyCount > 0) AddScoreboardRow("Insel-Gegner", 99, false, false, enemyCount);
+            if (enemyCount > 0) AddScoreboardRow(IslandWarlordAI.WarlordName, 99, false, false, enemyCount);
         }
     }
 

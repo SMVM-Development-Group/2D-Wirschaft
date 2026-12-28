@@ -39,6 +39,8 @@ public class Soldier : MonoBehaviour
     public int weaponModTier = 1;
     public Team team = Team.Player;
     public int ownerActorNumber = 0;
+    /// <summary>True for locally-simulated AI opponent soldiers (e.g. Solo Island Warlord).</summary>
+    public bool isLocalAI;
 
     [Header("Sprites (Preserved Prefab Fields)")]
     public Sprite spearSprite;
@@ -441,7 +443,7 @@ public class Soldier : MonoBehaviour
         movedThisFrame = false;
 
         // Remote soldiers: smooth network interpolation only (NEVER run local AI or re-broadcast!)
-        if (!IsOwnedByLocalPlayer)
+        if (!IsOwnedByLocalPlayer && !isLocalAI)
         {
             UpdateStatusEffects(simulateDamage: HasDeathAuthority);
             if (hasNetworkTargetPos)
@@ -601,7 +603,7 @@ public class Soldier : MonoBehaviour
             Soldier s = ActiveSoldiers[i];
             if (s == null || s == this || s.IsDead || s.isEmbarked || !s.gameObject.activeInHierarchy) continue;
             if (!IsHostileTo(s)) continue;
-            if (!FogProjector.IsVisible(s.Position2D)) continue;
+            if (!isLocalAI && !FogProjector.IsVisible(s.Position2D)) continue;
 
             float d = Vector2.Distance(Position2D, s.Position2D);
             if (d <= searchRadius && d < bestSolDist)
@@ -626,7 +628,7 @@ public class Soldier : MonoBehaviour
             Ship sh = Ship.ActiveShips[i];
             if (sh == null || !sh.gameObject.activeInHierarchy || sh.currentHP <= 0) continue;
             if (!IsHostileTo(sh)) continue;
-            if (!FogProjector.IsVisible(sh.transform.position)) continue;
+            if (!isLocalAI && !FogProjector.IsVisible(sh.transform.position)) continue;
 
             float d = Vector2.Distance(Position2D, sh.transform.position);
             if (d <= searchRadius && d < bestShipDist)
@@ -651,7 +653,7 @@ public class Soldier : MonoBehaviour
             if (b == null || !b.gameObject.activeInHierarchy || b.currentHP <= 0) continue;
             if (!IsHostileTo(b)) continue;
             if (b.GetComponent<Ship>() != null) continue;
-            if (!FogProjector.IsVisible(b.transform.position)) continue;
+            if (!isLocalAI && !FogProjector.IsVisible(b.transform.position)) continue;
 
             float d = b.DistanceToFootprint(Position2D);
             if (d <= searchRadius && d < bestBldDist)
@@ -773,7 +775,7 @@ public class Soldier : MonoBehaviour
         bool isCounter = false;
         float mult = soldier != null ? ComputeCounterMultiplier(soldier, out isCounter) : 1f;
         lastAttackWasCounter = isCounter;
-        float finalDmg = Mathf.Round(damage * mult);
+        float finalDmg = Mathf.Round(damage * mult * WorldEventSystem.GetDamageMultiplier(IsOwnedByLocalPlayer));
         int attackerActor = ownerActorNumber;
         WeaponMod activeMod = weaponMod;
         int activeTier = weaponModTier;
@@ -824,7 +826,7 @@ public class Soldier : MonoBehaviour
         var spec = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier);
         float mult = (soldierType == SoldierType.Spear ? 1.25f : 1.0f) * spec.shipDamageMult;
         lastAttackWasCounter = soldierType == SoldierType.Spear || spec.shipDamageMult > 1.2f;
-        int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult));
+        int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult * WorldEventSystem.GetDamageMultiplier(IsOwnedByLocalPlayer)));
         int attackerActor = ownerActorNumber;
         Vector3 initialTargetPos = target.transform.position;
 
@@ -852,7 +854,7 @@ public class Soldier : MonoBehaviour
         // Swords excel at raiding/sieging buildings (+35%), Fire Arrows & Flame Swords burn structures!
         float mult = (soldierType == SoldierType.Sword ? 1.35f : 1.0f) * spec.buildingDamageMult;
         lastAttackWasCounter = soldierType == SoldierType.Sword || spec.buildingDamageMult > 1.2f;
-        int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult));
+        int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult * WorldEventSystem.GetDamageMultiplier(IsOwnedByLocalPlayer)));
         int attackerActor = ownerActorNumber;
         Vector3 hitPos = new Vector3(impactPoint.x, impactPoint.y, -0.25f);
 
@@ -1053,8 +1055,8 @@ public class Soldier : MonoBehaviour
             return;
         }
 
-        bool hasFruit = ResourceManager.Instance != null && ResourceManager.Instance.HasResource("wüstenfrucht", 1);
-        float rate = hasFruit ? FruitBoostRegenPerSec : BaseRegenPerSec;
+        bool hasFruit = IsOwnedByLocalPlayer && ResourceManager.Instance != null && ResourceManager.Instance.HasResource("wüstenfrucht", 1);
+        float rate = (hasFruit ? FruitBoostRegenPerSec : BaseRegenPerSec) * WorldEventSystem.GetHealMultiplier();
         if (poisonTimer > 0f) rate *= 0.25f; // Poison cuts healing by 75%!
         float healed = Mathf.Min(maxHealth - currentHealth, rate * Time.deltaTime);
         if (healed <= 0f) return;
@@ -1211,6 +1213,10 @@ public class Soldier : MonoBehaviour
         if (IsOwnedByLocalPlayer && Player_UI.Instance != null)
         {
             Player_UI.Instance.AddResource("soldaten", -1);
+        }
+        else if (isLocalAI)
+        {
+            IslandWarlordAI.NotifyAISoldierDied(this);
         }
 
         SelectionManager.Instance?.NotifySoldierDestroyed(this);

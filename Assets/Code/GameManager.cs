@@ -190,6 +190,9 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         EnsureManagerExists<ShipCargoUI>();
         EnsureManagerExists<ShipSailingMode>();
         EnsureManagerExists<WeaponForgeUI>();
+        EnsureManagerExists<OceanTreasureSystem>();
+        EnsureManagerExists<WorldEventSystem>();
+        EnsureManagerExists<ImperialQuestTracker>();
         WeaponUpgradeSystem.ResetForNewMatch();
     }
 
@@ -411,27 +414,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
     private void SpawnDummyOpponent()
     {
-        int dummyActor = 99;
         int dummyIdx = LocalIslandIndex == 0 ? 1 : 0;
-        Vector2 dummyPos = IslandManager.Instance.GetIslandPosition(dummyIdx);
-
-        BuildingManager.Instance.SpawnMainWarehouse(dummyPos, false, dummyActor);
-
-        BuildingData woodData = BuildingManager.Instance.GetBuildingDataByName("Holzhütte");
-        if (woodData != null)
-        {
-            Vector2 buildPos = FindSafeDummyCell(dummyPos + new Vector2(0f, 4f));
-            if (IslandManager.IsLand(buildPos) && !IslandManager.IsTerrainBlocked(Vector2Int.RoundToInt(buildPos)) && !BuildingManager.IsOccupied(buildPos))
-            {
-                BuildingManager.Instance.SpawnBuilding(woodData, buildPos, false, 0, -1, -1, dummyActor, 990001, true);
-            }
-        }
-
-        // Spawn 2 dummy guard soldiers near dummy warehouse on guaranteed walkable tiles
-        Vector2 guard1 = FindSafeDummyCell(dummyPos + new Vector2(-3f, -2f));
-        Vector2 guard2 = FindSafeDummyCell(dummyPos + new Vector2(3f, -2f));
-        SpawnSoldierFromNetwork(990101, SoldierType.Spear, WeaponMaterial.Wood, dummyActor, guard1);
-        SpawnSoldierFromNetwork(990102, SoldierType.Sword, WeaponMaterial.Wood, dummyActor, guard2);
+        IslandWarlordAI.StartForSoloMatch(dummyIdx);
     }
 
     private static Vector2 FindSafeDummyCell(Vector2 preferred)
@@ -569,6 +553,13 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                     int stTier = stData.Length >= 4 ? System.Convert.ToInt32(stData[3]) : 1;
                     if (stSol != null)
                         stSol.ApplyWeaponModStatus((WeaponMod)System.Convert.ToInt32(stData[1]), stTier, System.Convert.ToInt32(stData[2]), broadcast: false);
+                }
+                break;
+
+            case NetEvents.TreasureClaim:
+                if (photonEvent.CustomData is object[] tcData && tcData.Length >= 1)
+                {
+                    OceanTreasureSystem.ReceiveNetworkClaim(System.Convert.ToInt32(tcData[0]));
                 }
                 break;
 

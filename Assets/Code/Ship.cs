@@ -31,6 +31,8 @@ public class Ship : MonoBehaviour
     public int shipLevel = 1;
     public static float RevealRadius(int level) => (level >= 3 ? 12f : level == 2 ? 10f : 9f) * 1.7f;
     public bool isLocal = true;
+    /// <summary>True for locally-simulated AI opponent warships (Solo Island Warlord).</summary>
+    public bool isLocalAI;
     public List<ShipSlot> slots = new List<ShipSlot>();
 
     public float moveSpeed = 2.6f;
@@ -41,7 +43,7 @@ public class Ship : MonoBehaviour
     public Villager assignedCrew;
     public Vector2Int spawnOrigin;
     public Color selectedColor = new Color(0.95f, 0.85f, 0.35f, 1f);
-    public bool HasLeftDock { get; private set; }
+    public bool HasLeftDock { get; internal set; }
     public bool autoBoardNearbySoldiers = false;
 
     public System.Action<Ship> OnShipClicked;
@@ -171,7 +173,7 @@ public class Ship : MonoBehaviour
             currentHP = buildingInstance.currentHP;
         }
 
-        if (!isLocal)
+        if (!isLocal && !isLocalAI)
         {
             if (hasNetTransform)
             {
@@ -186,13 +188,13 @@ public class Ship : MonoBehaviour
 
         if (!IsConstructed()) return;
 
-        if (assignedCrew == null) AssignFirstAvailableVillager();
+        if (isLocal && assignedCrew == null) AssignFirstAvailableVillager();
 
         if (isMoving)
         {
             UpdateSailingMovement();
         }
-        else if (autoBoardNearbySoldiers && HasFreeSlot())
+        else if (isLocal && autoBoardNearbySoldiers && HasFreeSlot())
         {
             autoBoardTimer -= Time.deltaTime;
             if (autoBoardTimer <= 0f)
@@ -202,25 +204,30 @@ public class Ship : MonoBehaviour
             }
         }
 
+        if (isLocal)
+        {
+            OceanTreasureSystem.CheckShipPickup(this);
+        }
+
         if (IsMilitaryShip())
         {
             UpdateNavalCombat();
         }
 
-        UpdateSelectedOverlays();
+        if (isLocal) UpdateSelectedOverlays();
     }
 
     // ── Sailing & Full-Map Water Pathfinding ─────────────────────────────────
 
     public void MoveTo(Vector3 destination)
     {
-        if (!isLocal || !IsConstructed())
+        if ((!isLocal && !isLocalAI) || !IsConstructed())
         {
-            NotificationManager.Instance?.Notify("ship_not_ready", "Schiff ist noch im Bau!", 2.5f, NotificationType.Warning);
+            if (isLocal) NotificationManager.Instance?.Notify("ship_not_ready", "Schiff ist noch im Bau!", 2.5f, NotificationType.Warning);
             return;
         }
 
-        if (!HasCrew())
+        if (isLocal && !HasCrew())
         {
             AssignFirstAvailableVillager();
             if (!HasCrew())
@@ -316,7 +323,7 @@ public class Ship : MonoBehaviour
         float headingRad = (newAngle + 90f) * Mathf.Deg2Rad;
         Vector2 heading = new Vector2(Mathf.Cos(headingRad), Mathf.Sin(headingRad));
         float align = Mathf.Clamp01(Vector2.Dot(heading, dir.normalized) * 0.5f + 0.5f);
-        float effSpeed = moveSpeed * Mathf.Lerp(0.38f, 1.0f, align);
+        float effSpeed = moveSpeed * Mathf.Lerp(0.38f, 1.0f, align) * (isLocal ? WorldEventSystem.GetShipSpeedMultiplier() : 1f);
 
         Vector2 nextPos = Vector2.MoveTowards(pos, wp, effSpeed * Time.deltaTime);
         transform.position = new Vector3(nextPos.x, nextPos.y, transform.position.z);
@@ -329,8 +336,8 @@ public class Ship : MonoBehaviour
             CombatVFX.SpawnShipWake(transform.position, newAngle, shipLevel >= 3 ? 1.35f : (shipLevel == 2 ? 1.12f : 0.92f));
         }
 
-        // Keep permanent exploration in sync with the live sight radius.
-        if (Vector2.Distance(nextPos, lastExploredPos) >= 3.0f)
+        // Keep permanent exploration in sync with the live sight radius (player ships only!).
+        if (isLocal && Vector2.Distance(nextPos, lastExploredPos) >= 3.0f)
         {
             lastExploredPos = nextPos;
             FogRevealer fr = GetComponent<FogRevealer>();
@@ -374,7 +381,7 @@ public class Ship : MonoBehaviour
         {
             Ship other = ActiveShips[i];
             if (other == null || other == this || other.ownerActorNumber == ownerActorNumber || other.currentHP <= 0) continue;
-            if (!FogProjector.IsVisible(other.transform.position)) continue;
+            if (!isLocalAI && !FogProjector.IsVisible(other.transform.position)) continue;
             float d = Vector2.Distance(transform.position, other.transform.position);
             if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestShip = other; }
         }
@@ -396,7 +403,7 @@ public class Ship : MonoBehaviour
         {
             Soldier s = Soldier.ActiveSoldiers[i];
             if (s == null || s.IsDead || s.isEmbarked || s.ownerActorNumber == ownerActorNumber) continue;
-            if (!FogProjector.IsVisible(s.Position2D)) continue;
+            if (!isLocalAI && !FogProjector.IsVisible(s.Position2D)) continue;
             float d = Vector2.Distance(transform.position, s.Position2D);
             if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestSol = s; }
         }
@@ -418,7 +425,7 @@ public class Ship : MonoBehaviour
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (b == null || b.ownerActorNumber == ownerActorNumber || b.currentHP <= 0 || b.GetComponent<Ship>() != null) continue;
-            if (!FogProjector.IsVisible(b.transform.position)) continue;
+            if (!isLocalAI && !FogProjector.IsVisible(b.transform.position)) continue;
             float d = b.DistanceToFootprint(transform.position);
             if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestBld = b; }
         }
@@ -1048,6 +1055,10 @@ public class Ship : MonoBehaviour
         {
             NotificationManager.Instance?.NotifyAt("ship_sunk", $"{GetShipName()} wurde versenkt!", transform.position, 5f, NotificationType.Combat);
             Player_UI.Instance?.TriggerMinimapPing(transform.position, UITheme.AccentRedHi);
+        }
+        else if (isLocalAI)
+        {
+            IslandWarlordAI.NotifyAIShipSunk(this);
         }
 
         CombatVFX.SpawnCannonExplosion(transform.position);
