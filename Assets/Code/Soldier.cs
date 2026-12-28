@@ -89,6 +89,7 @@ public class Soldier : MonoBehaviour
     private float lastDamageTakenTime = -10f;
     private float nextRepathTime;
     private float nextPatrolRetryTime;
+    private const float ScanInterval = 0.25f;
     private float nextTargetScanTime;
     private float hitFlashTimer;
     private float shieldFlashTimer;
@@ -495,7 +496,10 @@ public class Soldier : MonoBehaviour
         // Scan for threats periodically (4Hz instead of every frame)
         if (!isFocusTargetOrder && Time.time >= nextTargetScanTime)
         {
-            nextTargetScanTime = Time.time + 0.25f;
+            // Give each soldier a stable phase so a slow frame cannot synchronize the army.
+            float phase = ((netId * 7) & 15) * (ScanInterval / 16f);
+            float now = Time.time;
+            nextTargetScanTime = now + (ScanInterval - Mathf.Repeat(now - phase, ScanInterval));
             AcquireBestTarget();
         }
 
@@ -589,7 +593,10 @@ public class Soldier : MonoBehaviour
 
     private void AcquireBestTarget()
     {
+        Vector2 origin = Position2D;
         float searchRadius = GetAggroSearchRadius();
+        float radiusSq = searchRadius * searchRadius;
+        // Only query fog for candidates that could improve the nearest visible target.
         attackTarget = null;
         attackShipTarget = null;
         attackBuildingTarget = null;
@@ -597,20 +604,19 @@ public class Soldier : MonoBehaviour
 
         // 1. Hostile Soldiers (highest priority, respects Fog of War & embarked state!)
         Soldier bestSol = null;
-        float bestSolDist = float.MaxValue;
+        float bestSolDistSq = float.MaxValue;
         for (int i = 0; i < ActiveSoldiers.Count; i++)
         {
             Soldier s = ActiveSoldiers[i];
             if (s == null || s == this || s.IsDead || s.isEmbarked || !s.gameObject.activeInHierarchy) continue;
             if (!IsHostileTo(s)) continue;
-            if (!isLocalAI && !FogProjector.IsVisible(s.Position2D)) continue;
+            Vector2 targetPos = s.Position2D;
+            float distanceSq = (targetPos - origin).sqrMagnitude;
+            if (distanceSq > radiusSq || distanceSq >= bestSolDistSq) continue;
+            if (!isLocalAI && !FogProjector.IsVisible(targetPos)) continue;
 
-            float d = Vector2.Distance(Position2D, s.Position2D);
-            if (d <= searchRadius && d < bestSolDist)
-            {
-                bestSolDist = d;
-                bestSol = s;
-            }
+            bestSolDistSq = distanceSq;
+            bestSol = s;
         }
         if (bestSol != null)
         {
@@ -622,20 +628,19 @@ public class Soldier : MonoBehaviour
 
         // 2. Hostile Ships within range (respects Fog of War!)
         Ship bestShip = null;
-        float bestShipDist = float.MaxValue;
+        float bestShipDistSq = float.MaxValue;
         for (int i = 0; i < Ship.ActiveShips.Count; i++)
         {
             Ship sh = Ship.ActiveShips[i];
             if (sh == null || !sh.gameObject.activeInHierarchy || sh.currentHP <= 0) continue;
             if (!IsHostileTo(sh)) continue;
-            if (!isLocalAI && !FogProjector.IsVisible(sh.transform.position)) continue;
+            Vector2 targetPos = sh.transform.position;
+            float distanceSq = (targetPos - origin).sqrMagnitude;
+            if (distanceSq > radiusSq || distanceSq >= bestShipDistSq) continue;
+            if (!isLocalAI && !FogProjector.IsVisible(targetPos)) continue;
 
-            float d = Vector2.Distance(Position2D, sh.transform.position);
-            if (d <= searchRadius && d < bestShipDist)
-            {
-                bestShipDist = d;
-                bestShip = sh;
-            }
+            bestShipDistSq = distanceSq;
+            bestShip = sh;
         }
         if (bestShip != null)
         {
@@ -646,25 +651,24 @@ public class Soldier : MonoBehaviour
 
         // 3. Hostile Buildings (measured to footprint edge, respects Fog of War!)
         BuildingInstance bestBld = null;
-        float bestBldDist = float.MaxValue;
+        float bestBldDistSq = float.MaxValue;
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (b == null || !b.gameObject.activeInHierarchy || b.currentHP <= 0) continue;
             if (!IsHostileTo(b)) continue;
+            float distanceSq = (b.GetClosestPointOnFootprint(origin) - origin).sqrMagnitude;
+            if (distanceSq > radiusSq || distanceSq >= bestBldDistSq) continue;
             if (b.GetComponent<Ship>() != null) continue;
-            if (!isLocalAI && !FogProjector.IsVisible(b.transform.position)) continue;
+            Vector2 targetPos = b.transform.position;
+            if (!isLocalAI && !FogProjector.IsVisible(targetPos)) continue;
 
-            float d = b.DistanceToFootprint(Position2D);
-            if (d <= searchRadius && d < bestBldDist)
-            {
-                bestBldDist = d;
-                bestBld = b;
-            }
+            bestBldDistSq = distanceSq;
+            bestBld = b;
         }
         attackBuildingTarget = bestBld;
         if (bestBld == null && VillagerManager.Instance != null)
-            villagerTarget = VillagerManager.Instance.FindEnemyNear(Position2D, searchRadius, ownerActorNumber);
+            villagerTarget = VillagerManager.Instance.FindEnemyNear(origin, searchRadius, ownerActorNumber);
     }
 
     private void HandleCombatVsUnit(Vector2 targetPos)
@@ -1328,12 +1332,13 @@ public class Soldier : MonoBehaviour
         Vector2 push = Vector2.zero;
         int neighbors = 0;
         const float sepRadius = 0.72f;
+        Vector2 origin = Position2D;
 
         for (int i = 0; i < ActiveSoldiers.Count; i++)
         {
             Soldier other = ActiveSoldiers[i];
             if (other == null || other == this || other.IsDead || other.isEmbarked) continue;
-            Vector2 diff = Position2D - other.Position2D;
+            Vector2 diff = origin - other.Position2D;
             float sqr = diff.sqrMagnitude;
             if (sqr < sepRadius * sepRadius && sqr > 0.0001f)
             {
@@ -1352,7 +1357,7 @@ public class Soldier : MonoBehaviour
         {
             // Clamp push magnitude so dense ship disembarks never teleport-launch units!
             push = Vector2.ClampMagnitude(push, 0.35f);
-            Vector2 candidate = Position2D + push * Mathf.Min(1f, Time.deltaTime * 2.5f);
+            Vector2 candidate = origin + push * Mathf.Min(1f, Time.deltaTime * 2.5f);
             if (BuildingManager.IsWalkable(candidate))
             {
                 transform.position = new Vector3(candidate.x, candidate.y, -0.24f);

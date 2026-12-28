@@ -165,7 +165,7 @@ public static class IslesPlayCheck {
     static void CheckBarracksAndShips(){
         var manager=BuildingManager.Instance;
         string[] names={"SmallShip","MediumShip","LargeShip"};
-        float[] radii={15.3f,17f,20.4f};
+        float[] radii={22.95f,25.5f,30.6f};
         for(int i=0;i<names.Length;i++){
             var data=Resources.Load<BuildingData>("BuildingData/"+names[i]);
             var ship=manager.SpawnBuilding(data,new Vector2(-110+i*65,-150),startConstructed:true);
