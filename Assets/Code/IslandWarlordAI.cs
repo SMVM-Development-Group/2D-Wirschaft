@@ -401,7 +401,7 @@ public class IslandWarlordAI : MonoBehaviour
             if (taken) continue;
 
             BuildingData colonyWh = BuildingManager.GetOrCreateColonyWarehouseData();
-            Vector2 whPos = FindSafeLand(pos);
+            Vector2 whPos = FindSafeLand(pos, 3, 3, avoidResources: true);
             if (colonyWh != null && IslandManager.IsLand(whPos))
             {
                 BuildingManager.Instance.SpawnBuilding(colonyWh, whPos, false, 0, -1, -1, WarlordActor, AllocId(), true);
@@ -531,7 +531,7 @@ public class IslandWarlordAI : MonoBehaviour
             if (list[i] == null || list[i].IsDead) list.RemoveAt(i);
     }
 
-    private static Vector2 FindSafeLand(Vector2 preferred, int w = 1, int h = 1)
+    private static Vector2 FindSafeLand(Vector2 preferred, int w = 1, int h = 1, bool avoidResources = false)
     {
         Vector2Int p = BuildingManager.ToGrid(preferred);
         for (int r = 0; r <= 12; r++)
@@ -541,13 +541,13 @@ public class IslandWarlordAI : MonoBehaviour
             {
                 if (r > 0 && Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
                 Vector2Int c = new Vector2Int(p.x + dx, p.y + dy);
-                if (IsFootprintFreeLand(c, w, h)) return new Vector2(c.x, c.y);
+                if (IsFootprintFreeLand(c, w, h, avoidResources)) return new Vector2(c.x, c.y);
             }
         }
         return preferred;
     }
 
-    private static bool IsFootprintFreeLand(Vector2Int center, int w, int h)
+    private static bool IsFootprintFreeLand(Vector2Int center, int w, int h, bool avoidResources)
     {
         float sx = -(w - 1) * 0.5f;
         float sy = -(h - 1) * 0.5f;
@@ -556,6 +556,8 @@ public class IslandWarlordAI : MonoBehaviour
         {
             Vector2Int cell = BuildingManager.ToGrid(new Vector2(center.x + sx + x, center.y + sy + y));
             if (!IslandManager.IsLand(cell) || IslandManager.IsTerrainBlocked(cell) || BuildingManager.IsOccupied(cell))
+                return false;
+            if (avoidResources && IslandManager.GetResourceType(cell) != ResourceType.None)
                 return false;
         }
         return true;

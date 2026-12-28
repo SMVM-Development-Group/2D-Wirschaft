@@ -575,6 +575,12 @@ public class PlacementManager : MonoBehaviour
                     if (targetIslandId < 0) targetIslandId = islandId;
                 }
 
+                if (currentBuilding.isWarehouseType && IslandManager.GetResourceType(grid) != ResourceType.None)
+                {
+                    reason = "Lagerhaus kann nicht auf Rohstoffvorkommen gebaut werden.";
+                    return false;
+                }
+
                 if (requiresResource && IslandManager.GetResourceType(grid) == currentBuilding.requiredResourceType)
                 {
                     foundRequiredResource = true;

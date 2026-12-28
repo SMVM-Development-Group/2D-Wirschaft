@@ -658,7 +658,7 @@ public class IslandManager : MonoBehaviour
             for (int h = 0; h < clusters; h++)
             {
                 Vector2 hubCenter = cellList[resRng.Next(0, cellList.Count)];
-                CreateResourceCluster(hubCenter, cfg.type, radius, chance, resRng);
+                CreateResourceCluster(hubCenter, cfg.type, radius, chance, resRng, islandCenter);
             }
         }
 
@@ -765,7 +765,7 @@ public class IslandManager : MonoBehaviour
         }
     }
 
-    private void CreateResourceCluster(Vector2 center, ResourceType type, int radius, float spawnChance, System.Random rng)
+    private void CreateResourceCluster(Vector2 center, ResourceType type, int radius, float spawnChance, System.Random rng, Vector2 islandCenter)
     {
         for (int x = -radius; x <= radius; x++)
         {
@@ -774,6 +774,9 @@ public class IslandManager : MonoBehaviour
                 if (x * x + y * y <= radius * radius)
                 {
                     Vector2 pos = new Vector2(Mathf.Round(center.x + x), Mathf.Round(center.y + y));
+                    // Keep the central 5x5 Hauptlager clearing strictly free of resource deposits!
+                    if (Mathf.Abs(pos.x - islandCenter.x) <= 2f && Mathf.Abs(pos.y - islandCenter.y) <= 2f)
+                        continue;
                     if (IsLand(pos) && !IsTerrainBlocked(Vector2Int.RoundToInt(pos)) &&
                         !resourceNodes.ContainsKey(pos) && rng.NextDouble() < spawnChance)
                     {
