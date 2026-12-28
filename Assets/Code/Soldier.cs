@@ -1634,8 +1634,8 @@ public class Soldier : MonoBehaviour
             float scale = maxDim > 0.01f ? (tierSize / maxDim) : tierSize;
             transform.localScale = new Vector3(scale, scale, 1f);
         }
-        // Keep base sprite crisp (shader handles armor darkening + silhouette rim cleanly without washing out outlines!)
-        float tintAmt = t == 1 ? 0.12f : (t == 2 ? 0.18f : 0.24f);
+        // Keep base sprite crisp so Team Color is NEVER washed out by elemental weapon tints!
+        float tintAmt = t == 1 ? 0.05f : (t == 2 ? 0.09f : 0.13f);
         baseSpriteColor = Color.Lerp(neutral, Color.Lerp(trimCol, secCol, 0.25f), tintAmt);
         if (spriteRenderer != null && hitFlashTimer <= 0f) spriteRenderer.color = baseSpriteColor;
 
@@ -1645,7 +1645,7 @@ public class Soldier : MonoBehaviour
         {
             weaponAuraObj.SetActive(!isEmbarked && !IsDead);
             weaponAuraRenderer.sprite = SoldierSkin2D.GetRuneRingSprite();
-            float alpha = t == 1 ? 0.62f : (t == 2 ? 0.82f : 0.96f);
+            float alpha = t == 1 ? 0.24f : (t == 2 ? 0.36f : 0.48f);
             weaponAuraRenderer.color = new Color(trimCol.r, trimCol.g, trimCol.b, alpha);
         }
     }
@@ -1771,27 +1771,26 @@ public class Soldier : MonoBehaviour
             skin2D.UpdateVisual(facing, isAtk, atkNorm, movedThisFrame, walkAnimPhase, 1f);
         }
 
-        // Animate tiered 2D weapon aura rune ring + ambient motes (Stufe I -> II -> III!)
+        // Animate restrained 2D weapon aura rune ring + subtle Stufe-III sparks
         if (weaponMod != WeaponMod.None && weaponAuraObj != null && weaponAuraObj.activeSelf)
         {
             int t = Mathf.Clamp(weaponModTier, 1, WeaponUpgradeSystem.MaxTier);
             Vector3 ps = transform.localScale;
             float invX = Mathf.Abs(ps.x) > 0.01f ? 1f / ps.x : 1f;
             float invY = Mathf.Abs(ps.y) > 0.01f ? 1f / ps.y : 1f;
-            float baseW = t == 1 ? 0.78f : (t == 2 ? 0.96f : 1.16f);
-            float pulse = 1f + (0.06f + t * 0.03f) * Mathf.Sin(Time.time * (3.2f + t * 1.1f) + walkAnimPhase);
-            weaponAuraObj.transform.localScale = new Vector3(baseW * pulse * invX, baseW * 0.48f * pulse * invY, 1f);
-            weaponAuraObj.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Sin(Time.time * (1.2f + t * 0.4f) + walkPhaseOffset()) * 14f);
+            float baseW = t == 1 ? 0.62f : (t == 2 ? 0.72f : 0.82f);
+            float pulse = 1f + 0.04f * Mathf.Sin(Time.time * 2.8f + walkAnimPhase);
+            weaponAuraObj.transform.localScale = new Vector3(baseW * pulse * invX, baseW * 0.44f * pulse * invY, 1f);
 
-            if (!IslesView.IsActive3D && t >= 2)
+            if (!IslesView.IsActive3D && t >= 3)
             {
                 aura2DMoteTimer -= Time.deltaTime;
                 if (aura2DMoteTimer <= 0f)
                 {
-                    aura2DMoteTimer = t >= 3 ? 0.42f : 0.80f;
+                    aura2DMoteTimer = 1.45f;
                     WeaponUpgradeSystem.GetSkinAndAuraPalette(weaponMod, out _, out Color trimCol, out Color secCol);
                     Color mc = Color.Lerp(trimCol, secCol, Random.value);
-                    mc.a = 0.85f;
+                    mc.a = 0.65f;
                     CombatVFX.SpawnStatusEffectTick(transform.position, mc, isRing: false);
                 }
             }
@@ -1806,16 +1805,20 @@ public class Soldier : MonoBehaviour
         float invX = Mathf.Abs(ps.x) > 0.01f ? 1f / ps.x : 1f;
         float invY = Mathf.Abs(ps.y) > 0.01f ? 1f / ps.y : 1f;
 
-        // Team Color Base Dot / Ring
+        // High-Contrast Friend-vs-Foe Base Ring (Own = Crisp Emerald/Team, Enemy = Unmistakable Crimson Red!)
         if (teamRingObj == null)
         {
             teamRingObj = new GameObject("TeamRing");
             teamRingObj.transform.SetParent(transform, false);
-            teamRingObj.transform.localScale = new Vector3(0.56f * invX, 0.26f * invY, 1f);
+            float ringW = IsOwnedByLocalPlayer ? 0.62f : 0.70f;
+            float ringH = IsOwnedByLocalPlayer ? 0.28f : 0.32f;
+            teamRingObj.transform.localScale = new Vector3(ringW * invX, ringH * invY, 1f);
             teamRingObj.transform.localPosition = new Vector3(0f, -0.28f * invY, 0.02f);
             teamRingRenderer = teamRingObj.AddComponent<SpriteRenderer>();
             UnitSpriteAnimation.SetGroundMarker(teamRingRenderer);
-            teamRingRenderer.color = new Color(teamColor.r, teamColor.g, teamColor.b, 0.65f);
+            teamRingRenderer.color = IsOwnedByLocalPlayer
+                ? new Color(0.20f, 0.88f, 0.56f, 0.78f)
+                : new Color(1.00f, 0.14f, 0.14f, 0.90f);
             teamRingRenderer.sortingOrder = 19;
         }
 
@@ -1865,7 +1868,9 @@ public class Soldier : MonoBehaviour
             Destroy(bg.GetComponent<MeshCollider>());
             Renderer bgR = bg.GetComponent<Renderer>();
             hpBarBgMat = new Material(safeShader);
-            hpBarBgMat.color = new Color(0.05f, 0.06f, 0.08f, 0.85f);
+            hpBarBgMat.color = IsOwnedByLocalPlayer
+                ? new Color(0.05f, 0.08f, 0.07f, 0.88f)
+                : new Color(0.32f, 0.04f, 0.04f, 0.95f);
             bgR.sharedMaterial = hpBarBgMat;
             bgR.sortingOrder = 35;
 
@@ -1880,6 +1885,21 @@ public class Soldier : MonoBehaviour
             hpBarFillRend.sharedMaterial = hpBarFillMat;
             hpBarFillRend.sortingOrder = 36;
             hpBarFill = fill.transform;
+
+            // Small crisp crimson hostile diamond above enemy HP bars (reuses hpBarFillMat -> zero leak!)
+            if (!IsOwnedByLocalPlayer)
+            {
+                GameObject foePip = GameObject.CreatePrimitive(PrimitiveType.Quad);
+                foePip.name = "HostilePip";
+                foePip.transform.SetParent(hpBarRoot.transform, false);
+                foePip.transform.localPosition = new Vector3(0f, 0.12f, -0.02f);
+                foePip.transform.localRotation = Quaternion.Euler(0f, 0f, 45f);
+                foePip.transform.localScale = new Vector3(0.11f, 0.11f, 1f);
+                Destroy(foePip.GetComponent<MeshCollider>());
+                Renderer pr = foePip.GetComponent<Renderer>();
+                pr.sharedMaterial = hpBarFillMat;
+                pr.sortingOrder = 38;
+            }
 
             if (shield > 0f)
             {
@@ -1930,8 +1950,8 @@ public class Soldier : MonoBehaviour
         if (hpBarFillMat != null)
         {
             hpBarFillMat.color = IsOwnedByLocalPlayer
-                ? Color.Lerp(UITheme.TextNegative, UITheme.TextPositive, pct)
-                : PlayerColorUtility.GetColorForActor(ownerActorNumber, false);
+                ? Color.Lerp(UITheme.TextNegative, new Color(0.24f, 0.92f, 0.48f, 1f), pct)
+                : new Color(0.98f, 0.18f, 0.18f, 1f);
         }
 
         if (shieldBarObj != null && shieldBarFill != null && shield > 0f)

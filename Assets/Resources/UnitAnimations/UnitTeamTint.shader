@@ -63,21 +63,19 @@ Shader "Isles of Wealth/Unit Team Tint"
                 half shade = 0.48 + luma;
                 sprite.rgb = lerp(sprite.rgb, saturate(_TeamColor.rgb * shade), mask);
 
-                // Upgraded Soldier 2D War-Armor Hardening (preserves crisp ink outlines & team mask!)
+                // Upgraded Soldier 2D War-Armor Hardening (strictly protects crisp ink outlines & Team Color mask!)
                 if (_ArmorTint.a > 0.001h && sprite.a > 0.1h)
                 {
                     half nonInk = smoothstep(0.14h, 0.34h, luma);
-                    half armorWeight = _ArmorTint.a * nonInk * (1.0h - mask * 0.55h);
-                    half3 forged = saturate(sprite.rgb * lerp(half3(1,1,1), _ArmorTint.rgb * 1.45h + 0.10h, armorWeight));
-                    // High-contrast battle-hardened sheen
-                    forged = lerp(forged, pow(max(forged, 0.001h), 1.18h) * 1.12h, armorWeight * 0.65h);
+                    half armorWeight = _ArmorTint.a * nonInk * (1.0h - mask * 0.88h);
+                    half3 forged = saturate(sprite.rgb * lerp(half3(1,1,1), _ArmorTint.rgb * 1.28h + 0.14h, armorWeight));
                     sprite.rgb = forged;
                 }
 
-                // Upgraded Soldier 2D Elemental Silhouette Rim Glow (Stufe I -> II -> III!)
+                // Subtle 2D Elemental Silhouette Rim Glint (Stufe I -> II -> III)
                 if (_RimGlow.a > 0.001h)
                 {
-                    float2 stepUV = _MainTex_TexelSize.xy * 2.2;
+                    float2 stepUV = _MainTex_TexelSize.xy * 1.5;
                     half aL = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv + float2(-stepUV.x, 0)).a;
                     half aR = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv + float2( stepUV.x, 0)).a;
                     half aU = SAMPLE_TEXTURE2D(_MainTex, sampler_MainTex, input.uv + float2(0,  stepUV.y)).a;
@@ -85,12 +83,11 @@ Shader "Isles of Wealth/Unit Team Tint"
                     half neighborMax = max(max(aL, aR), max(aU, aD));
                     half neighborMin = min(min(aL, aR), min(aU, aD));
 
-                    // Outer elemental halo + inner glowing armor edge
                     half outerEdge = saturate(neighborMax - sprite.a);
                     half innerEdge = sprite.a * saturate(1.0h - neighborMin);
-                    half rim = saturate(outerEdge * 1.35h + innerEdge * 0.55h) * _RimGlow.a;
-                    sprite.rgb = lerp(sprite.rgb, _RimGlow.rgb * 1.35h, rim);
-                    sprite.a = max(sprite.a, outerEdge * _RimGlow.a * 0.88h);
+                    half rim = saturate(outerEdge * 0.85h + innerEdge * 0.35h) * _RimGlow.a;
+                    sprite.rgb = lerp(sprite.rgb, _RimGlow.rgb * 1.15h, rim);
+                    sprite.a = max(sprite.a, outerEdge * _RimGlow.a * 0.62h);
                 }
 
                 return sprite * input.color;
