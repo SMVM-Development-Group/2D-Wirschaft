@@ -154,8 +154,86 @@ public static class IslesPlayCheck {
             RenderTexture.active=null;cam.targetTexture=null;Object.Destroy(rt);Object.Destroy(t);
         }
         if(cycles==1){CheckZoom();cycles++;return;}
-        if(++cycles>20){SessionState.SetBool(Key,false);EditorApplication.Exit(0);return;}
+        if(++cycles>20){
+            SessionState.SetBool(Key,false);
+            try{CheckBarracksAndShips();EditorApplication.Exit(0);}
+            catch(System.Exception e){Debug.LogException(e);EditorApplication.Exit(6);}
+            return;
+        }
         IslesView.TestMode=three?0:1+cycles/2%3;
+    }
+    static void CheckBarracksAndShips(){
+        var manager=BuildingManager.Instance;
+        string[] names={"SmallShip","MediumShip","LargeShip"};
+        float[] radii={15.3f,17f,20.4f};
+        for(int i=0;i<names.Length;i++){
+            var data=Resources.Load<BuildingData>("BuildingData/"+names[i]);
+            var ship=manager.SpawnBuilding(data,new Vector2(-110+i*65,-150),startConstructed:true);
+            var sight=ship.GetComponent<FogRevealer>();
+            if(!sight.isLocalPlayer||!sight.enabled||Mathf.Abs(sight.radius-radii[i])>.001f)
+                throw new System.Exception(names[i]+" radius "+sight.radius);
+            Debug.Log("ISLES sight "+names[i]+" "+sight.radius);
+        }
+        var barracks=manager.SpawnBuilding(AssetDatabase.LoadAssetAtPath<BuildingData>("Assets/Data/Buildings/Land/Kaserne.asset"),Vector2.zero,startConstructed:true);
+        // Spawn and inspect in the same editor callback, before Start runs.
+        typeof(BuildingInstance).GetField("isConstructed",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(barracks,true);
+        var panel=BuildingInfoPanel.Instance;
+        panel.Show(barracks);
+        var flags=BindingFlags.Instance|BindingFlags.NonPublic;
+        var scroll=(UnityEngine.UI.ScrollRect)typeof(BuildingInfoPanel).GetField("contentScroll",flags).GetValue(panel);
+        var root=(RectTransform)scroll.transform.parent;
+        var cam=new GameObject("Inspector camera").AddComponent<Camera>();
+        cam.clearFlags=CameraClearFlags.SolidColor;
+        cam.backgroundColor=Color.black;
+        cam.enabled=false;
+        cam.transform.position=new Vector3(5000,5000,-50);
+        var rt=RenderTexture.GetTemporary(500,820,24);
+        cam.targetTexture=rt;
+        var canvas=new GameObject("Inspector test",typeof(Canvas)).GetComponent<Canvas>();
+        canvas.renderMode=RenderMode.ScreenSpaceCamera;
+        canvas.worldCamera=cam;
+        canvas.planeDistance=10;
+        var area=UITheme.CreateRect("Test bounds",canvas.transform);
+        area.anchorMin=area.anchorMax=new Vector2(.5f,.5f);
+        root.SetParent(area,false);
+        typeof(BuildingInfoPanel).GetField("currentPosX",flags).SetValue(panel,-16f);
+        foreach(var size in new[]{new Vector2(1920,1080),new Vector2(1280,720),new Vector2(390,640),new Vector2(500,820)}){
+            area.sizeDelta=size;panel.Show(barracks);
+            Canvas.ForceUpdateCanvases();
+            scroll.verticalNormalizedPosition=1;
+            var buttons=scroll.content.GetComponentsInChildren<UnityEngine.UI.Button>();
+            var corners=new Vector3[4];
+            void Inside(RectTransform rect){
+                rect.GetWorldCorners(corners);
+                foreach(var corner in corners){
+                    var point=scroll.viewport.InverseTransformPoint(corner);
+                    var box=scroll.viewport.rect;
+                    if(point.x<box.xMin-.1f||point.x>box.xMax+.1f||point.y<box.yMin-.1f||point.y>box.yMax+.1f)
+                        throw new System.Exception(size+" clipped "+rect.name+" at "+point+" in "+box);
+                }
+            }
+            for(int i=0;i<4;i++){
+                var button=buttons.Single(x=>x.name=="Mat_"+i);
+                Inside((RectTransform)button.transform);
+                button.onClick.Invoke();
+                if((int)barracks.selectedResource!=i)throw new System.Exception("Material selection failed");
+            }
+            if(size.x==500)Capture("Barracks");
+            scroll.verticalNormalizedPosition=0;
+            Canvas.ForceUpdateCanvases();
+            Inside((RectTransform)buttons.Single(x=>x.name=="DemolishBtn").transform);
+            if(size.x==500)Capture("Recruit");
+            Debug.Log("ISLES barracks materials and footer OK "+size);
+        }
+        cam.targetTexture=null;RenderTexture.ReleaseTemporary(rt);
+        void Capture(string name){
+            var old=RenderTexture.active;
+            cam.Render();RenderTexture.active=rt;
+            var pic=new Texture2D(rt.width,rt.height,TextureFormat.RGB24,false);
+            pic.ReadPixels(new Rect(0,0,rt.width,rt.height),0,0);pic.Apply();
+            System.IO.File.WriteAllBytes(name+".png",pic.EncodeToPNG());
+            RenderTexture.active=old;Object.Destroy(pic);
+        }
     }
     static void CheckPlacement(){
         var view=Object.FindAnyObjectByType<IslesView>();

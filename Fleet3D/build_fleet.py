@@ -252,8 +252,8 @@ def rig(y,h,w,length):
                 geo(pts[:3] if not r else pts,[tuple(range(3 if not r else 4))],m)
             if i%2==0:
                 geo([sun(i,.31),sun(i+1,.65 if i%4==0 else .49),sun(i+2,.31)],[(0,1,2)],'Brass' if i%4 else 'Gold')
-    sail=cloth('Rahsegel',lambda x,b,c:(0,.36*(b-y-.11)*(1+.25*sin(4*x)),0))
-    reef=sail.shape_key_add(name='Reffen')
+    sail=cloth('Rahsegel',lambda x,b,c:(0,.20*(b-y-.11)*(1+.12*sin(4*x)),0))
+    reef=sail.shape_key_add(name='Reffen',from_mix=False)
     for p in reef.data:
         x,b,c=p.co
         v=(h-c)/length
@@ -262,15 +262,17 @@ def rig(y,h,w,length):
     # Four positive blend weights form a travelling wave even in FBX.
     waves=[]
     for phase in range(4):
-        wave=sail.shape_key_add(name='Boe_'+str(phase))
+        # Each gust is additive. Mixing in the reef or earlier gusts lifts the sail off its sheets.
+        wave=sail.shape_key_add(name='Boe_'+str(phase),from_mix=False)
         for p in wave.data:
             x,b,c=p.co
             u=x/w
             v=(h-c)/length
             angle=5*u-8*v+phase*pi/2
-            amp=v*(1-u*u)**2
-            p.co.y+=.19*amp*sin(angle)
-            p.co.z+=.12*amp*v*cos(angle)
+            amp=v*max(0,1-(u/.91)**2)**2
+            p.co.y+=.10*amp*sin(angle)
+            p.co.z+=.055*amp*v*cos(angle)
+        assert all((p.co-b.co).length < .11 for p,b in zip(wave.data,sail.data.shape_keys.reference_key.data))
         waves.append(wave)
     sails.append((reef,haul,waves))
 
