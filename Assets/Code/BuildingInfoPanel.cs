@@ -605,11 +605,13 @@ public class BuildingInfoPanel : MonoBehaviour
         btnCancelQueue.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
 
         // Weapon Forge / Upgrade Modal Button (Feuer, Gift, Frost, Blutung, Hellebarde, Dornen, Festung...)
-        Button btnForge = UITheme.CreateButton(bSec, "WeaponForgeBtn", "WAFFENSCHMIEDE — WAFFEN VERBESSERN", UITheme.ButtonGold, UITheme.BorderGold, 12.5f, () =>
+        Button btnForge = UITheme.CreateButton(bSec, "WeaponForgeBtn", "WAFFENSCHMIEDE (UPGRADES)", UITheme.ButtonGold, UITheme.BorderGold, 12.5f, () =>
         {
             WeaponForgeUI.Instance?.Open(SoldierType.Bow);
         });
         btnForge.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
+        var forgeLbl = btnForge.GetComponentInChildren<TextMeshProUGUI>();
+        if (forgeLbl != null) { forgeLbl.enableAutoSizing = true; forgeLbl.fontSizeMin = 9.5f; forgeLbl.fontSizeMax = 12.5f; forgeLbl.textWrappingMode = TextWrappingModes.NoWrap; }
     }
 
     // ── Refresh Logic ────────────────────────────────────────────────────────

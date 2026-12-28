@@ -130,14 +130,23 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     {
         if (width <= 0f) return;
         bool narrow = width <= 1080f;
+        float margin = 32f;
         float w = narrow ? width * .62f : Mathf.Min(532f, width * .34f);
+        w = Mathf.Min(w, Mathf.Max(260f, width - margin * 2f));
         if (PointerInput.Mobile)
         {
             float inset = Screen.safeArea.xMin * width / Mathf.Max(Screen.width, 1);
             w = Mathf.Min(554, width * .84f);
-            main.style.left = Mathf.Min(width * .5f, inset + w * .5f + 32);
+            float minLeft = inset + w * .5f + 24f;
+            main.style.left = Mathf.Clamp(Mathf.Min(width * .5f, minLeft + 8f), minLeft, Mathf.Max(minLeft, width - w * .5f - 24f));
         }
-        else main.style.left = width * (narrow ? .34f : .195f);
+        else
+        {
+            float desired = width * (narrow ? .34f : .205f);
+            float minLeft = w * .5f + margin;
+            float maxLeft = Mathf.Max(minLeft, width - w * .5f - margin);
+            main.style.left = Mathf.Clamp(desired, minLeft, maxLeft);
+        }
         main.style.width = w;
         if (title != null && title.image != null && title.image.width > 0)
             title.style.height = w * title.image.height / title.image.width;

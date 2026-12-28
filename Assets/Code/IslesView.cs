@@ -183,6 +183,7 @@ public sealed partial class IslesView : MonoBehaviour
         planted.Clear();nextWheat.Clear();
         Release(circle);Release(marker);Release(stone);Release(ground);Release(water);Release(terrain);Release(seaMesh);Release(vision);
         DisposeCombat3D();
+        DisposeSkinGear3D();
         world=null;source=null;mode=radius=reach=0;next=0;
         overview=false;pixels=coast=null;vision=fields=null;wheatMask=null;
     }
@@ -245,6 +246,7 @@ public sealed partial class IslesView : MonoBehaviour
         sea.AddComponent<MeshFilter>().sharedMesh=seaMesh;
         sea.AddComponent<MeshRenderer>().sharedMaterial=water;
         InitCombat3D();
+        InitSkinGear3D();
     }
     void LateUpdate(){
         try{

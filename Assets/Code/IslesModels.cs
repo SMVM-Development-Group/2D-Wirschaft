@@ -193,6 +193,9 @@ public sealed partial class IslesView
         float speed;
         readonly List<(Renderer renderer,int index)> windows=new();
         readonly List<(Renderer renderer,int index)> weaponMats=new();
+        readonly List<(Renderer renderer,int index,Color baseCol)> armorMats=new();
+        readonly List<(Renderer renderer,int index)> trimMats=new();
+        readonly List<GameObject> warGear=new();
         int floorVersion;
         readonly MaterialPropertyBlock block=new();
         readonly MaterialPropertyBlock flashBlock=new();
@@ -210,6 +213,8 @@ public sealed partial class IslesView
         float lastDiameter;
         int lastTerrain;
         public void Dispose(){
+            for(int i=0;i<warGear.Count;i++)if(warGear[i])Release(warGear[i]);
+            warGear.Clear();
             Release(ringMesh);
             if(root){root.SetActive(false);Release(root);}
         }
@@ -250,9 +255,19 @@ public sealed partial class IslesView
                 var mats=r.sharedMaterials;
                 for(int i=0;i<mats.Length;i++){
                     string origName=mats[i]?mats[i].name:"";
+                    Color origCol=(mats[i]&&mats[i].HasProperty("_Color"))?mats[i].color:Color.white;
                     if(origName.Contains("Window"))windows.Add((r,i));
-                    if(soldier&&(origName.StartsWith("Alloy")||origName.Contains("Steel")||origName.Contains("Metal")||origName.Contains("Blade")||origName.Contains("Weapon")))
-                        weaponMats.Add((r,i));
+                    if(soldier){
+                        bool isSkinOrHair=origName.StartsWith("Skin")||origName.StartsWith("Hair")||r.name.StartsWith("Eye");
+                        if(!isSkinOrHair){
+                            if(origName.StartsWith("Alloy")||origName.Contains("Steel")||origName.Contains("Metal")||origName.Contains("Blade")||origName.Contains("Weapon")||origName.Contains("Shield"))
+                                weaponMats.Add((r,i));
+                            else if(origName.Contains("Trim")||origName.Contains("Belt"))
+                                trimMats.Add((r,i));
+                            else if(origName.StartsWith("Serge")||origName.StartsWith("Canvas")||origName.StartsWith("Leather")||origName.Contains("Cloth"))
+                                armorMats.Add((r,i,origCol));
+                        }
+                    }
                     mats[i]=view.Convert(mats[i],id=="Laubbaum"||id=="Nadelbaum"||id=="Obstbaum");
                 }
                 r.sharedMaterials=mats;
@@ -278,8 +293,8 @@ public sealed partial class IslesView
             mesh.transform.localPosition-=boat?Vector3.zero:offset*scale;
             baseMeshPos=mesh.transform.localPosition;
             baseMeshScale=mesh.transform.localScale;
-            // Apply subtle weapon-tier & elemental Forge Mod glow on 3D soldier weaponry!
-            if(soldier&&weaponMats.Count>0)ApplyWeaponAppearance();
+            // Apply progressive weapon-tier, multi-zone armor/trim skin adaptation & sculpted 3D war-gear!
+            if(soldier)ApplyWeaponAppearance(view,rebuildGear:true);
             if(unit!=null&&!site){
                 ring=view.Child("Team").transform;ring.SetParent(root.transform,false);
                 ring.localPosition=Vector3.up*.048f;
@@ -343,76 +358,256 @@ public sealed partial class IslesView
             Vector3 offset=Vector3.zero;
             Vector3 euler=Vector3.zero;
             Vector3 mult=Vector3.one;
+            WeaponMod mod=soldier?soldier.weaponMod:WeaponMod.None;
+            float tierAmp=soldier&&mod!=WeaponMod.None?1f+(soldier.weaponModTier-1)*.13f:1f;
+
             if(action=="Slash"){
-                if(phase<.26f){
-                    float u=Mathf.SmoothStep(0,1,phase/.26f);
-                    offset.z=-.07f*u;
-                    euler=new Vector3(-7f*u,28f*u,-6f*u);
-                }else if(phase<.60f){
-                    float u=Mathf.SmoothStep(0,1,(phase-.26f)/.34f);
-                    float arch=Mathf.Sin(u*Mathf.PI);
-                    offset.z=Mathf.Lerp(-.07f,.25f,u);
-                    offset.y=.04f*arch;
-                    euler=new Vector3(Mathf.Lerp(-7f,17f,u),Mathf.Lerp(28f,-34f,u),Mathf.Lerp(-6f,10f,u));
-                    mult=new Vector3(1f+.06f*arch,1f-.05f*arch,1f+.08f*arch);
+                if(mod==WeaponMod.Sword_Storm){
+                    // 360-degree lightning-fast whirlwind spin-dash!
+                    float dash=Mathf.Sin(phase*Mathf.PI);
+                    offset=new Vector3(0f,.055f*dash,.34f*dash*tierAmp);
+                    float spin=Mathf.SmoothStep(0,1,Mathf.Clamp01((phase-.12f)/.62f))*360f;
+                    euler=new Vector3(14f*dash,spin,8f*dash);
+                    mult=new Vector3(1f+.08f*dash,1f-.06f*dash,1f+.10f*dash);
+                }else if(mod==WeaponMod.Sword_Flame){
+                    // Towering overhead molten cleave slam!
+                    if(phase<.32f){
+                        float u=Mathf.SmoothStep(0,1,phase/.32f);
+                        offset=new Vector3(0f,.085f*u,-.08f*u);
+                        euler=new Vector3(-18f*u,16f*u,0f);
+                        mult=new Vector3(1f-.05f*u,1f+.09f*u,1f);
+                    }else if(phase<.60f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.32f)/.28f);
+                        float smash=Mathf.Sin(u*Mathf.PI);
+                        offset=new Vector3(0f,Mathf.Lerp(.085f,-.03f,u),Mathf.Lerp(-.08f,.29f*tierAmp,u));
+                        euler=new Vector3(Mathf.Lerp(-18f,26f,u),Mathf.Lerp(16f,-24f,u),0f);
+                        mult=new Vector3(1f+.12f*smash,1f-.10f*smash,1f+.10f*smash);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.60f)/.40f);
+                        offset=new Vector3(0f,Mathf.Lerp(-.03f,0f,u),Mathf.Lerp(.29f*tierAmp,0f,u));
+                        euler=new Vector3(Mathf.Lerp(26f,0f,u),Mathf.Lerp(-24f,0f,u),0f);
+                    }
+                }else if(mod==WeaponMod.Sword_Bleed){
+                    // Savage twin cross-slash (double rapid whip cut!)
+                    if(phase<.20f){
+                        float u=Mathf.SmoothStep(0,1,phase/.20f);
+                        offset=new Vector3(0f,-.03f*u,-.06f*u);
+                        euler=new Vector3(8f*u,32f*u,-10f*u);
+                    }else if(phase<.48f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.20f)/.28f);
+                        offset=new Vector3(0f,-.02f,Mathf.Lerp(-.06f,.24f*tierAmp,u));
+                        euler=new Vector3(15f,Mathf.Lerp(32f,-38f,u),Mathf.Lerp(-10f,12f,u));
+                    }else if(phase<.76f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.48f)/.28f);
+                        float flick=Mathf.Sin(u*Mathf.PI);
+                        offset=new Vector3(0f,.02f*flick,.24f*tierAmp+.06f*flick);
+                        euler=new Vector3(16f,Mathf.Lerp(-38f,34f,u),Mathf.Lerp(12f,-12f,u));
+                        mult=new Vector3(1f+.07f*flick,1f-.05f*flick,1f+.08f*flick);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.76f)/.24f);
+                        offset.z=Mathf.Lerp(.24f*tierAmp,0f,u);
+                        euler=new Vector3(Mathf.Lerp(16f,0f,u),Mathf.Lerp(34f,0f,u),Mathf.Lerp(-12f,0f,u));
+                    }
                 }else{
-                    float u=Mathf.SmoothStep(0,1,(phase-.60f)/.40f);
-                    offset.z=Mathf.Lerp(.25f,0f,u);
-                    euler=new Vector3(Mathf.Lerp(17f,0f,u),Mathf.Lerp(-34f,0f,u),Mathf.Lerp(10f,0f,u));
+                    if(phase<.26f){
+                        float u=Mathf.SmoothStep(0,1,phase/.26f);
+                        offset.z=-.07f*u;
+                        euler=new Vector3(-7f*u,28f*u,-6f*u);
+                    }else if(phase<.60f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.26f)/.34f);
+                        float arch=Mathf.Sin(u*Mathf.PI);
+                        offset.z=Mathf.Lerp(-.07f,.25f,u);
+                        offset.y=.04f*arch;
+                        euler=new Vector3(Mathf.Lerp(-7f,17f,u),Mathf.Lerp(28f,-34f,u),Mathf.Lerp(-6f,10f,u));
+                        mult=new Vector3(1f+.06f*arch,1f-.05f*arch,1f+.08f*arch);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.60f)/.40f);
+                        offset.z=Mathf.Lerp(.25f,0f,u);
+                        euler=new Vector3(Mathf.Lerp(17f,0f,u),Mathf.Lerp(-34f,0f,u),Mathf.Lerp(10f,0f,u));
+                    }
                 }
             }else if(action=="Thrust"){
-                if(phase<.22f){
-                    float u=Mathf.SmoothStep(0,1,phase/.22f);
-                    offset=new Vector3(0f,-.038f*u,-.09f*u);
-                    euler=new Vector3(-6f*u,18f*u,0f);
-                }else if(phase<.54f){
-                    float u=Mathf.SmoothStep(0,1,(phase-.22f)/.32f);
-                    float peak=Mathf.Sin(u*Mathf.PI);
-                    offset=new Vector3(0f,Mathf.Lerp(-.038f,.02f,peak),Mathf.Lerp(-.09f,.32f,u));
-                    euler=new Vector3(Mathf.Lerp(-6f,19f,u),Mathf.Lerp(18f,-12f,u),0f);
-                    mult=new Vector3(1f-.04f*peak,1f-.04f*peak,1f+.12f*peak);
+                if(mod==WeaponMod.Spear_Halberd){
+                    // Crushing overhead armor-breaker halberd chop!
+                    if(phase<.32f){
+                        float u=Mathf.SmoothStep(0,1,phase/.32f);
+                        offset=new Vector3(0f,.075f*u,-.09f*u);
+                        euler=new Vector3(-16f*u,14f*u,0f);
+                        mult=new Vector3(1f-.04f*u,1f+.08f*u,1f);
+                    }else if(phase<.58f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.32f)/.26f);
+                        float chop=Mathf.Sin(u*Mathf.PI);
+                        offset=new Vector3(0f,Mathf.Lerp(.075f,-.04f,u),Mathf.Lerp(-.09f,.28f*tierAmp,u));
+                        euler=new Vector3(Mathf.Lerp(-16f,28f,u),Mathf.Lerp(14f,-14f,u),0f);
+                        mult=new Vector3(1f+.12f*chop,1f-.11f*chop,1f+.10f*chop);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.58f)/.42f);
+                        offset=new Vector3(0f,Mathf.Lerp(-.04f,0f,u),Mathf.Lerp(.28f*tierAmp,0f,u));
+                        euler=new Vector3(Mathf.Lerp(28f,0f,u),Mathf.Lerp(-14f,0f,u),0f);
+                    }
+                }else if(mod==WeaponMod.Spear_Venom){
+                    // Rapid serpentine double-jab thrust!
+                    float doubleJab=Mathf.Max(0f,Mathf.Sin(phase*Mathf.PI*2f));
+                    float env=Mathf.Sin(phase*Mathf.PI);
+                    offset=new Vector3(0f,-.03f*env,(.28f*doubleJab+.08f*env)*tierAmp);
+                    euler=new Vector3(14f*env+8f*doubleJab,(phase<.5f?-12f:12f)*doubleJab,0f);
+                    mult=new Vector3(1f-.04f*doubleJab,1f-.04f*doubleJab,1f+.12f*doubleJab);
+                }else if(mod==WeaponMod.Spear_Phalanx){
+                    // Deep grounded Phalanx long-reach pike drive!
+                    if(phase<.26f){
+                        float u=Mathf.SmoothStep(0,1,phase/.26f);
+                        offset=new Vector3(0f,-.058f*u,-.12f*u);
+                        euler=new Vector3(4f*u,20f*u,0f);
+                        mult=new Vector3(1f+.06f*u,1f-.05f*u,1f);
+                    }else if(phase<.58f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.26f)/.32f);
+                        float drive=Mathf.Sin(u*Mathf.PI);
+                        offset=new Vector3(0f,-.05f,Mathf.Lerp(-.12f,.42f*tierAmp,u));
+                        euler=new Vector3(Mathf.Lerp(4f,22f,u),Mathf.Lerp(20f,-8f,u),0f);
+                        mult=new Vector3(1f,1f-.05f*drive,1f+.16f*drive);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.58f)/.42f);
+                        offset=new Vector3(0f,Mathf.Lerp(-.05f,0f,u),Mathf.Lerp(.42f*tierAmp,0f,u));
+                        euler=new Vector3(Mathf.Lerp(22f,0f,u),Mathf.Lerp(-8f,0f,u),0f);
+                    }
                 }else{
-                    float u=Mathf.SmoothStep(0,1,(phase-.54f)/.46f);
-                    offset.z=Mathf.Lerp(.32f,0f,u);
-                    euler=new Vector3(Mathf.Lerp(19f,0f,u),Mathf.Lerp(-12f,0f,u),0f);
+                    if(phase<.22f){
+                        float u=Mathf.SmoothStep(0,1,phase/.22f);
+                        offset=new Vector3(0f,-.038f*u,-.09f*u);
+                        euler=new Vector3(-6f*u,18f*u,0f);
+                    }else if(phase<.54f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.22f)/.32f);
+                        float peak=Mathf.Sin(u*Mathf.PI);
+                        offset=new Vector3(0f,Mathf.Lerp(-.038f,.02f,peak),Mathf.Lerp(-.09f,.32f,u));
+                        euler=new Vector3(Mathf.Lerp(-6f,19f,u),Mathf.Lerp(18f,-12f,u),0f);
+                        mult=new Vector3(1f-.04f*peak,1f-.04f*peak,1f+.12f*peak);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.54f)/.46f);
+                        offset.z=Mathf.Lerp(.32f,0f,u);
+                        euler=new Vector3(Mathf.Lerp(19f,0f,u),Mathf.Lerp(-12f,0f,u),0f);
+                    }
                 }
             }else if(action=="Bash"){
-                if(phase<.28f){
-                    float u=Mathf.SmoothStep(0,1,phase/.28f);
-                    offset=new Vector3(0f,-.05f*u,-.07f*u);
-                    euler=new Vector3(-10f*u,14f*u,6f*u);
-                }else if(phase<.58f){
-                    float u=Mathf.SmoothStep(0,1,(phase-.28f)/.30f);
-                    float slam=Mathf.Sin(u*Mathf.PI);
-                    offset=new Vector3(0f,.045f*slam,Mathf.Lerp(-.07f,.23f,u));
-                    euler=new Vector3(Mathf.Lerp(-10f,21f,u),Mathf.Lerp(14f,-16f,u),Mathf.Lerp(6f,-10f,u));
-                    mult=new Vector3(1f+.10f*slam,1f-.07f*slam,1f+.06f*slam);
+                if(mod==WeaponMod.Shield_Thorns){
+                    // Aggressive spinning spike-ram shoulder check!
+                    float ram=Mathf.Sin(phase*Mathf.PI);
+                    offset=new Vector3(0f,.03f*ram,.30f*ram*tierAmp);
+                    euler=new Vector3(18f*ram,Mathf.Lerp(26f,-28f,phase),-14f*ram);
+                    mult=new Vector3(1f+.12f*ram,1f-.06f*ram,1f+.09f*ram);
+                }else if(mod==WeaponMod.Shield_Fortress){
+                    // Immovable Juggernaut ground-stomp & shield wall shove!
+                    float stomp=Mathf.Sin(phase*Mathf.PI);
+                    offset=new Vector3(0f,-.065f*stomp,.16f*stomp*tierAmp);
+                    euler=new Vector3(14f*stomp,-6f*stomp,0f);
+                    mult=new Vector3(1.10f+.08f*stomp,.94f-.06f*stomp,1.08f);
+                }else if(mod==WeaponMod.Shield_Ember){
+                    // Coiled explosive blazing shield-nova heave!
+                    if(phase<.26f){
+                        float u=Mathf.SmoothStep(0,1,phase/.26f);
+                        offset=new Vector3(0f,-.045f*u,-.08f*u);
+                        euler=new Vector3(-12f*u,12f*u,0f);
+                        mult=new Vector3(1f-.06f*u,1f-.06f*u,1f-.06f*u);
+                    }else if(phase<.58f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.26f)/.32f);
+                        float burst=Mathf.Sin(u*Mathf.PI);
+                        offset=new Vector3(0f,.06f*burst,Mathf.Lerp(-.08f,.27f*tierAmp,u));
+                        euler=new Vector3(Mathf.Lerp(-12f,22f,u),Mathf.Lerp(12f,-18f,u),0f);
+                        mult=new Vector3(1f+.14f*burst,1f+.04f*burst,1f+.12f*burst);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.58f)/.42f);
+                        offset.z=Mathf.Lerp(.27f*tierAmp,0f,u);
+                        euler=new Vector3(Mathf.Lerp(22f,0f,u),Mathf.Lerp(-18f,0f,u),0f);
+                    }
                 }else{
-                    float u=Mathf.SmoothStep(0,1,(phase-.58f)/.42f);
-                    offset.z=Mathf.Lerp(.23f,0f,u);
-                    euler=new Vector3(Mathf.Lerp(21f,0f,u),Mathf.Lerp(-16f,0f,u),Mathf.Lerp(-10f,0f,u));
+                    if(phase<.28f){
+                        float u=Mathf.SmoothStep(0,1,phase/.28f);
+                        offset=new Vector3(0f,-.05f*u,-.07f*u);
+                        euler=new Vector3(-10f*u,14f*u,6f*u);
+                    }else if(phase<.58f){
+                        float u=Mathf.SmoothStep(0,1,(phase-.28f)/.30f);
+                        float slam=Mathf.Sin(u*Mathf.PI);
+                        offset=new Vector3(0f,.045f*slam,Mathf.Lerp(-.07f,.23f,u));
+                        euler=new Vector3(Mathf.Lerp(-10f,21f,u),Mathf.Lerp(14f,-16f,u),Mathf.Lerp(6f,-10f,u));
+                        mult=new Vector3(1f+.10f*slam,1f-.07f*slam,1f+.06f*slam);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.58f)/.42f);
+                        offset.z=Mathf.Lerp(.23f,0f,u);
+                        euler=new Vector3(Mathf.Lerp(21f,0f,u),Mathf.Lerp(-16f,0f,u),Mathf.Lerp(-10f,0f,u));
+                    }
                 }
             }else if(action=="Guard"){
                 float bell=Mathf.Sin(phase*Mathf.PI);
-                offset=new Vector3(0f,-.045f*bell,-.055f*bell);
+                float heavy=mod==WeaponMod.Shield_Fortress?1.45f:1f;
+                offset=new Vector3(0f,-.045f*bell*heavy,-.055f*bell);
                 euler=new Vector3(11f*bell,-8f*bell,0f);
-                mult=new Vector3(1f+.06f*bell,1f-.06f*bell,1f);
+                mult=new Vector3(1f+.08f*bell*heavy,1f-.07f*bell*heavy,1f+.04f*bell);
             }else if(action=="Shoot"){
-                if(phase<.52f){
-                    float u=Mathf.SmoothStep(0,1,phase/.52f);
-                    offset.z=-.045f*u;
-                    euler=new Vector3(-6f*u,18f*u,0f);
-                }else if(phase<.72f){
-                    float u=Mathf.Sin(((phase-.52f)/.20f)*Mathf.PI);
-                    offset.z=-.045f-.065f*u;
-                    euler=new Vector3(-6f-7f*u,Mathf.Lerp(18f,4f,u),0f);
+                if(mod==WeaponMod.Bow_Fire){
+                    // Elevated high-arc fiery siege draw + heavy recoil!
+                    if(phase<.54f){
+                        float u=Mathf.SmoothStep(0,1,phase/.54f);
+                        offset=new Vector3(0f,.045f*u,-.065f*u);
+                        euler=new Vector3(-13f*u,20f*u,0f);
+                    }else if(phase<.74f){
+                        float u=Mathf.Sin(((phase-.54f)/.20f)*Mathf.PI);
+                        offset=new Vector3(0f,.045f*(1f-u),-.065f-.095f*u*tierAmp);
+                        euler=new Vector3(-13f-10f*u,Mathf.Lerp(20f,2f,u),0f);
+                        mult=new Vector3(1f+.06f*u,1f-.05f*u,1f);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.74f)/.26f);
+                        offset.z=Mathf.Lerp(-.065f,0f,u);
+                        euler=new Vector3(Mathf.Lerp(-13f,0f,u),Mathf.Lerp(2f,0f,u),0f);
+                    }
+                }else if(mod==WeaponMod.Bow_Poison){
+                    // Low agile assassin crouch-shot!
+                    if(phase<.46f){
+                        float u=Mathf.SmoothStep(0,1,phase/.46f);
+                        offset=new Vector3(0f,-.055f*u,-.035f*u);
+                        euler=new Vector3(6f*u,22f*u,7f*u);
+                    }else if(phase<.66f){
+                        float u=Mathf.Sin(((phase-.46f)/.20f)*Mathf.PI);
+                        offset=new Vector3(0f,-.055f,-.035f-.045f*u);
+                        euler=new Vector3(6f-5f*u,Mathf.Lerp(22f,6f,u),7f*(1f-u));
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.66f)/.34f);
+                        offset=new Vector3(0f,Mathf.Lerp(-.055f,0f,u),Mathf.Lerp(-.035f,0f,u));
+                        euler=new Vector3(Mathf.Lerp(6f,0f,u),Mathf.Lerp(6f,0f,u),0f);
+                    }
+                }else if(mod==WeaponMod.Bow_Frost){
+                    // Extended calm sniper precision aim + crisp frost snap!
+                    if(phase<.58f){
+                        float u=Mathf.SmoothStep(0,1,phase/.58f);
+                        offset=new Vector3(0f,.015f*u,-.05f*u);
+                        euler=new Vector3(-5f*u,16f*u,-3f*u);
+                    }else if(phase<.74f){
+                        float u=Mathf.Sin(((phase-.58f)/.16f)*Mathf.PI);
+                        offset=new Vector3(0f,.015f,-.05f-.06f*u);
+                        euler=new Vector3(-5f-4f*u,Mathf.Lerp(16f,0f,u),0f);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.74f)/.26f);
+                        offset=new Vector3(0f,Mathf.Lerp(.015f,0f,u),Mathf.Lerp(-.05f,0f,u));
+                        euler=new Vector3(Mathf.Lerp(-5f,0f,u),0f,0f);
+                    }
                 }else{
-                    float u=Mathf.SmoothStep(0,1,(phase-.72f)/.28f);
-                    offset.z=Mathf.Lerp(-.045f,0f,u);
-                    euler=new Vector3(Mathf.Lerp(-6f,0f,u),Mathf.Lerp(4f,0f,u),0f);
+                    if(phase<.52f){
+                        float u=Mathf.SmoothStep(0,1,phase/.52f);
+                        offset.z=-.045f*u;
+                        euler=new Vector3(-6f*u,18f*u,0f);
+                    }else if(phase<.72f){
+                        float u=Mathf.Sin(((phase-.52f)/.20f)*Mathf.PI);
+                        offset.z=-.045f-.065f*u;
+                        euler=new Vector3(-6f-7f*u,Mathf.Lerp(18f,4f,u),0f);
+                    }else{
+                        float u=Mathf.SmoothStep(0,1,(phase-.72f)/.28f);
+                        offset.z=Mathf.Lerp(-.045f,0f,u);
+                        euler=new Vector3(Mathf.Lerp(-6f,0f,u),Mathf.Lerp(4f,0f,u),0f);
+                    }
                 }
             }else if(action=="Walk"){
-                offset.y=Mathf.Abs(Mathf.Sin(phase*Mathf.PI*2f))*.028f;
+                float strideAmp=mod==WeaponMod.Sword_Storm?.042f:(mod==WeaponMod.Shield_Fortress?.018f:.028f);
+                offset.y=Mathf.Abs(Mathf.Sin(phase*Mathf.PI*2f))*strideAmp;
+                if(mod==WeaponMod.Sword_Storm)euler.x=8f;
+                else if(mod==WeaponMod.Shield_Fortress)mult=new Vector3(1.08f,.97f,1.06f);
             }else if(action=="Death"){
                 offset.y=-unit.DeathFade*.34f;
             }else if(action=="Idle"){
@@ -420,41 +615,100 @@ public sealed partial class IslesView
                 float amp=soldier&&soldier.IsInCombat?.024f:.014f;
                 float breath=Mathf.Sin(Time.time*rate+idleSeed)*amp;
                 mult=new Vector3(1f-breath*.4f,1f+breath,1f-breath*.4f);
+                if(mod==WeaponMod.Shield_Fortress)mult=Vector3.Scale(mult,new Vector3(1.08f,.98f,1.06f));
+                else if(mod==WeaponMod.Spear_Phalanx&&soldier&&soldier.IsInCombat)offset.y=-.025f;
             }
             // Hit stagger & recoil when struck in combat!
             float hit=soldier?soldier.HitFlashNormalized:(villager?villager.HitFlashNormalized:0f);
             if(hit>0.01f&&action!="Death"){
-                float recoil=hit*hit;
+                float recoil=hit*hit*(mod==WeaponMod.Shield_Fortress?.45f:1f);
                 offset.z-=.09f*recoil;
                 euler.x-=14f*recoil;
+            }
+            // Heroic stature progression on upgraded soldiers (Stufe II +3%, Stufe III +7%)!
+            if(soldier&&mod!=WeaponMod.None&&action!="Death"){
+                float stature=soldier.weaponModTier>=3?1.07f:(soldier.weaponModTier==2?1.03f:1f);
+                mult*=stature;
             }
             mesh.transform.localPosition=baseMeshPos+offset;
             mesh.transform.localRotation=Quaternion.Euler(euler);
             mesh.transform.localScale=Vector3.Scale(baseMeshScale,mult);
         }
-        void ApplyWeaponAppearance(){
-            if(!soldier||weaponMats.Count==0)return;
+        void ApplyWeaponAppearance(IslesView v,bool rebuildGear){
+            if(!soldier)return;
             appliedWeaponMod=soldier.weaponMod;
             appliedWeaponTier=soldier.weaponModTier;
+
+            if(rebuildGear&&v!=null){
+                // Snap cleanly to neutral Idle pose for millimeter-exact bone attachment!
+                Vector3 savedPos=mesh.transform.localPosition;
+                Quaternion savedRot=mesh.transform.localRotation;
+                Vector3 savedScale=mesh.transform.localScale;
+                mesh.transform.localPosition=baseMeshPos;
+                mesh.transform.localRotation=Quaternion.identity;
+                mesh.transform.localScale=baseMeshScale;
+                if(animation&&first)first.SampleAnimation(animation.gameObject,0f);
+
+                v.BuildSoldierWarGear(root.transform,animation?animation.transform:mesh.transform,
+                    appliedWeaponMod,appliedWeaponTier,warGear,weaponMats,trimMats);
+
+                mesh.transform.localPosition=savedPos;
+                mesh.transform.localRotation=savedRot;
+                mesh.transform.localScale=savedScale;
+            }
+
             Color tierCol=soldier.weaponMaterial switch{
                 WeaponMaterial.Wood=>new Color(.76f,.54f,.30f),
                 WeaponMaterial.Stone=>new Color(.74f,.78f,.82f),
                 WeaponMaterial.Gold=>new Color(1f,.84f,.26f),
                 _=>new Color(.90f,.96f,1f)
             };
-            Color emit=soldier.weaponMaterial==WeaponMaterial.Gold?new Color(.18f,.13f,.01f):Color.black;
-            if(appliedWeaponMod!=WeaponMod.None){
-                Color modCol=WeaponUpgradeSystem.GetSpec(appliedWeaponMod).accentColor;
-                float glowStrength=appliedWeaponTier>=3?1.08f:(appliedWeaponTier==2?.74f:.46f);
-                tierCol=Color.Lerp(tierCol,modCol,.55f+appliedWeaponTier*.12f);
-                emit=modCol*glowStrength;
+
+            if(appliedWeaponMod==WeaponMod.None){
+                foreach(var am in armorMats)am.renderer.SetPropertyBlock(null,am.index);
+                foreach(var tm in trimMats)tm.renderer.SetPropertyBlock(null,tm.index);
+                if(weaponMats.Count>0){
+                    block.Clear();
+                    block.SetColor("_BaseColor",tierCol);
+                    block.SetColor("_EmissionColor",soldier.weaponMaterial==WeaponMaterial.Gold?new Color(.18f,.13f,.01f):Color.black);
+                    foreach(var wm in weaponMats)wm.renderer.SetPropertyBlock(block,wm.index);
+                }
+                return;
             }
-            block.Clear();
-            block.SetColor("_BaseColor",tierCol);
-            block.SetColor("_EmissionColor",emit);
-            foreach(var wm in weaponMats)wm.renderer.SetPropertyBlock(block,wm.index);
+
+            // Tier-evolving Skin Adaptation (Stufe I -> Forged gear, Stufe II -> Masterwork armor, Stufe III -> Radiant legendary skin!)
+            WeaponUpgradeSystem.GetSkinAndAuraPalette(appliedWeaponMod,out Color armorCol,out Color trimCol,out Color secCol);
+            int t=Mathf.Clamp(appliedWeaponTier,1,WeaponUpgradeSystem.MaxTier);
+
+            float armorBlend=t==1?.38f:(t==2?.64f:.88f);
+            float armorGlow=t==1?.05f:(t==2?.16f:.34f);
+            for(int i=0;i<armorMats.Count;i++){
+                var am=armorMats[i];
+                Color c=Color.Lerp(am.baseCol,armorCol,armorBlend);
+                block.Clear();
+                block.SetColor("_BaseColor",c);
+                block.SetColor("_EmissionColor",trimCol*armorGlow);
+                am.renderer.SetPropertyBlock(block,am.index);
+            }
+
+            float trimGlow=t==1?.22f:(t==2?.56f:1.05f);
+            if(trimMats.Count>0){
+                block.Clear();
+                block.SetColor("_BaseColor",Color.Lerp(trimCol,secCol,t>=3?.35f:.10f));
+                block.SetColor("_EmissionColor",trimCol*trimGlow);
+                foreach(var tm in trimMats)tm.renderer.SetPropertyBlock(block,tm.index);
+            }
+
+            if(weaponMats.Count>0){
+                float wepGlow=t==1?.52f:(t==2?.92f:1.48f);
+                Color wepBase=Color.Lerp(tierCol,trimCol,.48f+t*.14f);
+                block.Clear();
+                block.SetColor("_BaseColor",wepBase);
+                block.SetColor("_EmissionColor",Color.Lerp(trimCol,secCol,.25f)*wepGlow);
+                foreach(var wm in weaponMats)wm.renderer.SetPropertyBlock(block,wm.index);
+            }
         }
-        void ApplyHitFlash(){
+        void ApplyHitFlash(IslesView v){
             float flash=0f;
             Color col=Color.black;
             Color tint=Color.white;
@@ -498,9 +752,9 @@ public sealed partial class IslesView
             }else if(hadFlash){
                 hadFlash=false;
                 foreach(var r in renderers)r.SetPropertyBlock(null);
-                if(soldier&&weaponMats.Count>0)ApplyWeaponAppearance();
-            }else if(soldier&&weaponMats.Count>0&&(appliedWeaponMod!=soldier.weaponMod||appliedWeaponTier!=soldier.weaponModTier)){
-                ApplyWeaponAppearance();
+                if(soldier)ApplyWeaponAppearance(v,rebuildGear:false);
+            }else if(soldier&&(appliedWeaponMod!=soldier.weaponMod||appliedWeaponTier!=soldier.weaponModTier)){
+                ApplyWeaponAppearance(v,rebuildGear:true);
             }
         }
         public void Tick(IslesView v){
@@ -574,7 +828,7 @@ public sealed partial class IslesView
                 float x=angle%180==0?w:d,z=angle%180==0?d:w;
                 baseBlock.localScale=new Vector3(x*.94f/baseSize.x,(floor+.18f)/baseSize.y,z*.94f/baseSize.z);
             }
-            if(!(owner is Transform))ApplyHitFlash();
+            if(!(owner is Transform))ApplyHitFlash(v);
             if(windows.Count>0&&building&&!hadFlash){
                 float n=building.IsConstructed()?v.darkness:0;
                 block.Clear();

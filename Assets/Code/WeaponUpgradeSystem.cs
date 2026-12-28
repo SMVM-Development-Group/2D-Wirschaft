@@ -327,8 +327,33 @@ public static class WeaponUpgradeSystem
         return modLevels.TryGetValue(mod, out int lvl) ? Mathf.Clamp(lvl, 0, MaxTier) : 0;
     }
 
+    /// <summary>
+    /// Returns the single specialization path committed for this weapon type (or WeaponMod.None if none forged yet).
+    /// </summary>
+    public static WeaponMod GetCommittedMod(SoldierType type)
+    {
+        var mods = GetModsForWeapon(type);
+        for (int i = 0; i < mods.Length; i++)
+        {
+            if (mods[i] != WeaponMod.None && GetLevel(mods[i]) >= 1)
+                return mods[i];
+        }
+        return WeaponMod.None;
+    }
+
+    /// <summary>
+    /// True if another specialization path has already been forged for this weapon type (mutually exclusive!).
+    /// </summary>
+    public static bool IsPathLockedOut(WeaponMod mod)
+    {
+        if (mod == WeaponMod.None) return false;
+        if (!baseSpecs.TryGetValue(mod, out var spec)) return false;
+        WeaponMod committed = GetCommittedMod(spec.weaponType);
+        return committed != WeaponMod.None && committed != mod;
+    }
+
     public static bool IsUnlocked(WeaponMod mod) => mod == WeaponMod.None || GetLevel(mod) >= 1;
-    public static bool CanUpgradeFurther(WeaponMod mod) => mod != WeaponMod.None && GetLevel(mod) < MaxTier;
+    public static bool CanUpgradeFurther(WeaponMod mod) => mod != WeaponMod.None && !IsPathLockedOut(mod) && GetLevel(mod) < MaxTier;
 
     public static WeaponMod GetActiveMod(SoldierType type)
     {
@@ -416,9 +441,89 @@ public static class WeaponUpgradeSystem
         fruit = b.fruitCost > 0 ? Mathf.RoundToInt(b.fruitCost * mult) : 0;
     }
 
+    public const int ReforgePenaltyGold = 120;
+    public const int ReforgePenaltyIron = 35;
+
+    public static void GetReforgeCost(WeaponMod targetMod, out int wood, out int stone, out int iron, out int gold, out int fruit)
+    {
+        GetUpgradeCost(targetMod, 1, out wood, out stone, out iron, out gold, out fruit);
+        if (targetMod == WeaponMod.None) return;
+        gold += ReforgePenaltyGold;
+        iron += ReforgePenaltyIron;
+    }
+
+    public static bool CanAffordReforge(WeaponMod targetMod)
+    {
+        if (targetMod == WeaponMod.None || !IsPathLockedOut(targetMod)) return false;
+        GetReforgeCost(targetMod, out int w, out int st, out int ir, out int g, out int fr);
+        var rm = ResourceManager.Instance;
+        if (rm == null) return false;
+        return rm.HasResource("holz", w) &&
+               rm.HasResource("stein", st) &&
+               rm.HasResource("eisen", ir) &&
+               rm.HasResource("gold", g) &&
+               rm.HasResource("wüstenfrucht", fr);
+    }
+
+    public static string FormatReforgeCost(WeaponMod targetMod)
+    {
+        if (targetMod == WeaponMod.None) return "";
+        GetReforgeCost(targetMod, out int w, out int st, out int ir, out int g, out int fr);
+        var parts = new List<string>(5);
+        if (w > 0) parts.Add($"{w} Holz");
+        if (st > 0) parts.Add($"{st} Stein");
+        if (ir > 0) parts.Add($"{ir} Eisen");
+        if (g > 0) parts.Add($"{g} Gold");
+        if (fr > 0) parts.Add($"{fr} Frucht");
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>
+    /// High-cost strategic Reforge ("Umschmieden"): resets the weapon's previous specialization
+    /// (losing any Stufe II/III progress) and switches the empire to the new path at Stufe I.
+    /// </summary>
+    public static bool TryReforgeToMod(WeaponMod targetMod)
+    {
+        if (targetMod == WeaponMod.None || !IsPathLockedOut(targetMod)) return false;
+        var b = baseSpecs[targetMod];
+        WeaponMod previous = GetCommittedMod(b.weaponType);
+
+        GetReforgeCost(targetMod, out int w, out int st, out int ir, out int g, out int fr);
+        var rm = ResourceManager.Instance;
+        if (rm == null ||
+            !rm.HasResource("holz", w) ||
+            !rm.HasResource("stein", st) ||
+            !rm.HasResource("eisen", ir) ||
+            !rm.HasResource("gold", g) ||
+            !rm.HasResource("wüstenfrucht", fr))
+        {
+            NotificationManager.Instance?.Notify("forge_reforge_cost",
+                $"Nicht genug Rohstoffe zum Umschmieden ({FormatReforgeCost(targetMod)})!",
+                3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return false;
+        }
+
+        if (w > 0) rm.SpendResource("holz", w);
+        if (st > 0) rm.SpendResource("stein", st);
+        if (ir > 0) rm.SpendResource("eisen", ir);
+        if (g > 0) rm.SpendResource("gold", g);
+        if (fr > 0) rm.SpendResource("wüstenfrucht", fr);
+
+        if (previous != WeaponMod.None) modLevels[previous] = 0;
+        modLevels[targetMod] = 1;
+        EquipMod(b.weaponType, targetMod, refitExistingArmy: true);
+
+        NotificationManager.Instance?.Notify("forge_reforge_ok",
+            $"Umgeschmiedet: {Soldier.GetGermanTypeName(b.weaponType)} nutzt jetzt {b.displayName} (Stufe I)!",
+            4f, NotificationType.Success);
+        AudioManager.Instance?.PlayCompleteSound(Camera.main ? Camera.main.transform.position : Vector3.zero);
+        return true;
+    }
+
     public static bool CanAffordNextTier(WeaponMod mod)
     {
-        if (mod == WeaponMod.None) return true;
+        if (mod == WeaponMod.None || IsPathLockedOut(mod)) return false;
         int nextTier = GetLevel(mod) + 1;
         if (nextTier > MaxTier) return false;
         GetUpgradeCost(mod, nextTier, out int w, out int st, out int ir, out int g, out int fr);
@@ -490,13 +595,22 @@ public static class WeaponUpgradeSystem
     public static bool TryUpgradeMod(WeaponMod mod)
     {
         if (mod == WeaponMod.None) return false;
+        var b = baseSpecs[mod];
+        if (IsPathLockedOut(mod))
+        {
+            WeaponMod committed = GetCommittedMod(b.weaponType);
+            NotificationManager.Instance?.Notify("forge_locked",
+                $"{Soldier.GetGermanTypeName(b.weaponType)} ist bereits auf {baseSpecs[committed].displayName} spezialisiert!",
+                3f, NotificationType.Warning);
+            AudioManager.Instance?.PlayErrorSound();
+            return false;
+        }
         int current = GetLevel(mod);
         if (current >= MaxTier) return false;
 
         int nextTier = current + 1;
         GetUpgradeCost(mod, nextTier, out int w, out int st, out int ir, out int g, out int fr);
         var rm = ResourceManager.Instance;
-        var b = baseSpecs[mod];
 
         if (rm == null ||
             !rm.HasResource("holz", w) ||
@@ -534,7 +648,8 @@ public static class WeaponUpgradeSystem
     /// </summary>
     public static void EquipMod(SoldierType type, WeaponMod mod, bool refitExistingArmy = true)
     {
-        if (!IsUnlocked(mod)) return;
+        if (!IsUnlocked(mod) || IsPathLockedOut(mod)) return;
+        if (mod == WeaponMod.None && GetCommittedMod(type) != WeaponMod.None) return;
         if (mod != WeaponMod.None && baseSpecs[mod].weaponType != type) return;
 
         int tier = mod == WeaponMod.None ? 1 : Mathf.Max(1, GetLevel(mod));
@@ -577,4 +692,80 @@ public static class WeaponUpgradeSystem
 
     public static bool IsFrostMod(WeaponMod mod) => mod == WeaponMod.Bow_Frost;
     public static bool IsBleedMod(WeaponMod mod) => mod == WeaponMod.Sword_Bleed;
+
+    /// <summary>
+    /// Artist-curated 3-color skin & aura palette for every single weapon specialization!
+    /// Drives 3D armor/tunic/trim/weapon evolution AND 2D/3D aura rendering across Stufe I -> II -> III.
+    /// </summary>
+    public static void GetSkinAndAuraPalette(WeaponMod mod, out Color armorColor, out Color trimColor, out Color secondaryAura)
+    {
+        switch (mod)
+        {
+            case WeaponMod.Bow_Fire:
+                armorColor    = new Color(0.36f, 0.14f, 0.09f);
+                trimColor     = new Color(1.00f, 0.52f, 0.12f);
+                secondaryAura = new Color(1.00f, 0.84f, 0.28f);
+                break;
+            case WeaponMod.Bow_Poison:
+                armorColor    = new Color(0.09f, 0.27f, 0.15f);
+                trimColor     = new Color(0.26f, 0.96f, 0.40f);
+                secondaryAura = new Color(0.68f, 1.00f, 0.24f);
+                break;
+            case WeaponMod.Bow_Frost:
+                armorColor    = new Color(0.11f, 0.27f, 0.42f);
+                trimColor     = new Color(0.38f, 0.90f, 1.00f);
+                secondaryAura = new Color(0.84f, 0.98f, 1.00f);
+                break;
+            case WeaponMod.Sword_Bleed:
+                armorColor    = new Color(0.27f, 0.06f, 0.11f);
+                trimColor     = new Color(0.96f, 0.16f, 0.26f);
+                secondaryAura = new Color(1.00f, 0.44f, 0.52f);
+                break;
+            case WeaponMod.Sword_Flame:
+                armorColor    = new Color(0.34f, 0.13f, 0.06f);
+                trimColor     = new Color(1.00f, 0.58f, 0.14f);
+                secondaryAura = new Color(1.00f, 0.90f, 0.40f);
+                break;
+            case WeaponMod.Sword_Storm:
+                armorColor    = new Color(0.09f, 0.21f, 0.40f);
+                trimColor     = new Color(0.34f, 0.80f, 1.00f);
+                secondaryAura = new Color(0.84f, 0.96f, 1.00f);
+                break;
+            case WeaponMod.Spear_Halberd:
+                armorColor    = new Color(0.21f, 0.10f, 0.32f);
+                trimColor     = new Color(0.84f, 0.50f, 1.00f);
+                secondaryAura = new Color(1.00f, 0.84f, 0.34f);
+                break;
+            case WeaponMod.Spear_Venom:
+                armorColor    = new Color(0.08f, 0.25f, 0.18f);
+                trimColor     = new Color(0.20f, 0.92f, 0.44f);
+                secondaryAura = new Color(0.72f, 1.00f, 0.30f);
+                break;
+            case WeaponMod.Spear_Phalanx:
+                armorColor    = new Color(0.35f, 0.25f, 0.09f);
+                trimColor     = new Color(1.00f, 0.82f, 0.28f);
+                secondaryAura = new Color(1.00f, 0.94f, 0.68f);
+                break;
+            case WeaponMod.Shield_Thorns:
+                armorColor    = new Color(0.28f, 0.18f, 0.09f);
+                trimColor     = new Color(1.00f, 0.68f, 0.18f);
+                secondaryAura = new Color(1.00f, 0.88f, 0.50f);
+                break;
+            case WeaponMod.Shield_Fortress:
+                armorColor    = new Color(0.18f, 0.28f, 0.39f);
+                trimColor     = new Color(0.50f, 0.82f, 1.00f);
+                secondaryAura = new Color(0.90f, 0.97f, 1.00f);
+                break;
+            case WeaponMod.Shield_Ember:
+                armorColor    = new Color(0.32f, 0.11f, 0.07f);
+                trimColor     = new Color(1.00f, 0.40f, 0.14f);
+                secondaryAura = new Color(1.00f, 0.80f, 0.30f);
+                break;
+            default:
+                armorColor    = Color.white;
+                trimColor     = Color.white;
+                secondaryAura = Color.white;
+                break;
+        }
+    }
 }

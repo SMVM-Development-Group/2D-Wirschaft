@@ -154,6 +154,10 @@ public class Soldier : MonoBehaviour
     private Color baseSpriteColor = Color.white;
     private GameObject selectionRingObj;
     private GameObject teamRingObj;
+    private GameObject weaponAuraObj;
+    private SpriteRenderer weaponAuraRenderer;
+    private SoldierSkin2D skin2D;
+    private float aura2DMoteTimer;
     private LineRenderer rangeCircle;
     private Material rangeCircleMat;
     private GameObject hpBarRoot;
@@ -208,6 +212,8 @@ public class Soldier : MonoBehaviour
         if (spriteRenderer != null) spriteRenderer.enabled = !embarked;
         if (hpBarRoot != null) hpBarRoot.SetActive(!embarked);
         if (teamRingObj != null) teamRingObj.SetActive(!embarked);
+        if (weaponAuraObj != null) weaponAuraObj.SetActive(!embarked && weaponMod != WeaponMod.None);
+        if (skin2D != null) skin2D.SetVisible(!embarked && !IsDead);
         if (selectionRingObj != null) selectionRingObj.SetActive(false);
         Collider2D col = GetComponent<Collider2D>();
         if (col != null) col.enabled = !embarked;
@@ -241,6 +247,7 @@ public class Soldier : MonoBehaviour
         RecalculateCombatStats();
         currentHealth = Mathf.Clamp(Mathf.Round(maxHealth * hpRatio), 1f, maxHealth);
         currentShield = shield > 0f ? Mathf.Clamp(Mathf.Round(shield * shRatio), 0f, shield) : 0f;
+        RefreshWeaponSkinAndAura2D();
         UpdateHealthBarVisual();
         if (IsSelected && rangeCircle != null && rangeCircle.enabled) UpdateRangeCircle();
 
@@ -376,6 +383,7 @@ public class Soldier : MonoBehaviour
         walkAnimPhase = Random.Range(0f, 6.28f);
 
         EnsureVisualAttachments(teamColor);
+        RefreshWeaponSkinAndAura2D();
         UpdateHealthBarVisual();
     }
 
@@ -421,6 +429,10 @@ public class Soldier : MonoBehaviour
     {
         if (IsDead)
         {
+            if (skin2D != null && spriteAnimation != null)
+            {
+                skin2D.UpdateVisual(spriteAnimation.Facing, false, 0f, false, walkAnimPhase, 1f - spriteAnimation.DeathFade);
+            }
             if (spriteAnimation == null || spriteAnimation.AdvanceDeath(Time.deltaTime)) Destroy(gameObject);
             return;
         }
@@ -896,6 +908,7 @@ public class Soldier : MonoBehaviour
         Vector3 to = (liveTarget != null && liveTarget.gameObject.activeInHierarchy) ? liveTarget.position : fallbackPos;
         FacePoint(to);
         bool fireBolt = WeaponUpgradeSystem.IsFireMod(weaponMod);
+        IslesView.SpawnBowRelease3D(Position2D, to, weaponMod);
         ArrowProjectile.SpawnWithImpact(from, to, liveTarget, applyHit, isCannon: false, isFireBolt: fireBolt, mod: weaponMod);
         AudioManager.Instance?.PlayBowSound(transform.position);
         if (PhotonNetwork.InRoom)
@@ -1216,6 +1229,7 @@ public class Soldier : MonoBehaviour
         UnitSpriteAnimation.DisableInteraction(gameObject);
         if (hpBarRoot != null) hpBarRoot.SetActive(false);
         if (teamRingObj != null) teamRingObj.SetActive(false);
+        if (weaponAuraObj != null) weaponAuraObj.SetActive(false);
         if (spriteRenderer != null) spriteRenderer.color = baseSpriteColor;
         if (spriteAnimation == null || !spriteAnimation.BeginDeath(facing, elapsed)) Destroy(gameObject);
     }
@@ -1568,7 +1582,61 @@ public class Soldier : MonoBehaviour
     {
         spriteAnimation?.SetTeamColor(color);
         baseSpriteColor = spriteAnimation?.UsesTeamMask == true ? Color.white : Color.Lerp(Color.white, color, 0.25f);
-        if (spriteRenderer != null) spriteRenderer.color = baseSpriteColor;
+        RefreshWeaponSkinAndAura2D();
+    }
+
+    private void RefreshWeaponSkinAndAura2D()
+    {
+        Color teamColor = PlayerColorUtility.GetColorForActor(ownerActorNumber, IsOwnedByLocalPlayer);
+        Color neutral = spriteAnimation?.UsesTeamMask == true ? Color.white : Color.Lerp(Color.white, teamColor, 0.25f);
+
+        if (bodyVisualTransform != null && skin2D == null)
+        {
+            skin2D = bodyVisualTransform.gameObject.AddComponent<SoldierSkin2D>();
+            skin2D.Initialize(spriteRenderer);
+        }
+
+        if (weaponMod == WeaponMod.None)
+        {
+            baseSpriteColor = neutral;
+            if (spriteRenderer != null && spriteRenderer.sprite != null)
+            {
+                float maxDim = Mathf.Max(spriteRenderer.sprite.bounds.size.x, spriteRenderer.sprite.bounds.size.y);
+                float baseSize = soldierType == SoldierType.Shield ? 0.78f : 0.74f;
+                float scale = maxDim > 0.01f ? (baseSize / maxDim) : baseSize;
+                transform.localScale = new Vector3(scale, scale, 1f);
+            }
+            if (spriteRenderer != null && hitFlashTimer <= 0f) spriteRenderer.color = baseSpriteColor;
+            if (weaponAuraObj != null) weaponAuraObj.SetActive(false);
+            skin2D?.Configure(soldierType, WeaponMod.None, 1);
+            return;
+        }
+
+        WeaponUpgradeSystem.GetSkinAndAuraPalette(weaponMod, out _, out Color trimCol, out Color secCol);
+        int t = Mathf.Clamp(weaponModTier, 1, WeaponUpgradeSystem.MaxTier);
+        // Progressive heroic 2D scale + shader war-armor & ink-outlined 2D war-gear across Stufe I -> II -> III!
+        if (spriteRenderer != null && spriteRenderer.sprite != null)
+        {
+            float maxDim = Mathf.Max(spriteRenderer.sprite.bounds.size.x, spriteRenderer.sprite.bounds.size.y);
+            float baseSize = soldierType == SoldierType.Shield ? 0.78f : 0.74f;
+            float tierSize = baseSize * (t == 1 ? 1.05f : (t == 2 ? 1.11f : 1.18f));
+            float scale = maxDim > 0.01f ? (tierSize / maxDim) : tierSize;
+            transform.localScale = new Vector3(scale, scale, 1f);
+        }
+        // Keep base sprite crisp (shader handles armor darkening + silhouette rim cleanly without washing out outlines!)
+        float tintAmt = t == 1 ? 0.12f : (t == 2 ? 0.18f : 0.24f);
+        baseSpriteColor = Color.Lerp(neutral, Color.Lerp(trimCol, secCol, 0.25f), tintAmt);
+        if (spriteRenderer != null && hitFlashTimer <= 0f) spriteRenderer.color = baseSpriteColor;
+
+        skin2D?.Configure(soldierType, weaponMod, t);
+
+        if (weaponAuraObj != null && weaponAuraRenderer != null)
+        {
+            weaponAuraObj.SetActive(!isEmbarked && !IsDead);
+            weaponAuraRenderer.sprite = SoldierSkin2D.GetRuneRingSprite();
+            float alpha = t == 1 ? 0.62f : (t == 2 ? 0.82f : 0.96f);
+            weaponAuraRenderer.color = new Color(trimCol.r, trimCol.g, trimCol.b, alpha);
+        }
     }
 
     internal void PlayAttackAnimation(Vector2 target)
@@ -1637,12 +1705,16 @@ public class Soldier : MonoBehaviour
         if (spriteAnimation != null)
         {
             spriteAnimation.Update(movedThisFrame ? "Walk" : "Idle");
-            // Apply subtle physical lunge & hit-recoil even with spritesheet animations so 2D combat hits feel punchy too!
-            Vector3 recoil2D = hitFlashTimer > 0f ? (Vector3)(lastHitFromDir * (HitFlashNormalized * 0.09f)) : Vector3.zero;
+            // Apply weapon-mod-aware physical lunge, overhead slam, spin-dash & hit-recoil in 2D too!
+            Vector3 recoil2D = hitFlashTimer > 0f ? (Vector3)(lastHitFromDir * (HitFlashNormalized * (weaponMod == WeaponMod.Shield_Fortress ? 0.04f : 0.09f))) : Vector3.zero;
             float invScale = Mathf.Abs(transform.localScale.x) > 0.01f ? (1f / transform.localScale.x) : 1f;
-            bodyVisualTransform.localPosition = lungeOffset * 0.55f + recoil2D * invScale;
-            bodyVisualTransform.localRotation = Quaternion.identity;
-            float punch = attackPunchTimer > 0f ? Mathf.Sin((attackPunchTimer / 0.26f) * Mathf.PI) * 0.08f : 0f;
+            float lungeMult = weaponMod == WeaponMod.Spear_Phalanx ? 0.85f : (weaponMod == WeaponMod.Sword_Storm ? 0.78f : 0.55f);
+            float punchNorm = attackPunchTimer > 0f ? Mathf.Clamp01(attackPunchTimer / 0.26f) : 0f;
+            float punch = Mathf.Sin(punchNorm * Mathf.PI) * 0.09f;
+            float slamLift = (weaponMod == WeaponMod.Sword_Flame || weaponMod == WeaponMod.Spear_Halberd) ? Mathf.Sin(punchNorm * Mathf.PI) * 0.08f * invScale : 0f;
+            float spinZ = weaponMod == WeaponMod.Sword_Storm && punchNorm > 0f ? (1f - punchNorm) * 360f : 0f;
+            bodyVisualTransform.localPosition = lungeOffset * lungeMult + recoil2D * invScale + new Vector3(0f, slamLift, 0f);
+            bodyVisualTransform.localRotation = Quaternion.Euler(0f, 0f, spinZ);
             bodyVisualTransform.localScale = new Vector3(1f + punch, 1f - punch * 0.45f, 1f);
         }
         else if (bodyVisualTransform != null)
@@ -1678,7 +1750,44 @@ public class Soldier : MonoBehaviour
         {
             UpdateRangeCircle();
         }
+
+        // Animate 2D procedural war-gear (horns, crest, spiked pauldrons, war-cape, glowing eyes, weapon flare, Stufe-III shards!)
+        if (skin2D != null && weaponMod != WeaponMod.None)
+        {
+            string facing = spriteAnimation != null ? spriteAnimation.Facing : (spriteRenderer != null && spriteRenderer.flipX ? "Left" : "Right");
+            float atkNorm = attackPunchTimer > 0f ? Mathf.Clamp01(1f - attackPunchTimer / 0.26f) : 0f;
+            bool isAtk = attackPunchTimer > 0f || (spriteAnimation != null && spriteAnimation.IsPlayingAction);
+            skin2D.UpdateVisual(facing, isAtk, atkNorm, movedThisFrame, walkAnimPhase, 1f);
+        }
+
+        // Animate tiered 2D weapon aura rune ring + ambient motes (Stufe I -> II -> III!)
+        if (weaponMod != WeaponMod.None && weaponAuraObj != null && weaponAuraObj.activeSelf)
+        {
+            int t = Mathf.Clamp(weaponModTier, 1, WeaponUpgradeSystem.MaxTier);
+            Vector3 ps = transform.localScale;
+            float invX = Mathf.Abs(ps.x) > 0.01f ? 1f / ps.x : 1f;
+            float invY = Mathf.Abs(ps.y) > 0.01f ? 1f / ps.y : 1f;
+            float baseW = t == 1 ? 0.78f : (t == 2 ? 0.96f : 1.16f);
+            float pulse = 1f + (0.06f + t * 0.03f) * Mathf.Sin(Time.time * (3.2f + t * 1.1f) + walkAnimPhase);
+            weaponAuraObj.transform.localScale = new Vector3(baseW * pulse * invX, baseW * 0.48f * pulse * invY, 1f);
+            weaponAuraObj.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Sin(Time.time * (1.2f + t * 0.4f) + walkPhaseOffset()) * 14f);
+
+            if (!IslesView.IsActive3D && t >= 2)
+            {
+                aura2DMoteTimer -= Time.deltaTime;
+                if (aura2DMoteTimer <= 0f)
+                {
+                    aura2DMoteTimer = t >= 3 ? 0.42f : 0.80f;
+                    WeaponUpgradeSystem.GetSkinAndAuraPalette(weaponMod, out _, out Color trimCol, out Color secCol);
+                    Color mc = Color.Lerp(trimCol, secCol, Random.value);
+                    mc.a = 0.85f;
+                    CombatVFX.SpawnStatusEffectTick(transform.position, mc, isRing: false);
+                }
+            }
+        }
     }
+
+    private float walkPhaseOffset() => walkAnimPhase;
 
     private void EnsureVisualAttachments(Color teamColor)
     {
@@ -1697,6 +1806,19 @@ public class Soldier : MonoBehaviour
             UnitSpriteAnimation.SetGroundMarker(teamRingRenderer);
             teamRingRenderer.color = new Color(teamColor.r, teamColor.g, teamColor.b, 0.65f);
             teamRingRenderer.sortingOrder = 19;
+        }
+
+        // Weapon Specialization Elemental Aura Ring (2D, scaled by Stufe I -> II -> III!)
+        if (weaponAuraObj == null)
+        {
+            weaponAuraObj = new GameObject("WeaponAuraRing");
+            weaponAuraObj.transform.SetParent(transform, false);
+            weaponAuraObj.transform.localScale = new Vector3(0.76f * invX, 0.36f * invY, 1f);
+            weaponAuraObj.transform.localPosition = new Vector3(0f, -0.28f * invY, 0.04f);
+            weaponAuraRenderer = weaponAuraObj.AddComponent<SpriteRenderer>();
+            weaponAuraRenderer.sprite = SoldierSkin2D.GetRuneRingSprite();
+            weaponAuraRenderer.sortingOrder = 17;
+            weaponAuraObj.SetActive(false);
         }
 
         // Selection Highlight Ring

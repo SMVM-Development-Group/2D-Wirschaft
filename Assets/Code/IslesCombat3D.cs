@@ -47,6 +47,7 @@ public sealed partial class IslesView
 
     // 3D Build-Mode Resource Overlay Icon materials (matches 2D Wood_Overlay, Stone_Overlay, etc.!)
     private Material[] depositIconMats;
+    private float auraParticleTimer;
 
     public static bool IsActive3D => active && active.world && active.view;
     public static Quaternion CameraRotation3D => IsActive3D ? active.view.transform.rotation : Quaternion.identity;
@@ -217,28 +218,73 @@ public sealed partial class IslesView
         {
             Vector3 fwd = new Vector3(dir.normalized.x, 0f, dir.normalized.y);
             Color lanceCol = hasMod ? modCol : (isCounter ? new Color(1f, 0.88f, 0.32f, 0.96f) : new Color(0.95f, 0.98f, 1f, 0.92f));
-            active.AddVfx(new Vfx3D
+            if (mod == WeaponMod.Spear_Halberd)
             {
-                mesh = active.lanceMesh,
-                pos = Vector3.Lerp(atk3, tgt3, 0.35f),
-                vel = fwd * 3.4f,
-                drag = 2.5f,
-                rot = Quaternion.Euler(0f, yaw, 0f),
-                startScale = new Vector3(0.42f, 0.42f, 0.65f),
-                endScale = new Vector3(0.18f, 0.18f, isCounter || mod == WeaponMod.Spear_Phalanx ? 1.65f : 1.25f),
-                color = lanceCol,
-                duration = 0.20f
-            });
-            active.AddVfx(new Vfx3D
+                // Vertical overhead crushing halberd cleave arc + armor-shatter ground ring!
+                active.AddVfx(new Vfx3D
+                {
+                    mesh = active.crescentMesh,
+                    pos = mid3 + Vector3.up * 0.14f,
+                    rot = Quaternion.Euler(0f, yaw, 90f) * Quaternion.Euler(-45f, 0f, 0f),
+                    rotVel = new Vector3(380f, 0f, 0f),
+                    startScale = Vector3.one * 0.48f,
+                    endScale = Vector3.one * 1.12f,
+                    color = modCol,
+                    duration = 0.24f
+                });
+                active.AddVfx(new Vfx3D
+                {
+                    mesh = active.ringVfxMesh,
+                    pos = WorldPoint3D(target, 0.09f),
+                    rot = Quaternion.identity,
+                    startScale = Vector3.one * 0.18f,
+                    endScale = Vector3.one * 1.15f,
+                    color = modCol,
+                    duration = 0.32f
+                });
+            }
+            else
             {
-                mesh = active.ringVfxMesh,
-                pos = tgt3,
-                rot = Quaternion.Euler(90f, yaw, 0f),
-                startScale = Vector3.one * 0.12f,
-                endScale = Vector3.one * (isCounter || mod == WeaponMod.Spear_Halberd ? 0.72f : 0.42f),
-                color = hasMod ? modCol : (isCounter ? new Color(1f, 0.84f, 0.25f, 0.90f) : new Color(1f, 0.95f, 0.80f, 0.82f)),
-                duration = 0.22f
-            });
+                active.AddVfx(new Vfx3D
+                {
+                    mesh = active.lanceMesh,
+                    pos = Vector3.Lerp(atk3, tgt3, 0.35f),
+                    vel = fwd * (mod == WeaponMod.Spear_Phalanx ? 4.4f : 3.4f),
+                    drag = 2.5f,
+                    rot = Quaternion.Euler(0f, yaw, 0f),
+                    startScale = new Vector3(0.42f, 0.42f, mod == WeaponMod.Spear_Phalanx ? 0.90f : 0.65f),
+                    endScale = new Vector3(0.18f, 0.18f, mod == WeaponMod.Spear_Phalanx ? 1.95f : (isCounter ? 1.55f : 1.25f)),
+                    color = lanceCol,
+                    duration = 0.22f
+                });
+                if (mod == WeaponMod.Spear_Venom)
+                {
+                    // Second offset serpentine venom lance!
+                    Vector3 side = new Vector3(-fwd.z, 0f, fwd.x) * 0.14f;
+                    active.AddVfx(new Vfx3D
+                    {
+                        mesh = active.lanceMesh,
+                        pos = Vector3.Lerp(atk3, tgt3, 0.25f) + side,
+                        vel = fwd * 3.8f,
+                        drag = 2.5f,
+                        rot = Quaternion.Euler(0f, yaw + 8f, 0f),
+                        startScale = new Vector3(0.32f, 0.32f, 0.55f),
+                        endScale = new Vector3(0.14f, 0.14f, 1.30f),
+                        color = new Color(0.36f, 1f, 0.48f, 0.92f),
+                        duration = 0.24f
+                    });
+                }
+                active.AddVfx(new Vfx3D
+                {
+                    mesh = active.ringVfxMesh,
+                    pos = tgt3,
+                    rot = Quaternion.Euler(90f, yaw, 0f),
+                    startScale = Vector3.one * 0.12f,
+                    endScale = Vector3.one * (isCounter ? 0.65f : 0.44f),
+                    color = hasMod ? modCol : (isCounter ? new Color(1f, 0.84f, 0.25f, 0.90f) : new Color(1f, 0.95f, 0.80f, 0.82f)),
+                    duration = 0.22f
+                });
+            }
         }
         else if (type == SoldierType.Shield)
         {
@@ -246,40 +292,55 @@ public sealed partial class IslesView
             active.AddVfx(new Vfx3D
             {
                 mesh = active.ringVfxMesh,
-                pos = WorldPoint3D(target, 0.16f),
+                pos = WorldPoint3D(target, 0.14f),
                 rot = Quaternion.identity,
                 startScale = Vector3.one * 0.18f,
-                endScale = Vector3.one * 0.92f,
+                endScale = Vector3.one * (mod == WeaponMod.Shield_Ember ? 1.25f : 0.92f),
                 color = shCol,
-                duration = 0.26f
+                duration = 0.28f
             });
             active.AddVfx(new Vfx3D
             {
                 mesh = active.crescentMesh,
                 pos = mid3,
                 rot = Quaternion.Euler(14f, yaw, 0f),
-                rotVel = new Vector3(0f, -140f, 0f),
-                startScale = Vector3.one * 0.35f,
-                endScale = Vector3.one * 0.72f,
+                rotVel = new Vector3(0f, mod == WeaponMod.Shield_Thorns ? -320f : -140f, 0f),
+                startScale = Vector3.one * 0.36f,
+                endScale = Vector3.one * (mod == WeaponMod.Shield_Fortress ? 0.95f : 0.76f),
                 color = shCol,
-                duration = 0.20f
+                duration = 0.22f
             });
         }
         else
         {
-            float tilt = Random.Range(-22f, 22f);
+            float tilt = mod == WeaponMod.Sword_Flame ? 75f : Random.Range(-22f, 22f);
             Color col = hasMod ? modCol : (isCounter ? new Color(1f, 0.82f, 0.22f, 0.98f) : new Color(1f, 0.96f, 0.86f, 0.92f));
             active.AddVfx(new Vfx3D
             {
                 mesh = active.crescentMesh,
                 pos = Vector3.Lerp(atk3, tgt3, 0.25f),
                 rot = Quaternion.Euler(tilt, yaw - 52f, tilt * 0.6f),
-                rotVel = new Vector3(0f, 440f, 0f),
+                rotVel = new Vector3(0f, mod == WeaponMod.Sword_Storm ? 720f : 440f, 0f),
                 startScale = Vector3.one * 0.42f,
-                endScale = Vector3.one * (isCounter || mod == WeaponMod.Sword_Flame ? 1.12f : 0.86f),
+                endScale = Vector3.one * (isCounter || mod == WeaponMod.Sword_Flame ? 1.15f : 0.88f),
                 color = col,
                 duration = 0.22f
             });
+            if (mod == WeaponMod.Sword_Storm)
+            {
+                // 360-degree whirlwind ring around the spinning storm swordsman!
+                active.AddVfx(new Vfx3D
+                {
+                    mesh = active.ringVfxMesh,
+                    pos = WorldPoint3D(attacker, 0.30f),
+                    rot = Quaternion.identity,
+                    rotVel = new Vector3(0f, 540f, 0f),
+                    startScale = Vector3.one * 0.32f,
+                    endScale = Vector3.one * 1.18f,
+                    color = new Color(0.50f, 0.84f, 1f, 0.86f),
+                    duration = 0.26f
+                });
+            }
             if (isCounter || mod == WeaponMod.Sword_Bleed || mod == WeaponMod.Sword_Storm)
             {
                 active.AddVfx(new Vfx3D
@@ -287,9 +348,9 @@ public sealed partial class IslesView
                     mesh = active.crescentMesh,
                     pos = Vector3.Lerp(atk3, tgt3, 0.30f),
                     rot = Quaternion.Euler(-tilt, yaw + 52f, -tilt * 0.6f),
-                    rotVel = new Vector3(0f, -420f, 0f),
+                    rotVel = new Vector3(0f, -460f, 0f),
                     startScale = Vector3.one * 0.36f,
-                    endScale = Vector3.one * 0.98f,
+                    endScale = Vector3.one * 1.00f,
                     color = hasMod ? modCol : new Color(1f, 0.65f, 0.16f, 0.90f),
                     duration = 0.24f
                 });
@@ -331,6 +392,24 @@ public sealed partial class IslesView
                 duration = 0.30f
             });
         }
+    }
+
+    public static void SpawnBowRelease3D(Vector2 archer, Vector2 target, WeaponMod mod)
+    {
+        if (!IsActive3D || mod == WeaponMod.None || !FogProjector.IsVisible(archer)) return;
+        Vector2 dir = (target - archer).sqrMagnitude > 0.001f ? (target - archer).normalized : Vector2.up;
+        Color col = WeaponUpgradeSystem.GetSpec(mod).accentColor;
+        Vector3 p = WorldPoint3D(archer + dir * 0.28f, 0.40f);
+        active.AddVfx(new Vfx3D
+        {
+            mesh = active.ringVfxMesh,
+            pos = p,
+            rot = Quaternion.Euler(90f, Mathf.Atan2(dir.x, dir.y) * Mathf.Rad2Deg, 0f),
+            startScale = Vector3.one * 0.08f,
+            endScale = Vector3.one * 0.38f,
+            color = new Color(col.r, col.g, col.b, 0.88f),
+            duration = 0.20f
+        });
     }
 
     public static void SpawnShieldBlock3D(Vector2 pos)
@@ -979,8 +1058,248 @@ public sealed partial class IslesView
         // 3. Draw 3D Tactical Attack Range Rings for Selected Soldiers / Towers / Ships
         DrawTacticalOverlays3D();
 
-        // 4. Draw 3D Build-Mode Resource Overlay Icons (Wood -> Wood icon, Stone -> Stone icon, etc.!)
+        // 4. Draw 12 Bespoke Tier-Scaled 3D Weapon Auras (Stufe I -> II -> III!)
+        DrawWeaponAuras3D(dt);
+
+        // 5. Draw 3D Build-Mode Resource Overlay Icons (Wood -> Wood icon, Stone -> Stone icon, etc.!)
         if (buildIconsActive) DrawBuildResourceIcons3D(camRot);
+    }
+
+    private void DrawWeaponAuras3D(float dt)
+    {
+        if (ringVfxMesh == null || vfxTransMat == null || unitSphereMesh == null) return;
+
+        float now = Time.time;
+        auraParticleTimer -= dt;
+        bool spawnAmbientMotes = auraParticleTimer <= 0f;
+        if (spawnAmbientMotes) auraParticleTimer = 0.28f;
+
+        Vector2 camCenter = source != null ? (Vector2)source.transform.position : Vector2.zero;
+        float maxDist = Mathf.Max(26f, reach);
+
+        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        {
+            Soldier s = Soldier.ActiveSoldiers[i];
+            if (!s || s.IsDead || s.isEmbarked || s.weaponMod == WeaponMod.None || !s.gameObject.activeInHierarchy) continue;
+            Vector2 pos = s.Position2D;
+            if (Mathf.Abs(pos.x - camCenter.x) > maxDist || Mathf.Abs(pos.y - camCenter.y) > maxDist) continue;
+            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(pos)) continue;
+
+            WeaponMod mod = s.weaponMod;
+            int tier = Mathf.Clamp(s.weaponModTier, 1, WeaponUpgradeSystem.MaxTier);
+            WeaponUpgradeSystem.GetSkinAndAuraPalette(mod, out _, out Color primary, out Color secondary);
+
+            float seed = (s.netId * 0.73f) % 6.283f;
+            float baseH = Height(pos);
+            if (BuildingManager.IsStegAt(pos)) baseH = Mathf.Max(baseH, .13f);
+            Vector3 foot = XYZ(pos, baseH + 0.065f);
+
+            // Tier scaling: Stufe I = clean subtle aura, Stufe II = vivid dual aura + orbiters, Stufe III = radiant triple legendary aura!
+            float tierScale = tier == 1 ? 0.86f : (tier == 2 ? 1.06f : 1.28f);
+            float tierAlpha = tier == 1 ? 0.38f : (tier == 2 ? 0.58f : 0.78f);
+
+            // Layer 1 (ALL Tiers I-III): Signature Ground Energy Ring
+            float pulseRate = mod == WeaponMod.Sword_Storm ? 7.5f : (mod == WeaponMod.Sword_Bleed ? 4.8f : 3.2f);
+            float pulse = 1f + (0.06f + tier * 0.025f) * Mathf.Sin(now * pulseRate + seed);
+            Color ringCol = new Color(primary.r, primary.g, primary.b, tierAlpha);
+            vfxBlock.Clear();
+            vfxBlock.SetColor("_BaseColor", ringCol);
+            Graphics.DrawMesh(ringVfxMesh,
+                Matrix4x4.TRS(foot, Quaternion.Euler(0f, now * (mod == WeaponMod.Sword_Storm ? 140f : 35f) + seed * 57f, 0f),
+                Vector3.one * (0.44f * tierScale * pulse)),
+                vfxTransMat, Layer, view, 0, vfxBlock);
+
+            // Layer 2 (Tier II & III): Counter-Rotating Secondary Halo
+            if (tier >= 2)
+            {
+                float haloPulse = 1f + 0.07f * Mathf.Cos(now * (pulseRate * 0.8f) + seed);
+                Color secRingCol = new Color(secondary.r, secondary.g, secondary.b, tier == 3 ? 0.56f : 0.36f);
+                vfxBlock.Clear();
+                vfxBlock.SetColor("_BaseColor", secRingCol);
+                Graphics.DrawMesh(ringVfxMesh,
+                    Matrix4x4.TRS(foot + Vector3.up * 0.025f, Quaternion.Euler(0f, -now * 55f, 0f),
+                    Vector3.one * (0.56f * tierScale * haloPulse)),
+                    vfxTransMat, Layer, view, 0, vfxBlock);
+            }
+
+            // Layer 3: Bespoke Orbiting Elemental Geometry unique to EVERY Weapon Mod!
+            int orbCount = tier == 1 ? 1 : (tier == 2 ? 2 : 3);
+            float orbitRadius = 0.32f + tier * 0.065f;
+            float orbitY = baseH + 0.30f + tier * 0.04f;
+
+            switch (mod)
+            {
+                case WeaponMod.Bow_Fire:
+                case WeaponMod.Sword_Flame:
+                case WeaponMod.Shield_Ember:
+                {
+                    // Flickering orbiting flame orbs bobbing warmly!
+                    float spd = mod == WeaponMod.Sword_Flame ? 2.8f : 2.1f;
+                    for (int k = 0; k < orbCount; k++)
+                    {
+                        float a = now * spd + seed + k * (6.283f / orbCount);
+                        float bob = 0.07f * Mathf.Sin(now * 6.5f + k * 2.1f);
+                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * orbitRadius, orbitY + bob, pos.y + Mathf.Sin(a) * orbitRadius);
+                        Color fc = Color.Lerp(primary, secondary, 0.5f + 0.5f * Mathf.Sin(now * 9f + k));
+                        fc.a = tierAlpha + 0.16f;
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", fc);
+                        Graphics.DrawMesh(unitSphereMesh, Matrix4x4.TRS(p, Quaternion.identity, Vector3.one * (0.065f + tier * 0.018f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+                case WeaponMod.Bow_Poison:
+                case WeaponMod.Spear_Venom:
+                {
+                    // Swirling toxic emerald venom bubbles!
+                    for (int k = 0; k < orbCount + 1; k++)
+                    {
+                        float a = now * 1.9f + seed + k * (6.283f / (orbCount + 1));
+                        float rise = Mathf.Repeat(now * 0.7f + k * 0.31f + seed, 1f);
+                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * (orbitRadius * 0.85f), baseH + 0.14f + rise * 0.44f, pos.y + Mathf.Sin(a) * (orbitRadius * 0.85f));
+                        Color pc = Color.Lerp(primary, secondary, rise);
+                        pc.a = (1f - rise * 0.75f) * (tierAlpha + 0.15f);
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", pc);
+                        Graphics.DrawMesh(unitSphereMesh, Matrix4x4.TRS(p, Quaternion.identity, Vector3.one * (0.055f + tier * 0.015f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+                case WeaponMod.Bow_Frost:
+                {
+                    // Rotating hovering crystalline ice diamonds!
+                    for (int k = 0; k < orbCount; k++)
+                    {
+                        float a = -now * 1.6f + seed + k * (6.283f / orbCount);
+                        float bob = 0.05f * Mathf.Sin(now * 3.5f + k * 1.7f);
+                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * orbitRadius, orbitY + 0.05f + bob, pos.y + Mathf.Sin(a) * orbitRadius);
+                        Color ic = Color.Lerp(primary, secondary, 0.5f);
+                        ic.a = tierAlpha + 0.18f;
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", ic);
+                        Quaternion q = Quaternion.Euler(45f, now * 90f + k * 60f, 45f);
+                        Graphics.DrawMesh(unitCubeMesh, Matrix4x4.TRS(p, q, new Vector3(0.055f, 0.095f, 0.055f) * (0.85f + tier * 0.18f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+                case WeaponMod.Sword_Bleed:
+                {
+                    // Razor-sharp orbiting crimson crescent shards!
+                    for (int k = 0; k < orbCount; k++)
+                    {
+                        float a = now * 3.2f + seed + k * (6.283f / orbCount);
+                        Vector3 p = new Vector3(pos.x, orbitY - 0.04f, pos.y);
+                        Color bc = new Color(primary.r, primary.g, primary.b, tierAlpha + 0.14f);
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", bc);
+                        Graphics.DrawMesh(crescentMesh, Matrix4x4.TRS(p, Quaternion.Euler(10f, a * Mathf.Rad2Deg, 0f), Vector3.one * (0.36f + tier * 0.08f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+                case WeaponMod.Sword_Storm:
+                {
+                    // High-speed electric wind-vortex crescent + zipping lightning sparks!
+                    Color wc = new Color(primary.r, primary.g, primary.b, tierAlpha + 0.12f);
+                    vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", wc);
+                    Graphics.DrawMesh(crescentMesh, Matrix4x4.TRS(new Vector3(pos.x, orbitY, pos.y), Quaternion.Euler(0f, now * 340f + seed * 57f, 0f), Vector3.one * (0.40f + tier * 0.09f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    if (tier >= 2)
+                    {
+                        Color lc = new Color(secondary.r, secondary.g, secondary.b, tierAlpha + 0.18f);
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", lc);
+                        Graphics.DrawMesh(crescentMesh, Matrix4x4.TRS(new Vector3(pos.x, orbitY + 0.10f, pos.y), Quaternion.Euler(14f, -now * 280f, -10f), Vector3.one * (0.34f + tier * 0.07f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+                case WeaponMod.Spear_Halberd:
+                {
+                    // Heavy royal violet-gold floating armor-breaker runes!
+                    for (int k = 0; k < orbCount; k++)
+                    {
+                        float a = now * 1.4f + seed + k * (6.283f / orbCount);
+                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * orbitRadius, orbitY + 0.06f, pos.y + Mathf.Sin(a) * orbitRadius);
+                        Color hc = Color.Lerp(primary, secondary, k % 2 == 0 ? 0.15f : 0.85f);
+                        hc.a = tierAlpha + 0.16f;
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", hc);
+                        Graphics.DrawMesh(unitCubeMesh, Matrix4x4.TRS(p, Quaternion.Euler(35f, now * 75f + k * 90f, 35f), Vector3.one * (0.075f + tier * 0.018f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+                case WeaponMod.Spear_Phalanx:
+                {
+                    // Regal golden phalanx crest sigils orbiting slowly!
+                    for (int k = 0; k < orbCount; k++)
+                    {
+                        float a = now * 1.1f + seed + k * (6.283f / orbCount);
+                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * (orbitRadius * 1.05f), orbitY, pos.y + Mathf.Sin(a) * (orbitRadius * 1.05f));
+                        Color gc = Color.Lerp(primary, secondary, 0.4f);
+                        gc.a = tierAlpha + 0.18f;
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", gc);
+                        Graphics.DrawMesh(lanceMesh, Matrix4x4.TRS(p, Quaternion.Euler(-90f, a * Mathf.Rad2Deg, 0f), Vector3.one * (0.14f + tier * 0.03f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+                case WeaponMod.Shield_Thorns:
+                {
+                    // Outward-pointing rotating metallic thorn spikes!
+                    int spikes = tier == 1 ? 3 : (tier == 2 ? 4 : 6);
+                    for (int k = 0; k < spikes; k++)
+                    {
+                        float a = now * 1.5f + seed + k * (6.283f / spikes);
+                        Vector3 p = new Vector3(pos.x + Mathf.Sin(a) * (orbitRadius * 0.92f), baseH + 0.18f, pos.y + Mathf.Cos(a) * (orbitRadius * 0.92f));
+                        Color tc = Color.Lerp(primary, secondary, 0.35f);
+                        tc.a = tierAlpha + 0.18f;
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", tc);
+                        Graphics.DrawMesh(lanceMesh, Matrix4x4.TRS(p, Quaternion.Euler(0f, a * Mathf.Rad2Deg, 0f), Vector3.one * (0.16f + tier * 0.03f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+                case WeaponMod.Shield_Fortress:
+                {
+                    // Floating azure-steel bastion shield plates orbiting steadily!
+                    int plates = tier == 1 ? 2 : (tier == 2 ? 3 : 4);
+                    for (int k = 0; k < plates; k++)
+                    {
+                        float a = now * 0.95f + seed + k * (6.283f / plates);
+                        Vector3 p = new Vector3(pos.x + Mathf.Sin(a) * (orbitRadius * 1.02f), orbitY - 0.02f, pos.y + Mathf.Cos(a) * (orbitRadius * 1.02f));
+                        Color fc = Color.Lerp(primary, secondary, 0.35f);
+                        fc.a = tierAlpha + 0.14f;
+                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", fc);
+                        Graphics.DrawMesh(unitCubeMesh, Matrix4x4.TRS(p, Quaternion.Euler(0f, a * Mathf.Rad2Deg, 0f), new Vector3(0.14f + tier * 0.025f, 0.20f + tier * 0.03f, 0.035f)), vfxTransMat, Layer, view, 0, vfxBlock);
+                    }
+                    break;
+                }
+            }
+
+            // Tier III Legendary Radiant Crown + Rising Elemental Motes (Tier II occasional, Tier III steady!)
+            if (tier >= 3)
+            {
+                Color crownCol = new Color(secondary.r, secondary.g, secondary.b, 0.45f + 0.15f * Mathf.Sin(now * 4.5f + seed));
+                vfxBlock.Clear();
+                vfxBlock.SetColor("_BaseColor", crownCol);
+                Graphics.DrawMesh(ringVfxMesh,
+                    Matrix4x4.TRS(new Vector3(pos.x, baseH + 0.66f, pos.y), Quaternion.Euler(0f, now * 65f, 0f), Vector3.one * 0.24f),
+                    vfxTransMat, Layer, view, 0, vfxBlock);
+            }
+
+            if (spawnAmbientMotes && activeVfx.Count < MaxVfx3D - 60)
+            {
+                float chance = tier == 1 ? 0.16f : (tier == 2 ? 0.40f : 0.78f);
+                if (Random.value < chance)
+                {
+                    Vector3 mp = new Vector3(pos.x + Random.Range(-0.24f, 0.24f), baseH + 0.16f, pos.y + Random.Range(-0.24f, 0.24f));
+                    Color mc = Color.Lerp(primary, secondary, Random.value);
+                    mc.a = 0.85f;
+                    AddVfx(new Vfx3D
+                    {
+                        mesh = (mod == WeaponMod.Bow_Frost || mod == WeaponMod.Spear_Halberd) ? unitCubeMesh : unitSphereMesh,
+                        pos = mp,
+                        vel = new Vector3(Random.Range(-0.18f, 0.18f), Random.Range(0.55f, 1.15f), Random.Range(-0.18f, 0.18f)),
+                        rot = Quaternion.Euler(45f, Random.Range(0f, 360f), 45f),
+                        rotVel = new Vector3(0f, 180f, 0f),
+                        startScale = Vector3.one * (0.045f + tier * 0.015f),
+                        endScale = Vector3.one * 0.01f,
+                        color = mc,
+                        duration = 0.55f
+                    });
+                }
+            }
+        }
     }
 
     private Material GetDepositIconMaterial(ResourceType type)
