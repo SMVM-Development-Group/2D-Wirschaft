@@ -1115,7 +1115,7 @@ public sealed partial class IslesView
         float now = Time.time;
         auraParticleTimer -= dt;
         bool spawnAmbientMotes = auraParticleTimer <= 0f;
-        if (spawnAmbientMotes) auraParticleTimer = 0.28f;
+        if (spawnAmbientMotes) auraParticleTimer = 0.95f;
 
         Vector2 camCenter = source != null ? (Vector2)source.transform.position : Vector2.zero;
         float maxDist = Mathf.Max(26f, reach);
@@ -1135,212 +1135,39 @@ public sealed partial class IslesView
             float seed = (s.netId * 0.73f) % 6.283f;
             float baseH = Height(pos);
             if (BuildingManager.IsStegAt(pos)) baseH = Mathf.Max(baseH, .13f);
-            Vector3 foot = XYZ(pos, baseH + 0.065f);
+            Vector3 foot = XYZ(pos, baseH + 0.055f);
 
-            // Tier scaling: Stufe I = clean subtle aura, Stufe II = vivid dual aura + orbiters, Stufe III = radiant triple legendary aura!
-            float tierScale = tier == 1 ? 0.86f : (tier == 2 ? 1.06f : 1.28f);
-            float tierAlpha = tier == 1 ? 0.38f : (tier == 2 ? 0.58f : 0.78f);
+            // Restrained, clean 3D aura: single subtle elemental ring so team colors & battlefield stay crystal-clear!
+            float tierScale = tier == 1 ? 0.74f : (tier == 2 ? 0.86f : 0.98f);
+            float tierAlpha = tier == 1 ? 0.18f : (tier == 2 ? 0.28f : 0.38f);
+            float pulse = 1f + 0.04f * Mathf.Sin(now * 2.8f + seed);
 
-            // Layer 1 (ALL Tiers I-III): Signature Ground Energy Ring
-            float pulseRate = mod == WeaponMod.Sword_Storm ? 7.5f : (mod == WeaponMod.Sword_Bleed ? 4.8f : 3.2f);
-            float pulse = 1f + (0.06f + tier * 0.025f) * Mathf.Sin(now * pulseRate + seed);
             Color ringCol = new Color(primary.r, primary.g, primary.b, tierAlpha);
             vfxBlock.Clear();
             vfxBlock.SetColor("_BaseColor", ringCol);
             Graphics.DrawMesh(ringVfxMesh,
-                Matrix4x4.TRS(foot, Quaternion.Euler(0f, now * (mod == WeaponMod.Sword_Storm ? 140f : 35f) + seed * 57f, 0f),
-                Vector3.one * (0.44f * tierScale * pulse)),
+                Matrix4x4.TRS(foot, Quaternion.Euler(0f, now * 22f + seed * 57f, 0f),
+                Vector3.one * (0.38f * tierScale * pulse)),
                 vfxTransMat, Layer, view, 0, vfxBlock);
 
-            // Layer 2 (Tier II & III): Counter-Rotating Secondary Halo
-            if (tier >= 2)
+            // Delicate occasional elemental ember ONLY on Stufe III champions
+            if (tier >= 3 && spawnAmbientMotes && activeVfx.Count < MaxVfx3D - 80 && Random.value < 0.32f)
             {
-                float haloPulse = 1f + 0.07f * Mathf.Cos(now * (pulseRate * 0.8f) + seed);
-                Color secRingCol = new Color(secondary.r, secondary.g, secondary.b, tier == 3 ? 0.56f : 0.36f);
-                vfxBlock.Clear();
-                vfxBlock.SetColor("_BaseColor", secRingCol);
-                Graphics.DrawMesh(ringVfxMesh,
-                    Matrix4x4.TRS(foot + Vector3.up * 0.025f, Quaternion.Euler(0f, -now * 55f, 0f),
-                    Vector3.one * (0.56f * tierScale * haloPulse)),
-                    vfxTransMat, Layer, view, 0, vfxBlock);
-            }
-
-            // Layer 3: Bespoke Orbiting Elemental Geometry unique to EVERY Weapon Mod!
-            int orbCount = tier == 1 ? 1 : (tier == 2 ? 2 : 3);
-            float orbitRadius = 0.32f + tier * 0.065f;
-            float orbitY = baseH + 0.30f + tier * 0.04f;
-
-            switch (mod)
-            {
-                case WeaponMod.Bow_Fire:
-                case WeaponMod.Sword_Flame:
-                case WeaponMod.Shield_Ember:
+                Vector3 mp = new Vector3(pos.x + Random.Range(-0.18f, 0.18f), baseH + 0.22f, pos.y + Random.Range(-0.18f, 0.18f));
+                Color mc = Color.Lerp(primary, secondary, Random.value);
+                mc.a = 0.58f;
+                AddVfx(new Vfx3D
                 {
-                    // Flickering orbiting flame orbs bobbing warmly!
-                    float spd = mod == WeaponMod.Sword_Flame ? 2.8f : 2.1f;
-                    for (int k = 0; k < orbCount; k++)
-                    {
-                        float a = now * spd + seed + k * (6.283f / orbCount);
-                        float bob = 0.07f * Mathf.Sin(now * 6.5f + k * 2.1f);
-                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * orbitRadius, orbitY + bob, pos.y + Mathf.Sin(a) * orbitRadius);
-                        Color fc = Color.Lerp(primary, secondary, 0.5f + 0.5f * Mathf.Sin(now * 9f + k));
-                        fc.a = tierAlpha + 0.16f;
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", fc);
-                        Graphics.DrawMesh(unitSphereMesh, Matrix4x4.TRS(p, Quaternion.identity, Vector3.one * (0.065f + tier * 0.018f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-                case WeaponMod.Bow_Poison:
-                case WeaponMod.Spear_Venom:
-                {
-                    // Swirling toxic emerald venom bubbles!
-                    for (int k = 0; k < orbCount + 1; k++)
-                    {
-                        float a = now * 1.9f + seed + k * (6.283f / (orbCount + 1));
-                        float rise = Mathf.Repeat(now * 0.7f + k * 0.31f + seed, 1f);
-                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * (orbitRadius * 0.85f), baseH + 0.14f + rise * 0.44f, pos.y + Mathf.Sin(a) * (orbitRadius * 0.85f));
-                        Color pc = Color.Lerp(primary, secondary, rise);
-                        pc.a = (1f - rise * 0.75f) * (tierAlpha + 0.15f);
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", pc);
-                        Graphics.DrawMesh(unitSphereMesh, Matrix4x4.TRS(p, Quaternion.identity, Vector3.one * (0.055f + tier * 0.015f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-                case WeaponMod.Bow_Frost:
-                {
-                    // Rotating hovering crystalline ice diamonds!
-                    for (int k = 0; k < orbCount; k++)
-                    {
-                        float a = -now * 1.6f + seed + k * (6.283f / orbCount);
-                        float bob = 0.05f * Mathf.Sin(now * 3.5f + k * 1.7f);
-                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * orbitRadius, orbitY + 0.05f + bob, pos.y + Mathf.Sin(a) * orbitRadius);
-                        Color ic = Color.Lerp(primary, secondary, 0.5f);
-                        ic.a = tierAlpha + 0.18f;
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", ic);
-                        Quaternion q = Quaternion.Euler(45f, now * 90f + k * 60f, 45f);
-                        Graphics.DrawMesh(unitCubeMesh, Matrix4x4.TRS(p, q, new Vector3(0.055f, 0.095f, 0.055f) * (0.85f + tier * 0.18f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-                case WeaponMod.Sword_Bleed:
-                {
-                    // Razor-sharp orbiting crimson crescent shards!
-                    for (int k = 0; k < orbCount; k++)
-                    {
-                        float a = now * 3.2f + seed + k * (6.283f / orbCount);
-                        Vector3 p = new Vector3(pos.x, orbitY - 0.04f, pos.y);
-                        Color bc = new Color(primary.r, primary.g, primary.b, tierAlpha + 0.14f);
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", bc);
-                        Graphics.DrawMesh(crescentMesh, Matrix4x4.TRS(p, Quaternion.Euler(10f, a * Mathf.Rad2Deg, 0f), Vector3.one * (0.36f + tier * 0.08f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-                case WeaponMod.Sword_Storm:
-                {
-                    // High-speed electric wind-vortex crescent + zipping lightning sparks!
-                    Color wc = new Color(primary.r, primary.g, primary.b, tierAlpha + 0.12f);
-                    vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", wc);
-                    Graphics.DrawMesh(crescentMesh, Matrix4x4.TRS(new Vector3(pos.x, orbitY, pos.y), Quaternion.Euler(0f, now * 340f + seed * 57f, 0f), Vector3.one * (0.40f + tier * 0.09f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    if (tier >= 2)
-                    {
-                        Color lc = new Color(secondary.r, secondary.g, secondary.b, tierAlpha + 0.18f);
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", lc);
-                        Graphics.DrawMesh(crescentMesh, Matrix4x4.TRS(new Vector3(pos.x, orbitY + 0.10f, pos.y), Quaternion.Euler(14f, -now * 280f, -10f), Vector3.one * (0.34f + tier * 0.07f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-                case WeaponMod.Spear_Halberd:
-                {
-                    // Heavy royal violet-gold floating armor-breaker runes!
-                    for (int k = 0; k < orbCount; k++)
-                    {
-                        float a = now * 1.4f + seed + k * (6.283f / orbCount);
-                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * orbitRadius, orbitY + 0.06f, pos.y + Mathf.Sin(a) * orbitRadius);
-                        Color hc = Color.Lerp(primary, secondary, k % 2 == 0 ? 0.15f : 0.85f);
-                        hc.a = tierAlpha + 0.16f;
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", hc);
-                        Graphics.DrawMesh(unitCubeMesh, Matrix4x4.TRS(p, Quaternion.Euler(35f, now * 75f + k * 90f, 35f), Vector3.one * (0.075f + tier * 0.018f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-                case WeaponMod.Spear_Phalanx:
-                {
-                    // Regal golden phalanx crest sigils orbiting slowly!
-                    for (int k = 0; k < orbCount; k++)
-                    {
-                        float a = now * 1.1f + seed + k * (6.283f / orbCount);
-                        Vector3 p = new Vector3(pos.x + Mathf.Cos(a) * (orbitRadius * 1.05f), orbitY, pos.y + Mathf.Sin(a) * (orbitRadius * 1.05f));
-                        Color gc = Color.Lerp(primary, secondary, 0.4f);
-                        gc.a = tierAlpha + 0.18f;
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", gc);
-                        Graphics.DrawMesh(lanceMesh, Matrix4x4.TRS(p, Quaternion.Euler(-90f, a * Mathf.Rad2Deg, 0f), Vector3.one * (0.14f + tier * 0.03f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-                case WeaponMod.Shield_Thorns:
-                {
-                    // Outward-pointing rotating metallic thorn spikes!
-                    int spikes = tier == 1 ? 3 : (tier == 2 ? 4 : 6);
-                    for (int k = 0; k < spikes; k++)
-                    {
-                        float a = now * 1.5f + seed + k * (6.283f / spikes);
-                        Vector3 p = new Vector3(pos.x + Mathf.Sin(a) * (orbitRadius * 0.92f), baseH + 0.18f, pos.y + Mathf.Cos(a) * (orbitRadius * 0.92f));
-                        Color tc = Color.Lerp(primary, secondary, 0.35f);
-                        tc.a = tierAlpha + 0.18f;
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", tc);
-                        Graphics.DrawMesh(lanceMesh, Matrix4x4.TRS(p, Quaternion.Euler(0f, a * Mathf.Rad2Deg, 0f), Vector3.one * (0.16f + tier * 0.03f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-                case WeaponMod.Shield_Fortress:
-                {
-                    // Floating azure-steel bastion shield plates orbiting steadily!
-                    int plates = tier == 1 ? 2 : (tier == 2 ? 3 : 4);
-                    for (int k = 0; k < plates; k++)
-                    {
-                        float a = now * 0.95f + seed + k * (6.283f / plates);
-                        Vector3 p = new Vector3(pos.x + Mathf.Sin(a) * (orbitRadius * 1.02f), orbitY - 0.02f, pos.y + Mathf.Cos(a) * (orbitRadius * 1.02f));
-                        Color fc = Color.Lerp(primary, secondary, 0.35f);
-                        fc.a = tierAlpha + 0.14f;
-                        vfxBlock.Clear(); vfxBlock.SetColor("_BaseColor", fc);
-                        Graphics.DrawMesh(unitCubeMesh, Matrix4x4.TRS(p, Quaternion.Euler(0f, a * Mathf.Rad2Deg, 0f), new Vector3(0.14f + tier * 0.025f, 0.20f + tier * 0.03f, 0.035f)), vfxTransMat, Layer, view, 0, vfxBlock);
-                    }
-                    break;
-                }
-            }
-
-            // Tier III Legendary Radiant Crown + Rising Elemental Motes (Tier II occasional, Tier III steady!)
-            if (tier >= 3)
-            {
-                Color crownCol = new Color(secondary.r, secondary.g, secondary.b, 0.45f + 0.15f * Mathf.Sin(now * 4.5f + seed));
-                vfxBlock.Clear();
-                vfxBlock.SetColor("_BaseColor", crownCol);
-                Graphics.DrawMesh(ringVfxMesh,
-                    Matrix4x4.TRS(new Vector3(pos.x, baseH + 0.66f, pos.y), Quaternion.Euler(0f, now * 65f, 0f), Vector3.one * 0.24f),
-                    vfxTransMat, Layer, view, 0, vfxBlock);
-            }
-
-            if (spawnAmbientMotes && activeVfx.Count < MaxVfx3D - 60)
-            {
-                float chance = tier == 1 ? 0.16f : (tier == 2 ? 0.40f : 0.78f);
-                if (Random.value < chance)
-                {
-                    Vector3 mp = new Vector3(pos.x + Random.Range(-0.24f, 0.24f), baseH + 0.16f, pos.y + Random.Range(-0.24f, 0.24f));
-                    Color mc = Color.Lerp(primary, secondary, Random.value);
-                    mc.a = 0.85f;
-                    AddVfx(new Vfx3D
-                    {
-                        mesh = (mod == WeaponMod.Bow_Frost || mod == WeaponMod.Spear_Halberd) ? unitCubeMesh : unitSphereMesh,
-                        pos = mp,
-                        vel = new Vector3(Random.Range(-0.18f, 0.18f), Random.Range(0.55f, 1.15f), Random.Range(-0.18f, 0.18f)),
-                        rot = Quaternion.Euler(45f, Random.Range(0f, 360f), 45f),
-                        rotVel = new Vector3(0f, 180f, 0f),
-                        startScale = Vector3.one * (0.045f + tier * 0.015f),
-                        endScale = Vector3.one * 0.01f,
-                        color = mc,
-                        duration = 0.55f
-                    });
-                }
+                    mesh = (mod == WeaponMod.Bow_Frost || mod == WeaponMod.Spear_Halberd) ? unitCubeMesh : unitSphereMesh,
+                    pos = mp,
+                    vel = new Vector3(Random.Range(-0.10f, 0.10f), Random.Range(0.35f, 0.68f), Random.Range(-0.10f, 0.10f)),
+                    rot = Quaternion.Euler(45f, Random.Range(0f, 360f), 45f),
+                    rotVel = new Vector3(0f, 110f, 0f),
+                    startScale = Vector3.one * 0.036f,
+                    endScale = Vector3.one * 0.008f,
+                    color = mc,
+                    duration = 0.48f
+                });
             }
         }
     }
@@ -1445,23 +1272,62 @@ public sealed partial class IslesView
         if (unitQuadMesh == null || vfxOpaqueMat == null) return;
         float zoomScale = Mathf.Clamp(view.orthographicSize / 16f, 0.72f, 1.45f);
 
-        // Soldiers: show when selected, damaged, or actively fighting
+        // Soldiers: clear Friend-vs-Foe readability in 3D!
+        // - Enemies ALWAYS display an unmistakable hostile crimson-red bar & ground ring when visible!
+        // - Own soldiers show crisp green/emerald HP bar when selected/damaged/fighting, plus a clean friendly team pip!
+        Vector2 camCenter = source != null ? (Vector2)source.transform.position : Vector2.zero;
+        float maxBarDist = Mathf.Max(28f, reach + 6f);
         for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
             Soldier s = Soldier.ActiveSoldiers[i];
             if (!s || s.IsDead || s.isEmbarked || !s.gameObject.activeInHierarchy) continue;
-            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(s.Position2D)) continue;
+            Vector2 sp = s.Position2D;
+            if (Mathf.Abs(sp.x - camCenter.x) > maxBarDist || Mathf.Abs(sp.y - camCenter.y) > maxBarDist) continue;
+            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(sp)) continue;
 
+            bool isOwn = s.IsOwnedByLocalPlayer;
             float hpPct = s.currentHealth / Mathf.Max(1f, s.maxHealth);
             float shPct = s.shield > 0f ? s.currentShield / s.shield : 0f;
-            bool show = s.IsSelected || hpPct < 0.995f || (s.shield > 0f && shPct < 0.995f) || s.IsInCombat;
-            if (!show) continue;
 
-            Vector3 p = WorldPoint3D(s.Position2D, 0.82f);
-            Color col = s.IsOwnedByLocalPlayer
-                ? Color.Lerp(UITheme.TextNegative, UITheme.TextPositive, hpPct)
-                : PlayerColorUtility.GetColorForActor(s.ownerActorNumber, false);
-            DrawBillboardBar3D(p, camRot, 0.64f * zoomScale, 0.085f * zoomScale, hpPct, col, shPct);
+            // High-contrast 3D Team Ground Ring (Bright Emerald/Cyan for own vs Bold Hostile Red for enemies!)
+            if (ringVfxMesh != null && vfxTransMat != null)
+            {
+                float groundH = Height(sp);
+                if (BuildingManager.IsStegAt(sp)) groundH = Mathf.Max(groundH, 0.13f);
+                Color teamRingCol = isOwn
+                    ? (s.IsSelected ? new Color(1f, 0.88f, 0.28f, 0.86f) : new Color(0.22f, 0.90f, 0.54f, 0.58f))
+                    : new Color(1.0f, 0.16f, 0.16f, 0.84f);
+                float ringRad = isOwn ? (s.IsSelected ? 0.52f : 0.42f) : 0.48f;
+                vfxBlock.Clear();
+                vfxBlock.SetColor("_BaseColor", teamRingCol);
+                Graphics.DrawMesh(ringVfxMesh, Matrix4x4.TRS(XYZ(sp, groundH + 0.075f), Quaternion.identity, Vector3.one * ringRad), vfxTransMat, Layer, view, 0, vfxBlock);
+            }
+
+            Vector3 p = WorldPoint3D(sp, 0.84f);
+            bool showFullBar = !isOwn || s.IsSelected || hpPct < 0.995f || (s.shield > 0f && shPct < 0.995f) || s.IsInCombat;
+            if (showFullBar)
+            {
+                Color col = isOwn
+                    ? Color.Lerp(UITheme.TextNegative, new Color(0.24f, 0.92f, 0.48f, 1f), hpPct)
+                    : new Color(0.98f, 0.18f, 0.18f, 1f);
+                DrawBillboardBar3D(p, camRot, 0.64f * zoomScale, 0.088f * zoomScale, hpPct, col, shPct);
+
+                // Subtle overhead hostile diamond pip above enemy bars so enemies stand out instantly!
+                if (!isOwn)
+                {
+                    Vector3 pipPos = p + (camRot * Vector3.up) * (0.14f * zoomScale);
+                    barBlock.Clear();
+                    barBlock.SetColor("_BaseColor", new Color(1f, 0.22f, 0.22f, 1f));
+                    Graphics.DrawMesh(unitQuadMesh, Matrix4x4.TRS(pipPos, camRot * Quaternion.Euler(0f, 0f, 45f), Vector3.one * (0.10f * zoomScale)), vfxOpaqueMat, Layer, view, 0, barBlock);
+                }
+            }
+            else
+            {
+                // Clean subtle friendly green diamond pip so own idle squads are immediately recognized too
+                barBlock.Clear();
+                barBlock.SetColor("_BaseColor", new Color(0.25f, 0.92f, 0.56f, 0.90f));
+                Graphics.DrawMesh(unitQuadMesh, Matrix4x4.TRS(p, camRot * Quaternion.Euler(0f, 0f, 45f), Vector3.one * (0.085f * zoomScale)), vfxOpaqueMat, Layer, view, 0, barBlock);
+            }
         }
 
         // Damaged or constructing Buildings & Ships

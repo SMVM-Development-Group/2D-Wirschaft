@@ -402,63 +402,56 @@ public sealed partial class IslesView
             return go;
         }
 
-        Color darkSteel = Color.Lerp(new Color(0.14f, 0.15f, 0.18f), armorCol, 0.65f);
-        Color brightTrim = Color.Lerp(trimCol, secCol, t >= 3 ? 0.35f : 0.12f);
-        Color armorEmit = trimCol * (t == 1 ? 0.14f : (t == 2 ? 0.36f : 0.72f));
-        Color brightEmit = Color.Lerp(trimCol, secCol, 0.3f) * (t == 1 ? 0.50f : (t == 2 ? 1.00f : 1.70f));
+        Color darkSteel = Color.Lerp(new Color(0.18f, 0.19f, 0.22f), armorCol, 0.45f);
+        Color brightTrim = Color.Lerp(trimCol, secCol, t >= 3 ? 0.25f : 0.08f);
+        Color armorEmit = trimCol * (t == 1 ? 0.03f : (t == 2 ? 0.07f : 0.14f));
+        Color brightEmit = Color.Lerp(trimCol, secCol, 0.25f) * (t == 1 ? 0.10f : (t == 2 ? 0.22f : 0.38f));
 
-        // ── 1. FIERCE WAR-HELM VISOR & GLOWING EYES (Snapped to exact Head bounds!) ──
+        // ── 1. SLEEK WAR-HELM VISOR & SUBTLE EYES (Snapped to exact Head bounds!) ──
         SpawnPiece("WarVisor", headBone, gearVisorMesh,
-            headCenter + new Vector3(0f, headRadius * 0.14f, headRadius * 0.24f),
+            headCenter + new Vector3(0f, headRadius * 0.14f, headRadius * 0.22f),
             new Vector3(-6f, 0f, 0f),
-            Vector3.one * (headRadius * 2.55f * (0.94f + t * 0.08f)),
+            Vector3.one * (headRadius * 2.15f * (0.94f + t * 0.05f)),
             darkSteel, armorEmit);
 
-        // Glowing fierce warrior eyes blazing in elemental color at Stufe II & III!
+        // Subtle glowing warrior eyes at Stufe II & III (clean, never neon!)
         if (t >= 2)
         {
-            float eyeSize = headRadius * (t >= 3 ? 0.34f : 0.26f);
-            Color eyeGlow = Color.Lerp(trimCol, secCol, 0.5f);
+            float eyeSize = headRadius * (t >= 3 ? 0.22f : 0.18f);
+            Color eyeGlow = Color.Lerp(trimCol, secCol, 0.4f);
             SpawnPiece("GlowEyeL", headBone, unitSphereMesh,
-                headCenter + new Vector3(-headRadius * 0.42f, -headRadius * 0.05f, headRadius * 0.92f),
-                Vector3.zero, new Vector3(eyeSize * 1.35f, eyeSize * 0.70f, eyeSize * 0.65f),
+                headCenter + new Vector3(-headRadius * 0.40f, -headRadius * 0.05f, headRadius * 0.90f),
+                Vector3.zero, new Vector3(eyeSize * 1.25f, eyeSize * 0.62f, eyeSize * 0.55f),
                 eyeGlow, brightEmit, isGlowMat: true);
             SpawnPiece("GlowEyeR", headBone, unitSphereMesh,
-                headCenter + new Vector3( headRadius * 0.42f, -headRadius * 0.05f, headRadius * 0.92f),
-                Vector3.zero, new Vector3(eyeSize * 1.35f, eyeSize * 0.70f, eyeSize * 0.65f),
+                headCenter + new Vector3( headRadius * 0.40f, -headRadius * 0.05f, headRadius * 0.90f),
+                Vector3.zero, new Vector3(eyeSize * 1.25f, eyeSize * 0.62f, eyeSize * 0.55f),
                 eyeGlow, brightEmit, isGlowMat: true);
         }
 
-        // ── 2. AGGRESSIVE SHOULDER PAULDRONS + SHOULDER SPIKES (ArmL & ArmR) ──
-        float pScale = unitH * 0.42f * tierScale;
-        SpawnPiece("PauldronL", armL, gearPauldronMesh,
-            shPosL, new Vector3(0f, 0f, 18f),
-            new Vector3(pScale, pScale * 0.85f, pScale),
-            darkSteel, armorEmit);
-        SpawnPiece("PauldronR", armR, gearPauldronMesh,
-            shPosR, new Vector3(0f, 0f, -18f),
-            new Vector3(pScale, pScale * 0.85f, pScale),
-            darkSteel, armorEmit);
-
-        float spScale = unitH * (t == 1 ? 0.22f : (t == 2 ? 0.36f : 0.50f));
-        SpawnPiece("ShoulderSpikeL", armL, gearSpikeMesh,
-            shPosL + new Vector3(-unitH * 0.04f, unitH * 0.04f, 0f), new Vector3(0f, 0f, 38f),
-            Vector3.one * spScale, brightTrim, brightEmit);
-        SpawnPiece("ShoulderSpikeR", armR, gearSpikeMesh,
-            shPosR + new Vector3( unitH * 0.04f, unitH * 0.04f, 0f), new Vector3(0f, 0f, -38f),
-            Vector3.one * spScale, brightTrim, brightEmit);
-
-        if (t >= 3)
+        // ── 2. SLEEK SHOULDER PAULDRONS + COMPACT SPIKES (Stufe II & III!) ──
+        if (t >= 2)
         {
-            SpawnPiece("ShoulderSpikeL2", armL, gearSpikeMesh,
-                shPosL + new Vector3(-unitH * 0.02f, unitH * 0.07f, -unitH * 0.05f), new Vector3(-28f, 0f, 22f),
-                Vector3.one * (spScale * 0.85f), secCol, brightEmit);
-            SpawnPiece("ShoulderSpikeR2", armR, gearSpikeMesh,
-                shPosR + new Vector3( unitH * 0.02f, unitH * 0.07f, -unitH * 0.05f), new Vector3(-28f, 0f, -22f),
-                Vector3.one * (spScale * 0.85f), secCol, brightEmit);
+            float pScale = unitH * (t >= 3 ? 0.34f : 0.30f);
+            SpawnPiece("PauldronL", armL, gearPauldronMesh,
+                shPosL, new Vector3(0f, 0f, 18f),
+                new Vector3(pScale, pScale * 0.80f, pScale),
+                darkSteel, armorEmit);
+            SpawnPiece("PauldronR", armR, gearPauldronMesh,
+                shPosR, new Vector3(0f, 0f, -18f),
+                new Vector3(pScale, pScale * 0.80f, pScale),
+                darkSteel, armorEmit);
+
+            float spScale = unitH * (t >= 3 ? 0.26f : 0.19f);
+            SpawnPiece("ShoulderSpikeL", armL, gearSpikeMesh,
+                shPosL + new Vector3(-unitH * 0.03f, unitH * 0.03f, 0f), new Vector3(0f, 0f, 36f),
+                Vector3.one * spScale, brightTrim, brightEmit);
+            SpawnPiece("ShoulderSpikeR", armR, gearSpikeMesh,
+                shPosR + new Vector3( unitH * 0.03f, unitH * 0.03f, 0f), new Vector3(0f, 0f, -36f),
+                Vector3.one * spScale, brightTrim, brightEmit);
         }
 
-        // ── 3. HELM WAR-HORNS OR IMPERIAL CREST (Snapped to exact Head top!) ──
+        // ── 3. PROPORTIONAL HELM WAR-HORNS OR IMPERIAL CREST ──
         bool usesWarHorns =
             mod == WeaponMod.Sword_Flame || mod == WeaponMod.Sword_Bleed ||
             mod == WeaponMod.Shield_Thorns || mod == WeaponMod.Shield_Ember ||
@@ -471,47 +464,34 @@ public sealed partial class IslesView
 
         if (usesWarHorns && t >= 1)
         {
-            float hornScale = headRadius * (t == 1 ? 1.55f : (t == 2 ? 2.40f : 3.25f));
-            Color hCol = t >= 3 ? brightTrim : Color.Lerp(darkSteel, brightTrim, 0.55f);
+            float hornScale = headRadius * (t == 1 ? 1.05f : (t == 2 ? 1.48f : 1.92f));
+            Color hCol = t >= 3 ? brightTrim : Color.Lerp(darkSteel, brightTrim, 0.48f);
             SpawnPiece("WarHornL", headBone, gearHornMesh,
-                headCenter + new Vector3(-headRadius * 0.72f, headRadius * 0.50f, headRadius * 0.12f),
+                headCenter + new Vector3(-headRadius * 0.68f, headRadius * 0.48f, headRadius * 0.10f),
                 new Vector3(12f, 180f, -10f),
                 Vector3.one * hornScale, hCol, t >= 2 ? brightEmit : armorEmit);
             SpawnPiece("WarHornR", headBone, gearHornMesh,
-                headCenter + new Vector3( headRadius * 0.72f, headRadius * 0.50f, headRadius * 0.12f),
+                headCenter + new Vector3( headRadius * 0.68f, headRadius * 0.48f, headRadius * 0.10f),
                 new Vector3(12f, 0f, 10f),
                 Vector3.one * hornScale, hCol, t >= 2 ? brightEmit : armorEmit);
         }
         if (usesCrest && t >= 1)
         {
-            float crestScale = headRadius * (t == 1 ? 2.65f : (t == 2 ? 3.70f : 4.65f));
+            float crestScale = headRadius * (t == 1 ? 1.75f : (t == 2 ? 2.28f : 2.75f));
             SpawnPiece("HelmCrest", headBone, gearCrestMesh,
-                headCenter + new Vector3(0f, headRadius * 0.32f, 0f),
+                headCenter + new Vector3(0f, headRadius * 0.30f, 0f),
                 Vector3.zero,
                 Vector3.one * crestScale, brightTrim, t >= 2 ? brightEmit : armorEmit);
-
-            if (t >= 3)
-            {
-                float wingScale = headRadius * 2.35f;
-                SpawnPiece("WingHornL", headBone, gearHornMesh,
-                    headCenter + new Vector3(-headRadius * 0.74f, headRadius * 0.36f, -headRadius * 0.08f),
-                    new Vector3(-24f, 160f, -15f),
-                    Vector3.one * wingScale, secCol, brightEmit);
-                SpawnPiece("WingHornR", headBone, gearHornMesh,
-                    headCenter + new Vector3( headRadius * 0.74f, headRadius * 0.36f, -headRadius * 0.08f),
-                    new Vector3(-24f, 20f, 15f),
-                    Vector3.one * wingScale, secCol, brightEmit);
-            }
         }
 
-        // ── 4. JAGGED BATTLE-CAPE / WAR-MANTLE (Stufe II & III!) ──
-        if (t >= 2)
+        // ── 4. BATTLE-CAPE / WAR-MANTLE (Stufe III Champion only — keeps crowd silhouettes clean!) ──
+        if (t >= 3)
         {
-            float capeScale = unitH * (t >= 3 ? 0.72f : 0.56f);
+            float capeScale = unitH * 0.54f;
             SpawnPiece("WarCape", chestBone, gearCapeMesh,
                 backPos, new Vector3(8f, 0f, 0f),
                 Vector3.one * capeScale,
-                Color.Lerp(armorCol, trimCol, t >= 3 ? 0.30f : 0.15f),
+                Color.Lerp(armorCol, trimCol, 0.25f),
                 armorEmit);
         }
 
@@ -580,7 +560,7 @@ public sealed partial class IslesView
                 float halfBowH = TryBoneBoundsLocal(bowBone ?? weaponBone, out _, out var bs2)
                     ? Mathf.Clamp(bs2.y * 0.44f, unitH * 0.14f, unitH * 0.28f)
                     : unitH * 0.20f;
-                float tipSc = unitH * (0.15f + t * 0.04f);
+                float tipSc = unitH * (0.11f + t * 0.028f);
                 SpawnPiece("BowTipTop", bowTarget, gearSpikeMesh,
                     bowPos + new Vector3(0f, halfBowH, 0f),
                     new Vector3(-18f, 0f, 0f),
@@ -589,11 +569,6 @@ public sealed partial class IslesView
                     bowPos + new Vector3(0f, -halfBowH, 0f),
                     new Vector3(198f, 0f, 0f),
                     Vector3.one * tipSc, brightTrim, brightEmit);
-                SpawnPiece("BowElemCore", bowTarget, unitSphereMesh,
-                    bowPos + new Vector3(0f, 0f, unitH * 0.05f),
-                    Vector3.zero,
-                    Vector3.one * (unitH * (0.09f + t * 0.03f)),
-                    brightTrim, brightEmit, isGlowMat: true);
             }
         }
         else
@@ -602,26 +577,17 @@ public sealed partial class IslesView
             if (wTarget != null)
             {
                 Vector3 wPos = TryBoneBoundsLocal(weaponBone, out var wc, out var ws)
-                    ? wc + new Vector3(0f, ws.y * 0.18f, 0f)
+                    ? wc + new Vector3(0f, ws.y * 0.16f, 0f)
                     : new Vector3(unitH * 0.24f, unitH * 0.44f, unitH * 0.22f);
-                float bladeSc = unitH * (0.36f + t * 0.11f);
+                float bladeSc = unitH * (0.26f + t * 0.07f);
                 Vector3 bladeScale = mod == WeaponMod.Spear_Halberd
-                    ? new Vector3(bladeSc * 1.48f, bladeSc * 1.18f, bladeSc)
+                    ? new Vector3(bladeSc * 1.32f, bladeSc * 1.05f, bladeSc)
                     : (mod == WeaponMod.Spear_Phalanx
-                        ? new Vector3(bladeSc * 0.65f, bladeSc * 1.85f, bladeSc * 0.65f)
-                        : new Vector3(bladeSc * 0.94f, bladeSc * 1.28f, bladeSc * 0.85f));
+                        ? new Vector3(bladeSc * 0.58f, bladeSc * 1.50f, bladeSc * 0.58f)
+                        : new Vector3(bladeSc * 0.85f, bladeSc * 1.12f, bladeSc * 0.78f));
                 SpawnPiece("UpgradedBlade", wTarget, gearBladeMesh,
                     wPos, new Vector3(24f, 0f, -12f),
                     bladeScale, brightTrim, brightEmit);
-
-                if (t >= 2)
-                {
-                    SpawnPiece("WeaponRuneCore", wTarget, unitSphereMesh,
-                        wPos + new Vector3(0f, unitH * 0.08f, unitH * 0.04f),
-                        Vector3.zero,
-                        Vector3.one * (unitH * (0.08f + t * 0.025f)),
-                        secCol, brightEmit, isGlowMat: true);
-                }
             }
         }
     }

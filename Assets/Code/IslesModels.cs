@@ -676,12 +676,12 @@ public sealed partial class IslesView
                 return;
             }
 
-            // Tier-evolving Skin Adaptation (Stufe I -> Forged gear, Stufe II -> Masterwork armor, Stufe III -> Radiant legendary skin!)
+            // Restrained Tier Skin Adaptation: preserves crisp Team Colors while highlighting forged weapon & armor trim!
             WeaponUpgradeSystem.GetSkinAndAuraPalette(appliedWeaponMod,out Color armorCol,out Color trimCol,out Color secCol);
             int t=Mathf.Clamp(appliedWeaponTier,1,WeaponUpgradeSystem.MaxTier);
 
-            float armorBlend=t==1?.38f:(t==2?.64f:.88f);
-            float armorGlow=t==1?.05f:(t==2?.16f:.34f);
+            float armorBlend=t==1?.16f:(t==2?.26f:.36f);
+            float armorGlow=t==1?.01f:(t==2?.04f:.08f);
             for(int i=0;i<armorMats.Count;i++){
                 var am=armorMats[i];
                 Color c=Color.Lerp(am.baseCol,armorCol,armorBlend);
@@ -691,20 +691,20 @@ public sealed partial class IslesView
                 am.renderer.SetPropertyBlock(block,am.index);
             }
 
-            float trimGlow=t==1?.22f:(t==2?.56f:1.05f);
+            float trimGlow=t==1?.06f:(t==2?.14f:.24f);
             if(trimMats.Count>0){
                 block.Clear();
-                block.SetColor("_BaseColor",Color.Lerp(trimCol,secCol,t>=3?.35f:.10f));
+                block.SetColor("_BaseColor",Color.Lerp(trimCol,secCol,t>=3?.25f:.08f));
                 block.SetColor("_EmissionColor",trimCol*trimGlow);
                 foreach(var tm in trimMats)tm.renderer.SetPropertyBlock(block,tm.index);
             }
 
             if(weaponMats.Count>0){
-                float wepGlow=t==1?.52f:(t==2?.92f:1.48f);
-                Color wepBase=Color.Lerp(tierCol,trimCol,.48f+t*.14f);
+                float wepGlow=t==1?.16f:(t==2?.28f:.44f);
+                Color wepBase=Color.Lerp(tierCol,trimCol,.36f+t*.10f);
                 block.Clear();
                 block.SetColor("_BaseColor",wepBase);
-                block.SetColor("_EmissionColor",Color.Lerp(trimCol,secCol,.25f)*wepGlow);
+                block.SetColor("_EmissionColor",Color.Lerp(trimCol,secCol,.20f)*wepGlow);
                 foreach(var wm in weaponMats)wm.renderer.SetPropertyBlock(block,wm.index);
             }
         }

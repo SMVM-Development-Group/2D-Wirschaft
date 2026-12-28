@@ -149,13 +149,13 @@ public class SoldierSkin2D : MonoBehaviour
             capeSR.color = capeTint;
         }
 
-        // 6. Orbiting Elemental Champion Shards (Stufe III!)
+        // 6. Subtle Orbiting Elemental Sparks (Stufe III — max 2 small sparks, zero clutter!)
         if (shardSRs != null)
         {
             for (int i = 0; i < shardSRs.Length; i++)
             {
                 if (shardSRs[i] == null) continue;
-                shardSRs[i].gameObject.SetActive(tier >= 3);
+                shardSRs[i].gameObject.SetActive(tier >= 3 && i < 2);
                 shardSRs[i].color = Color.Lerp(trimCol, secCol, i % 2 == 0 ? 0.2f : 0.75f);
             }
         }
@@ -182,8 +182,8 @@ public class SoldierSkin2D : MonoBehaviour
         if (!gearRoot.gameObject.activeSelf) gearRoot.gameObject.SetActive(true);
 
         float time = Time.time;
-        float tierScale = tier == 1 ? 0.82f : (tier == 2 ? 1.00f : 1.18f);
-        float pulse = 0.5f + 0.5f * Mathf.Sin(time * (3.6f + tier * 1.2f) + walkPhase);
+        float tierScale = tier == 1 ? 0.70f : (tier == 2 ? 0.85f : 0.98f);
+        float pulse = 0.5f + 0.5f * Mathf.Sin(time * (3.0f + tier * 0.8f) + walkPhase);
         float breathY = Mathf.Sin(time * 4.5f + walkPhase) * 0.008f;
 
         bool isDown  = facing == "Down" || string.IsNullOrEmpty(facing);
@@ -346,37 +346,37 @@ public class SoldierSkin2D : MonoBehaviour
             ApplyAlpha(capeSR, alphaFade);
         }
 
-        // ── 5. Elemental Weapon Enchantment Flare (Stufe I+, surges on attack!)
+        // ── 5. Restrained Elemental Weapon Enchantment Flare (subtler idle, pops on attack!)
         if (weaponFlareSR != null && weaponFlareSR.gameObject.activeSelf)
         {
             Vector2 wPos = GetWeaponAnchor2D(soldierType, facing);
-            float atkBoost = attacking ? (1f + Mathf.Sin(attackNorm * Mathf.PI) * 0.75f) : 1f;
-            float fSize = (0.20f + tier * 0.06f) * (0.90f + pulse * 0.22f) * atkBoost;
+            float atkBoost = attacking ? (1f + Mathf.Sin(attackNorm * Mathf.PI) * 0.65f) : 1f;
+            float fSize = (0.12f + tier * 0.032f) * (0.92f + pulse * 0.14f) * atkBoost;
             weaponFlareSR.sortingOrder = isUp && soldierType != SoldierType.Spear ? 20 : 24;
             weaponFlareSR.transform.localPosition = new Vector3(wPos.x, wPos.y + breathY, 0f);
-            weaponFlareSR.transform.localScale = new Vector3(fSize, fSize * 1.15f, 1f);
-            weaponFlareSR.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Sin(time * 7f + walkPhase) * 18f);
-            Color fc = Color.Lerp(trimCol, secCol, pulse * 0.55f);
-            fc.a = alphaFade * Mathf.Clamp01((tier == 1 ? 0.62f : (tier == 2 ? 0.78f : 0.92f)) * (attacking ? 1.25f : 1f));
+            weaponFlareSR.transform.localScale = new Vector3(fSize, fSize * 1.12f, 1f);
+            weaponFlareSR.transform.localRotation = Quaternion.Euler(0f, 0f, Mathf.Sin(time * 5.5f + walkPhase) * 14f);
+            Color fc = Color.Lerp(trimCol, secCol, pulse * 0.45f);
+            fc.a = alphaFade * Mathf.Clamp01((tier == 1 ? 0.34f : (tier == 2 ? 0.46f : 0.58f)) * (attacking ? 1.35f : 1f));
             weaponFlareSR.color = fc;
         }
 
-        // ── 6. Stufe-III Orbiting Elemental Champion Shards ──────────────────
+        // ── 6. Subtle Stufe-III Orbiting Elemental Sparks (2 small sparks) ──
         if (shardSRs != null && tier >= 3)
         {
-            for (int i = 0; i < shardSRs.Length; i++)
+            for (int i = 0; i < 2 && i < shardSRs.Length; i++)
             {
                 SpriteRenderer s = shardSRs[i];
                 if (s == null || !s.gameObject.activeSelf) continue;
-                float a = time * 2.9f + walkPhase + i * (Mathf.PI * 2f / shardSRs.Length);
-                float ox = Mathf.Cos(a) * 0.36f;
-                float oy = Mathf.Sin(a) * 0.14f + 0.06f + Mathf.Sin(time * 5.2f + i * 2.1f) * 0.03f;
+                float a = time * 2.3f + walkPhase + i * Mathf.PI;
+                float ox = Mathf.Cos(a) * 0.30f;
+                float oy = Mathf.Sin(a) * 0.10f + 0.06f;
                 s.transform.localPosition = new Vector3(ox, oy, 0f);
-                s.transform.localRotation = Quaternion.Euler(0f, 0f, time * 140f + i * 120f);
-                float sc = 0.11f + 0.025f * Mathf.Sin(time * 6f + i);
-                s.transform.localScale = new Vector3(sc, sc * 1.25f, 1f);
+                s.transform.localRotation = Quaternion.Euler(0f, 0f, time * 110f + i * 180f);
+                float sc = 0.072f + 0.012f * Mathf.Sin(time * 5f + i);
+                s.transform.localScale = new Vector3(sc, sc * 1.15f, 1f);
                 s.sortingOrder = Mathf.Sin(a) > 0f ? 20 : 25;
-                ApplyAlpha(s, alphaFade * 0.92f);
+                ApplyAlpha(s, alphaFade * 0.65f);
             }
         }
 
@@ -389,9 +389,9 @@ public class SoldierSkin2D : MonoBehaviour
         if (bodyRenderer == null || propBlock == null) return;
         bodyRenderer.GetPropertyBlock(propBlock);
 
-        // Hardened dark war-steel armor tint + pulsing elemental rim glow scaled by Stufe I -> II -> III
-        float armorStrength = (tier == 1 ? 0.24f : (tier == 2 ? 0.40f : 0.54f)) * alphaFade;
-        float rimStrength   = ((tier == 1 ? 0.45f : (tier == 2 ? 0.74f : 1.00f)) * (0.78f + pulse * 0.22f)) * alphaFade;
+        // Subtle forged war-steel tint + clean delicate rim glint (preserves Team Color 100%!)
+        float armorStrength = (tier == 1 ? 0.11f : (tier == 2 ? 0.18f : 0.25f)) * alphaFade;
+        float rimStrength   = ((tier == 1 ? 0.16f : (tier == 2 ? 0.26f : 0.38f)) * (0.85f + pulse * 0.15f)) * alphaFade;
 
         Color darkArmor = Color.Lerp(armorCol, trimCol, 0.22f);
         Color glowCol   = Color.Lerp(trimCol, secCol, 0.30f);
