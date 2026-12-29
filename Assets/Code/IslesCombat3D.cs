@@ -38,7 +38,6 @@ public sealed partial class IslesView
     private Material vfxOpaqueMat;
     private Material vfxTransMat;
     private MaterialPropertyBlock vfxBlock;
-    private MaterialPropertyBlock barBlock;
 
     // Terrain-conforming dynamic range ring mesh reused across tactical overlays
     private Mesh rangeRingMesh;
@@ -48,6 +47,7 @@ public sealed partial class IslesView
     // 3D Build-Mode Resource Overlay Icon materials (matches 2D Wood_Overlay, Stone_Overlay, etc.!)
     private Material[] depositIconMats;
     private float auraParticleTimer;
+    private readonly List<(Soldier soldier, Vector2 position, float ground)> visibleAuras = new();
 
     public static bool IsActive3D => active && active.world && active.view;
     public static Quaternion CameraRotation3D => IsActive3D ? active.view.transform.rotation : Quaternion.identity;
@@ -64,7 +64,9 @@ public sealed partial class IslesView
     private void InitCombat3D()
     {
         vfxBlock ??= new MaterialPropertyBlock();
-        barBlock ??= new MaterialPropertyBlock();
+        var markerShader = Resources.Load<Shader>(Folder + "Markers");
+        bars3D = new Markers(markerShader, false);
+        rings3D = new Markers(markerShader, true);
 
         unitQuadMesh = Resources.GetBuiltinResource<Mesh>("Quad.fbx");
         unitCubeMesh = Resources.GetBuiltinResource<Mesh>("Cube.fbx");
@@ -91,6 +93,9 @@ public sealed partial class IslesView
     private void DisposeCombat3D()
     {
         activeVfx.Clear();
+        visibleAuras.Clear();
+        bars3D?.Dispose(); rings3D?.Dispose();
+        bars3D = rings3D = null;
         Release(crescentMesh); crescentMesh = null;
         Release(lanceMesh); lanceMesh = null;
         Release(ringVfxMesh); ringVfxMesh = null;
@@ -1042,6 +1047,7 @@ public sealed partial class IslesView
             activeVfx[i] = fx;
 
             Vector3 sc = Vector3.LerpUnclamped(fx.startScale, fx.endScale, easeOut);
+            if (!OnScreen(new Vector2(fx.pos.x, fx.pos.z), sc.magnitude + Mathf.Abs(fx.pos.y))) continue;
             float alpha = t < 0.30f ? 1f : Mathf.Clamp01(1f - (t - 0.30f) / 0.70f);
             Color c = fx.color;
             c.a *= alpha;
@@ -1053,6 +1059,7 @@ public sealed partial class IslesView
         }
 
         // 2. Draw 3D World-Space Billboard HP, Shield & Construction Bars
+        bars3D.Clear(); rings3D.Clear(); visibleAuras.Clear();
         DrawBars3D(camRot);
 
         // 3. Draw 3D Tactical Attack Range Rings for Selected Soldiers / Towers / Ships
@@ -1060,6 +1067,7 @@ public sealed partial class IslesView
 
         // 4. Draw 12 Bespoke Tier-Scaled 3D Weapon Auras (Stufe I -> II -> III!)
         DrawWeaponAuras3D(dt);
+        bars3D.Submit(view); rings3D.Submit(view);
 
         // 5. Draw 3D Build-Mode Resource Overlay Icons (Wood -> Wood icon, Stone -> Stone icon, etc.!)
         if (buildIconsActive) DrawBuildResourceIcons3D(camRot);
@@ -1075,14 +1083,12 @@ public sealed partial class IslesView
         if (list.Count == 0) return;
 
         float t = Time.time;
-        Vector2 camCenter = source != null ? (Vector2)source.transform.position : Vector2.zero;
-        float maxDist = Mathf.Max(34f, reach + 10f);
 
         for (int i = 0; i < list.Count; i++)
         {
             var n = list[i];
             if (n == null || n.claimed) continue;
-            if (Mathf.Abs(n.pos.x - camCenter.x) > maxDist || Mathf.Abs(n.pos.y - camCenter.y) > maxDist) continue;
+            if (!OnScreen(n.pos, 1.5f, 4f)) continue;
             if (!FogProjector.IsExplored(n.pos)) continue;
 
             float bob = 0.08f + Mathf.Sin(t * 2.4f + n.phase) * 0.07f;
@@ -1117,24 +1123,16 @@ public sealed partial class IslesView
         bool spawnAmbientMotes = auraParticleTimer <= 0f;
         if (spawnAmbientMotes) auraParticleTimer = 0.95f;
 
-        Vector2 camCenter = source != null ? (Vector2)source.transform.position : Vector2.zero;
-        float maxDist = Mathf.Max(26f, reach);
 
-        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        for (int i = 0; i < visibleAuras.Count; i++)
         {
-            Soldier s = Soldier.ActiveSoldiers[i];
-            if (!s || s.IsDead || s.isEmbarked || s.weaponMod == WeaponMod.None || !s.gameObject.activeInHierarchy) continue;
-            Vector2 pos = s.Position2D;
-            if (Mathf.Abs(pos.x - camCenter.x) > maxDist || Mathf.Abs(pos.y - camCenter.y) > maxDist) continue;
-            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(pos)) continue;
+            var (s, pos, baseH) = visibleAuras[i];
 
             WeaponMod mod = s.weaponMod;
             int tier = Mathf.Clamp(s.weaponModTier, 1, WeaponUpgradeSystem.MaxTier);
             WeaponUpgradeSystem.GetSkinAndAuraPalette(mod, out _, out Color primary, out Color secondary);
 
             float seed = (s.netId * 0.73f) % 6.283f;
-            float baseH = Height(pos);
-            if (BuildingManager.IsStegAt(pos)) baseH = Mathf.Max(baseH, .13f);
             Vector3 foot = XYZ(pos, baseH + 0.055f);
 
             // Restrained, clean 3D aura: single subtle elemental ring so team colors & battlefield stay crystal-clear!
@@ -1143,12 +1141,7 @@ public sealed partial class IslesView
             float pulse = 1f + 0.04f * Mathf.Sin(now * 2.8f + seed);
 
             Color ringCol = new Color(primary.r, primary.g, primary.b, tierAlpha);
-            vfxBlock.Clear();
-            vfxBlock.SetColor("_BaseColor", ringCol);
-            Graphics.DrawMesh(ringVfxMesh,
-                Matrix4x4.TRS(foot, Quaternion.Euler(0f, now * 22f + seed * 57f, 0f),
-                Vector3.one * (0.38f * tierScale * pulse)),
-                vfxTransMat, Layer, view, 0, vfxBlock);
+            rings3D.Ring(foot, 0.38f * tierScale * pulse, ringCol);
 
             // Delicate occasional elemental ember ONLY on Stufe III champions
             if (tier >= 3 && spawnAmbientMotes && activeVfx.Count < MaxVfx3D - 80 && Random.value < 0.32f)
@@ -1200,15 +1193,13 @@ public sealed partial class IslesView
             : ResourceType.None;
         bool filterByRequired = required != ResourceType.None;
 
-        Vector2 camCenter = source != null ? (Vector2)source.transform.position : Vector2.zero;
-        float maxDist = Mathf.Max(22f, reach);
         float pulse = 1f + 0.08f * Mathf.Sin(Time.unscaledTime * 5.2f);
         Quaternion groundFlat = Quaternion.Euler(90f, 0f, 0f);
 
-        foreach (var node in im.Nodes)
+        foreach (var node in iconNodes)
         {
             if (node.type == ResourceType.None || !node.sr || !node.sr.enabled) continue;
-            if (Mathf.Abs(node.pos.x - camCenter.x) > maxDist || Mathf.Abs(node.pos.y - camCenter.y) > maxDist) continue;
+            if (!OnScreen(node.pos, 1.5f, 4f)) continue;
             if (BuildingManager.IsOccupied(node.pos) || !FogProjector.IsExplored(node.pos)) continue;
 
             Material iconMat = GetDepositIconMaterial(node.type);
@@ -1242,17 +1233,13 @@ public sealed partial class IslesView
         Vector3 back = camRot * Vector3.forward;
 
         // Dark background frame
-        barBlock.Clear();
-        barBlock.SetColor("_BaseColor", new Color(0.05f, 0.06f, 0.09f, 0.90f));
-        Graphics.DrawMesh(unitQuadMesh, Matrix4x4.TRS(worldPos + back * 0.02f, camRot, new Vector3(width + 0.05f, height + 0.035f, 1f)), vfxOpaqueMat, Layer, view, 0, barBlock);
+        bars3D.Bar(worldPos + back * 0.02f, camRot, width + 0.05f, height + 0.035f, new Color(0.05f, 0.06f, 0.09f));
 
         // HP fill bar
         if (pct > 0.005f)
         {
             Vector3 fillPos = worldPos - right * (width * (1f - pct) * 0.5f);
-            barBlock.Clear();
-            barBlock.SetColor("_BaseColor", fillCol);
-            Graphics.DrawMesh(unitQuadMesh, Matrix4x4.TRS(fillPos, camRot, new Vector3(width * pct, height, 1f)), vfxOpaqueMat, Layer, view, 0, barBlock);
+            bars3D.Bar(fillPos, camRot, width * pct, height, fillCol);
         }
 
         // Cyan Shield bar perched neatly above HP bar
@@ -1261,9 +1248,7 @@ public sealed partial class IslesView
             float sp = Mathf.Clamp01(shieldPct);
             float shH = height * 0.58f;
             Vector3 shPos = worldPos + up * (height * 0.92f) - right * (width * (1f - sp) * 0.5f);
-            barBlock.Clear();
-            barBlock.SetColor("_BaseColor", new Color(0.32f, 0.85f, 1f, 0.96f));
-            Graphics.DrawMesh(unitQuadMesh, Matrix4x4.TRS(shPos, camRot, new Vector3(width * sp, shH, 1f)), vfxOpaqueMat, Layer, view, 0, barBlock);
+            bars3D.Bar(shPos, camRot, width * sp, shH, new Color(0.32f, 0.85f, 1f));
         }
     }
 
@@ -1275,35 +1260,31 @@ public sealed partial class IslesView
         // Soldiers: clear Friend-vs-Foe readability in 3D!
         // - Enemies ALWAYS display an unmistakable hostile crimson-red bar & ground ring when visible!
         // - Own soldiers show crisp green/emerald HP bar when selected/damaged/fighting, plus a clean friendly team pip!
-        Vector2 camCenter = source != null ? (Vector2)source.transform.position : Vector2.zero;
-        float maxBarDist = Mathf.Max(28f, reach + 6f);
         for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
         {
             Soldier s = Soldier.ActiveSoldiers[i];
             if (!s || s.IsDead || s.isEmbarked || !s.gameObject.activeInHierarchy) continue;
             Vector2 sp = s.Position2D;
-            if (Mathf.Abs(sp.x - camCenter.x) > maxBarDist || Mathf.Abs(sp.y - camCenter.y) > maxBarDist) continue;
-            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(sp)) continue;
-
+            if (!OnScreen(sp, 1.5f, 4f)) continue;
             bool isOwn = s.IsOwnedByLocalPlayer;
+            if (!isOwn && !RenderVisible(sp)) continue;
             float hpPct = s.currentHealth / Mathf.Max(1f, s.maxHealth);
             float shPct = s.shield > 0f ? s.currentShield / s.shield : 0f;
 
             // High-contrast 3D Team Ground Ring (Bright Emerald/Cyan for own vs Bold Hostile Red for enemies!)
+            float groundH = Height(sp);
+            if (BuildingManager.IsStegAt(sp)) groundH = Mathf.Max(groundH, 0.13f);
+            if (s.weaponMod != WeaponMod.None) visibleAuras.Add((s, sp, groundH));
             if (ringVfxMesh != null && vfxTransMat != null)
             {
-                float groundH = Height(sp);
-                if (BuildingManager.IsStegAt(sp)) groundH = Mathf.Max(groundH, 0.13f);
                 Color teamRingCol = isOwn
                     ? (s.IsSelected ? new Color(1f, 0.88f, 0.28f, 0.86f) : new Color(0.22f, 0.90f, 0.54f, 0.58f))
                     : new Color(1.0f, 0.16f, 0.16f, 0.84f);
                 float ringRad = isOwn ? (s.IsSelected ? 0.52f : 0.42f) : 0.48f;
-                vfxBlock.Clear();
-                vfxBlock.SetColor("_BaseColor", teamRingCol);
-                Graphics.DrawMesh(ringVfxMesh, Matrix4x4.TRS(XYZ(sp, groundH + 0.075f), Quaternion.identity, Vector3.one * ringRad), vfxTransMat, Layer, view, 0, vfxBlock);
+                rings3D.Ring(XYZ(sp, groundH + 0.075f), ringRad, teamRingCol);
             }
 
-            Vector3 p = WorldPoint3D(sp, 0.84f);
+            Vector3 p = XYZ(sp, groundH + 0.84f);
             bool showFullBar = !isOwn || s.IsSelected || hpPct < 0.995f || (s.shield > 0f && shPct < 0.995f) || s.IsInCombat;
             if (showFullBar)
             {
@@ -1316,17 +1297,13 @@ public sealed partial class IslesView
                 if (!isOwn)
                 {
                     Vector3 pipPos = p + (camRot * Vector3.up) * (0.14f * zoomScale);
-                    barBlock.Clear();
-                    barBlock.SetColor("_BaseColor", new Color(1f, 0.22f, 0.22f, 1f));
-                    Graphics.DrawMesh(unitQuadMesh, Matrix4x4.TRS(pipPos, camRot * Quaternion.Euler(0f, 0f, 45f), Vector3.one * (0.10f * zoomScale)), vfxOpaqueMat, Layer, view, 0, barBlock);
+                    bars3D.Bar(pipPos, camRot * Quaternion.Euler(0f, 0f, 45f), 0.10f * zoomScale, 0.10f * zoomScale, new Color(1f, 0.22f, 0.22f));
                 }
             }
             else
             {
                 // Clean subtle friendly green diamond pip so own idle squads are immediately recognized too
-                barBlock.Clear();
-                barBlock.SetColor("_BaseColor", new Color(0.25f, 0.92f, 0.56f, 0.90f));
-                Graphics.DrawMesh(unitQuadMesh, Matrix4x4.TRS(p, camRot * Quaternion.Euler(0f, 0f, 45f), Vector3.one * (0.085f * zoomScale)), vfxOpaqueMat, Layer, view, 0, barBlock);
+                bars3D.Bar(p, camRot * Quaternion.Euler(0f, 0f, 45f), 0.085f * zoomScale, 0.085f * zoomScale, new Color(0.25f, 0.92f, 0.56f));
             }
         }
 
@@ -1335,11 +1312,11 @@ public sealed partial class IslesView
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (!b || !b.data || !b.gameObject.activeInHierarchy) continue;
-            if (!b.isLocal && !FogProjector.IsVisible(b.transform.position)) continue;
 
             bool buildingNow = !b.IsConstructed();
             float hpPct = b.currentHP / (float)Mathf.Max(1, b.maxHP);
             if (!buildingNow && hpPct >= 0.995f) continue;
+            if (!OnScreen(b.transform.position, 2f, 5f) || (!b.isLocal && !RenderVisible(b.transform.position))) continue;
 
             float topY = b.data.shipData != null ? 1.45f : (Mathf.Max(b.FootprintWidth, b.FootprintHeight) >= 3 ? 1.85f : 1.25f);
             Vector3 p = WorldPoint3D(b.transform.position, topY);
@@ -1363,7 +1340,7 @@ public sealed partial class IslesView
         {
             Villager v = villagers[i];
             if (!v || !v.Exposed || v.Health >= Villager.MaxHealth - 0.05f) continue;
-            if (!v.isLocal && !FogProjector.IsVisible(v.transform.position)) continue;
+            if (!OnScreen(v.transform.position, 1f, 4f) || (!v.isLocal && !RenderVisible(v.transform.position))) continue;
             float hpPct = v.Health / Villager.MaxHealth;
             Vector3 p = WorldPoint3D(v.transform.position, 0.74f);
             DrawBillboardBar3D(p, camRot, 0.50f * zoomScale, 0.07f * zoomScale, hpPct, v.isLocal ? UITheme.TextPositive : UITheme.TextNegative);
@@ -1372,7 +1349,7 @@ public sealed partial class IslesView
 
     private void DrawTerrainRing3D(Vector2 center, float radius, float thickness, Color color)
     {
-        if (rangeRingMesh == null || rangeRingVerts == null || radius <= 0.1f) return;
+        if (rangeRingMesh == null || rangeRingVerts == null || radius <= 0.1f || !OnScreen(center, radius + thickness)) return;
         float rIn = Mathf.Max(0.05f, radius - thickness * 0.5f);
         float rOut = radius + thickness * 0.5f;
         for (int i = 0; i < RangeRingSegs; i++)

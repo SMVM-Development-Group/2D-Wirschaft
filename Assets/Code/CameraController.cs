@@ -46,6 +46,10 @@ public class CameraController : MonoBehaviour
     private bool pinchStartedOnUI;
     private float lastPinchDistance;
     private Vector2 lastPinchCenter;
+    private float lastPinchAngle;
+    public static bool TouchOrbitEnabled => PlayerPrefs.GetInt("Camera.TouchOrbit", 1) != 0;
+    public static bool ShakeEnabled => PlayerPrefs.GetInt("Camera.Shake", 1) != 0;
+    public static float CameraSpeed => Mathf.Clamp(PlayerPrefs.GetFloat("Camera.Speed", 1f), .5f, 2f);
     private Vector2 zoomAnchorScreenPos;
     private bool hasZoomAnchor;
     private Vector2 panVelocity;
@@ -72,7 +76,7 @@ public class CameraController : MonoBehaviour
 
     public void AddShake(float intensity, float duration = 0.25f)
     {
-        if (intensity <= 0f || duration <= 0f) return;
+        if (!ShakeEnabled || intensity <= 0f || duration <= 0f) return;
         shakeIntensity = Mathf.Max(shakeIntensity, Mathf.Clamp(intensity, 0.05f, 0.9f));
         shakeDuration = Mathf.Max(shakeDuration, duration);
         shakeTimer = Mathf.Max(shakeTimer, duration);
@@ -197,6 +201,7 @@ public class CameraController : MonoBehaviour
         ClampCameraPosition();
 
         // Apply subtle decaying impact camera shake
+        if (!ShakeEnabled) shakeTimer = 0f;
         if (shakeTimer > 0f)
         {
             shakeTimer -= dt;
@@ -267,7 +272,7 @@ public class CameraController : MonoBehaviour
             isJumpingToTarget = false;
             hasZoomAnchor = false;
             float shiftBoost = (Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed) ? 1.85f : 1f;
-            float speed = cam.orthographicSize * 1.45f * Mathf.Max(0.6f, panSpeed) * shiftBoost;
+            float speed = cam.orthographicSize * 1.45f * Mathf.Max(0.6f, panSpeed) * shiftBoost * CameraSpeed;
             desiredVel = IslesView.GroundDelta(cam,new Vector2(dx, dy)).normalized * speed;
         }
 
@@ -310,6 +315,7 @@ public class CameraController : MonoBehaviour
             Vector2 p1 = t1.position.ReadValue();
             Vector2 center = (p0 + p1) * 0.5f;
             float dist = Vector2.Distance(p0, p1);
+            float angle = Mathf.Atan2(p1.y - p0.y, p1.x - p0.x) * Mathf.Rad2Deg;
 
             // Rebase when a third finger replaces either tracked contact.
             int first = t0.touchId.ReadValue();
@@ -326,6 +332,7 @@ public class CameraController : MonoBehaviour
                 targetZoom = cam.orthographicSize;
                 lastPinchDistance = dist;
                 lastPinchCenter = center;
+                lastPinchAngle = angle;
                 isJumpingToTarget = false;
                 panVelocity = Vector2.zero;
                 return true;
@@ -333,6 +340,13 @@ public class CameraController : MonoBehaviour
 
             if (!pinchStartedOnUI && lastPinchDistance > 1f && dist > 1f)
             {
+                // Natural two-finger twist in 3D while preserving pinch and pan.
+                if (TouchOrbitEnabled && IslesView.Is3D(cam) && Mathf.Min(dist, lastPinchDistance) > 24f)
+                {
+                    float turn = Mathf.DeltaAngle(lastPinchAngle, angle);
+                    if (Mathf.Abs(turn) > .3f && Mathf.Abs(turn) < 45f)
+                        IslesView.Orbit(cam, new Vector2(-turn * 4f, 0f));
+                }
                 // Pan camera with midpoint movement
                 Vector2 centerDelta = center - lastPinchCenter;
                 if (centerDelta.sqrMagnitude > 0.01f)
@@ -344,7 +358,7 @@ public class CameraController : MonoBehaviour
                 // Pinch zoom anchored to the pinch midpoint
                 float ratio = lastPinchDistance / dist;
                 float clampedMin = Mathf.Max(4f, minZoom);
-                targetZoom = Mathf.Clamp(targetZoom * ratio, clampedMin, effectiveMaxZoom);
+                targetZoom = Mathf.Clamp(targetZoom * Mathf.Pow(ratio, CameraSpeed), clampedMin, effectiveMaxZoom);
                 zoomAnchorScreenPos = center;
                 hasZoomAnchor = true;
                 isJumpingToTarget = false;
@@ -352,6 +366,7 @@ public class CameraController : MonoBehaviour
 
             lastPinchDistance = dist;
             lastPinchCenter = center;
+            lastPinchAngle = angle;
             return true;
         }
 
@@ -473,7 +488,7 @@ public class CameraController : MonoBehaviour
             ? Mathf.Clamp(rawScroll / 120f, -2.5f, 2.5f)
             : Mathf.Clamp(rawScroll, -2.5f, 2.5f);
 
-        float scaleFactor = Mathf.Pow(0.87f, notches);
+        float scaleFactor = Mathf.Pow(0.87f, notches * CameraSpeed);
         targetZoom = Mathf.Clamp(targetZoom * scaleFactor, Mathf.Max(4f, minZoom), effectiveMaxZoom);
 
         // Anchor smooth per-frame zoom to current mouse position (no instant teleport!)

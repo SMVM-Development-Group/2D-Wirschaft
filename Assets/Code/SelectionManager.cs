@@ -22,6 +22,8 @@ public class SelectionManager : MonoBehaviour
     public Color dragFillColor = new Color(0.25f, 0.72f, 1f, 0.16f);
     public Color dragBorderColor = new Color(0.92f, 0.78f, 0.36f, 0.90f);
 
+    private readonly HashSet<Soldier> selectedSet = new();
+    private readonly List<Soldier> formationOrder = new();
     private readonly List<Soldier> selectedSoldiers = new List<Soldier>();
     private readonly Dictionary<int, List<Soldier>> controlGroups = new Dictionary<int, List<Soldier>>();
     private ArmyCommandMode pendingCommandMode = ArmyCommandMode.None;
@@ -813,7 +815,9 @@ public class SelectionManager : MonoBehaviour
         if (count == 0) return;
 
         // Sort so Shields stand front, Swords/Spears mid, Bows back
-        List<Soldier> ordered = new List<Soldier>(selectedSoldiers);
+        var ordered = formationOrder;
+        ordered.Clear();
+        ordered.AddRange(selectedSoldiers);
         ordered.Sort((a, b) => GetFormationRank(a.soldierType).CompareTo(GetFormationRank(b.soldierType)));
 
         Vector2 centroid = Vector2.zero;
@@ -910,7 +914,7 @@ public class SelectionManager : MonoBehaviour
 
     public void NotifySoldierDestroyed(Soldier s)
     {
-        if (selectedSoldiers.Remove(s))
+        if (selectedSet.Remove(s) && selectedSoldiers.Remove(s))
         {
             UpdateCommandHUD();
         }
@@ -952,7 +956,7 @@ public class SelectionManager : MonoBehaviour
 
     private void AddSoldierToSelection(Soldier s)
     {
-        if (s == null || selectedSoldiers.Contains(s)) return;
+        if (s == null || !selectedSet.Add(s)) return;
         selectedSoldiers.Add(s);
         s.SetSelected(true);
     }
@@ -964,6 +968,8 @@ public class SelectionManager : MonoBehaviour
             if (selectedSoldiers[i] != null) selectedSoldiers[i].SetSelected(false);
         }
         selectedSoldiers.Clear();
+        selectedSet.Clear();
+        formationOrder.Clear();
         pendingCommandMode = ArmyCommandMode.None;
         waitingForObserveSecondPoint = false;
         if (observeLineRenderer != null) observeLineRenderer.enabled = false;
@@ -974,7 +980,12 @@ public class SelectionManager : MonoBehaviour
     {
         int before = selectedSoldiers.Count;
         selectedSoldiers.RemoveAll(s => s == null || s.IsDead || !s.gameObject.activeInHierarchy);
-        if (before != selectedSoldiers.Count) UpdateCommandHUD();
+        if (before != selectedSoldiers.Count)
+        {
+            selectedSet.Clear();
+            selectedSet.UnionWith(selectedSoldiers);
+            UpdateCommandHUD();
+        }
     }
 
     private void UpdateCommandHUD()

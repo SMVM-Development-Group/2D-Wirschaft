@@ -63,6 +63,13 @@ public class Soldier : MonoBehaviour
     public bool IsSelected { get; private set; }
     public bool IsDead { get; private set; }
     public Vector2 Position2D => transform.position;
+    internal Vector2 gridPosition;
+    internal int gridOrder;
+    private void MoveBody(Vector2 p)
+    {
+        transform.position = new Vector3(p.x, p.y, -0.24f);
+        SoldierGrid.Moved(this, p);
+    }
     public bool HasPatrolOrder => hasPatrolOrder;
     public Vector2 PatrolPointA => patrolPointA;
     public Vector2 PatrolPointB => patrolPointB;
@@ -81,6 +88,18 @@ public class Soldier : MonoBehaviour
     private bool patrolGoingToB = true;
 
     private readonly List<Vector2> currentPath = new List<Vector2>();
+    // Chase must retain the previous route if the replacement search fails.
+    private static readonly List<Vector2> chaseScratch = new List<Vector2>();
+    // Forged stats depend only on the mod and tier. Avoid rebuilding the same object
+    // for every regenerating shield in the formation.
+    private static readonly Dictionary<(WeaponMod mod, int tier), WeaponModSpec> combatStats = new();
+    private static WeaponModSpec Stats(WeaponMod mod, int tier)
+    {
+        var key = (mod, Mathf.Clamp(tier, 1, WeaponUpgradeSystem.MaxTier));
+        if (!combatStats.TryGetValue(key, out var value))
+            combatStats[key] = value = WeaponUpgradeSystem.GetEffectiveSpec(mod, key.Item2);
+        return value;
+    }
     private int currentWaypointIndex;
     private bool hasMoveDestination;
     private Vector2 moveDestination;
@@ -176,6 +195,7 @@ public class Soldier : MonoBehaviour
 
     private void Awake()
     {
+        IslesView.Track(this);
         spriteRenderer = GetComponent<SpriteRenderer>();
         if (spriteRenderer == null) spriteRenderer = GetComponentInChildren<SpriteRenderer>();
         if (spriteRenderer != null) spriteRenderer.sortingOrder = 21;
@@ -184,19 +204,24 @@ public class Soldier : MonoBehaviour
     private void OnEnable()
     {
         if (IsDead) return;
-        if (!ActiveSoldiers.Contains(this)) ActiveSoldiers.Add(this);
+        if (!ActiveSoldiers.Contains(this))
+        {
+            ActiveSoldiers.Add(this);
+            SoldierGrid.Added();
+        }
         if (netId > 0) soldierByNetId[netId] = this;
     }
 
     private void OnDisable()
     {
-        ActiveSoldiers.Remove(this);
+        if (ActiveSoldiers.Remove(this)) SoldierGrid.Removed(this);
         if (netId > 0 && soldierByNetId.TryGetValue(netId, out Soldier cur) && cur == this)
             soldierByNetId.Remove(netId);
     }
 
     private void OnDestroy()
     {
+        IslesView.Forget(this);
         if (rangeCircleMat != null) Destroy(rangeCircleMat);
         if (hpBarBgMat != null) Destroy(hpBarBgMat);
         if (hpBarFillMat != null) Destroy(hpBarFillMat);
@@ -210,8 +235,6 @@ public class Soldier : MonoBehaviour
 
         // Notify FogMemory so embarked enemy soldiers never leave ghosts or flash visible in fog!
         FogMemory fm = GetComponent<FogMemory>();
-        if (fm != null) fm.SetLogicalVisible(!embarked);
-
         if (spriteRenderer != null) spriteRenderer.enabled = !embarked;
         if (hpBarRoot != null) hpBarRoot.SetActive(!embarked);
         if (teamRingObj != null) teamRingObj.SetActive(!embarked);
@@ -220,6 +243,8 @@ public class Soldier : MonoBehaviour
         if (selectionRingObj != null) selectionRingObj.SetActive(false);
         Collider2D col = GetComponent<Collider2D>();
         if (col != null) col.enabled = !embarked;
+        // Fog remains authoritative for remote units after re-enabling their body.
+        if (fm != null) fm.SetLogicalVisible(!embarked && !IsDead);
     }
 
     /// <summary>
@@ -302,7 +327,7 @@ public class Soldier : MonoBehaviour
         }
 
         float matMult = GetWeaponMaterialMultiplier(weaponMaterial);
-        var spec = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier);
+        var spec = Stats(weaponMod, weaponModTier);
         maxHealth = Mathf.Max(25f, Mathf.Round(maxHealth * matMult * spec.hpMult));
         damage = Mathf.Max(3f, Mathf.Round(damage * matMult * spec.damageMult));
         shield = shield > 0f ? Mathf.Max(0f, Mathf.Round(shield * matMult * spec.shieldMult)) : 0f;
@@ -432,7 +457,7 @@ public class Soldier : MonoBehaviour
     {
         if (IsDead)
         {
-            if (skin2D != null && spriteAnimation != null)
+            if (!IslesView.IsActive3D && skin2D != null && spriteAnimation != null)
             {
                 skin2D.UpdateVisual(spriteAnimation.Facing, false, 0f, false, walkAnimPhase, 1f - spriteAnimation.DeathFade);
             }
@@ -462,7 +487,7 @@ public class Soldier : MonoBehaviour
                 }
                 if ((next - cur).sqrMagnitude > 0.0004f) movedThisFrame = true;
                 if (movedThisFrame && spriteAnimation?.IsPlayingAction != true) FacePoint(networkTargetPos);
-                transform.position = new Vector3(next.x, next.y, -0.24f);
+                MoveBody(next);
             }
             UpdateHitFlashAndLunge();
             return;
@@ -474,7 +499,7 @@ public class Soldier : MonoBehaviour
         // Shield regeneration out of combat (after 6s without damage)
         if (shield > 0f && currentShield < shield && Time.time - lastDamageTakenTime >= 6f)
         {
-            float regenMult = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier).shieldRegenMult;
+            float regenMult = Stats(weaponMod, weaponModTier).shieldRegenMult;
             currentShield = Mathf.Min(shield, currentShield + 4.5f * regenMult * Time.deltaTime);
             UpdateHealthBarVisual();
         }
@@ -605,9 +630,10 @@ public class Soldier : MonoBehaviour
         // 1. Hostile Soldiers (highest priority, respects Fog of War & embarked state!)
         Soldier bestSol = null;
         float bestSolDistSq = float.MaxValue;
-        for (int i = 0; i < ActiveSoldiers.Count; i++)
+        var candidates = SoldierGrid.Nearby(origin, searchRadius, true, ownerActorNumber);
+        for (int i = 0; i < candidates.Count; i++)
         {
-            Soldier s = ActiveSoldiers[i];
+            Soldier s = candidates[i];
             if (s == null || s == this || s.IsDead || s.isEmbarked || !s.gameObject.activeInHierarchy) continue;
             if (!IsHostileTo(s)) continue;
             Vector2 targetPos = s.Position2D;
@@ -755,7 +781,7 @@ public class Soldier : MonoBehaviour
         {
             isCounter = true;
             float baseMult = 1.35f;
-            if (target.currentShield > 0f) baseMult *= WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier).shieldDamageMult;
+            if (target.currentShield > 0f) baseMult *= Stats(weaponMod, weaponModTier).shieldDamageMult;
             return baseMult;
         }
         // Sword counters Spear
@@ -765,7 +791,7 @@ public class Soldier : MonoBehaviour
         // Shield resists Bow arrows (Fortress Tower-Shield blocks even more at higher tiers!)
         if (soldierType == SoldierType.Bow && target.soldierType == SoldierType.Shield)
         {
-            float ov = WeaponUpgradeSystem.GetEffectiveSpec(target.weaponMod, target.weaponModTier).arrowResistOverride;
+            float ov = Stats(target.weaponMod, target.weaponModTier).arrowResistOverride;
             return ov > 0f ? ov : 0.60f;
         }
 
@@ -798,7 +824,7 @@ public class Soldier : MonoBehaviour
                 // Thorns Shield reflects melee damage back to the attacker!
                 if (isMelee && !IsDead)
                 {
-                    float reflect = WeaponUpgradeSystem.GetEffectiveSpec(soldier.weaponMod, soldier.weaponModTier).meleeReflectFraction;
+                    float reflect = Stats(soldier.weaponMod, soldier.weaponModTier).meleeReflectFraction;
                     if (reflect > 0.01f)
                     {
                         float reflDmg = Mathf.Max(2f, Mathf.Round(finalDmg * reflect));
@@ -827,7 +853,7 @@ public class Soldier : MonoBehaviour
     private void PerformAttackOnShip(Ship target)
     {
         PlayAttackAnimation(target.transform.position);
-        var spec = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier);
+        var spec = Stats(weaponMod, weaponModTier);
         float mult = (soldierType == SoldierType.Spear ? 1.25f : 1.0f) * spec.shipDamageMult;
         lastAttackWasCounter = soldierType == SoldierType.Spear || spec.shipDamageMult > 1.2f;
         int finalDmg = Mathf.Max(1, Mathf.RoundToInt(damage * mult * WorldEventSystem.GetDamageMultiplier(IsOwnedByLocalPlayer)));
@@ -854,7 +880,7 @@ public class Soldier : MonoBehaviour
     private void PerformAttackOnBuilding(BuildingInstance target, Vector2 impactPoint)
     {
         PlayAttackAnimation(impactPoint);
-        var spec = WeaponUpgradeSystem.GetEffectiveSpec(weaponMod, weaponModTier);
+        var spec = Stats(weaponMod, weaponModTier);
         // Swords excel at raiding/sieging buildings (+35%), Fire Arrows & Flame Swords burn structures!
         float mult = (soldierType == SoldierType.Sword ? 1.35f : 1.0f) * spec.buildingDamageMult;
         lastAttackWasCounter = soldierType == SoldierType.Sword || spec.buildingDamageMult > 1.2f;
@@ -926,7 +952,7 @@ public class Soldier : MonoBehaviour
     public void ApplyWeaponModStatus(WeaponMod sourceMod, int sourceTier, int attackerActor, bool broadcast)
     {
         if (IsDead || sourceMod == WeaponMod.None) return;
-        var s = WeaponUpgradeSystem.GetEffectiveSpec(sourceMod, sourceTier);
+        var s = Stats(sourceMod, sourceTier);
         bool applied = false;
 
         if (s.burnDuration > 0f && s.burnDps > 0f)
@@ -1205,7 +1231,7 @@ public class Soldier : MonoBehaviour
         StopOrders();
         SetSelected(false);
 
-        ActiveSoldiers.Remove(this);
+        if (ActiveSoldiers.Remove(this)) SoldierGrid.Removed(this);
         if (netId > 0 && soldierByNetId.TryGetValue(netId, out Soldier cur) && cur == this)
             soldierByNetId.Remove(netId);
 
@@ -1252,7 +1278,7 @@ public class Soldier : MonoBehaviour
         if (Time.time >= nextRepathTime)
         {
             nextRepathTime = Time.time + 0.45f;
-            List<Vector2> path = BuildingManager.FindPath(Position2D, targetPos, 2500);
+            List<Vector2> path = BuildingManager.FindPathInto(Position2D, targetPos, 2500, chaseScratch);
             if (path != null && path.Count > 0)
             {
                 currentPath.Clear();
@@ -1274,7 +1300,7 @@ public class Soldier : MonoBehaviour
             if (BuildingManager.IsWalkable(next))
             {
                 FacePoint(targetPos);
-                transform.position = new Vector3(next.x, next.y, -0.24f);
+                MoveBody(next);
             }
         }
     }
@@ -1321,7 +1347,7 @@ public class Soldier : MonoBehaviour
         Vector2 prev = Position2D;
         Vector2 next = Vector2.MoveTowards(prev, target, EffectiveMoveSpeed * Time.deltaTime);
         if ((next - prev).sqrMagnitude > 0.0001f) movedThisFrame = true;
-        transform.position = new Vector3(next.x, next.y, -0.24f);
+        MoveBody(next);
     }
 
     private void ApplySoftSeparation()
@@ -1334,9 +1360,10 @@ public class Soldier : MonoBehaviour
         const float sepRadius = 0.72f;
         Vector2 origin = Position2D;
 
-        for (int i = 0; i < ActiveSoldiers.Count; i++)
+        var nearby = SoldierGrid.Nearby(origin, sepRadius);
+        for (int i = 0; i < nearby.Count; i++)
         {
-            Soldier other = ActiveSoldiers[i];
+            Soldier other = nearby[i];
             if (other == null || other == this || other.IsDead || other.isEmbarked) continue;
             Vector2 diff = origin - other.Position2D;
             float sqr = diff.sqrMagnitude;
@@ -1360,7 +1387,7 @@ public class Soldier : MonoBehaviour
             Vector2 candidate = origin + push * Mathf.Min(1f, Time.deltaTime * 2.5f);
             if (BuildingManager.IsWalkable(candidate))
             {
-                transform.position = new Vector3(candidate.x, candidate.y, -0.24f);
+                MoveBody(candidate);
             }
         }
     }
@@ -1561,11 +1588,9 @@ public class Soldier : MonoBehaviour
         }
         moveDestination = destination;
         hasMoveDestination = true;
-        List<Vector2> path = BuildingManager.FindPath(Position2D, destination, 5000);
-        currentPath.Clear();
-        if (path != null && path.Count > 0)
+        BuildingManager.FindPathInto(Position2D, destination, 5000, currentPath);
+        if (currentPath.Count > 0)
         {
-            currentPath.AddRange(path);
             currentWaypointIndex = 0;
         }
         else
@@ -1713,9 +1738,12 @@ public class Soldier : MonoBehaviour
             attackPunchTimer = Mathf.Max(0f, attackPunchTimer - Time.deltaTime);
         }
 
+        spriteAnimation?.Update(movedThisFrame ? "Walk" : "Idle");
+        // The 3D view uses the same clip clock and status timers, but draws its own
+        // recoil, gear, range circles and aura. Leave the hidden 2D hierarchy still.
+        if (IslesView.IsActive3D) return;
         if (spriteAnimation != null)
         {
-            spriteAnimation.Update(movedThisFrame ? "Walk" : "Idle");
             // Apply weapon-mod-aware physical lunge, overhead slam, spin-dash & hit-recoil in 2D too!
             Vector3 recoil2D = hitFlashTimer > 0f ? (Vector3)(lastHitFromDir * (HitFlashNormalized * (weaponMod == WeaponMod.Shield_Fortress ? 0.04f : 0.09f))) : Vector3.zero;
             float invScale = Mathf.Abs(transform.localScale.x) > 0.01f ? (1f / transform.localScale.x) : 1f;
@@ -1963,15 +1991,23 @@ public class Soldier : MonoBehaviour
         }
     }
 
+    private Vector3 lastRangeOrigin = Vector3.positiveInfinity;
+    private float lastRenderedRange;
+    private Vector3[] rangeVertices;
     private void UpdateRangeCircle()
     {
         if (rangeCircle == null) return;
         Vector3 c = transform.position;
         int n = rangeCircle.positionCount;
+        if (rangeVertices == null || rangeVertices.Length != n) rangeVertices = new Vector3[n];
+        else if (c == lastRangeOrigin && attackRange == lastRenderedRange) return;
+        lastRangeOrigin = c;
+        lastRenderedRange = attackRange;
         for (int i = 0; i < n; i++)
         {
             float a = i * Mathf.PI * 2f / n;
-            rangeCircle.SetPosition(i, new Vector3(c.x + Mathf.Cos(a) * attackRange, c.y + Mathf.Sin(a) * attackRange, -0.15f));
+            rangeVertices[i] = new Vector3(c.x + Mathf.Cos(a) * attackRange, c.y + Mathf.Sin(a) * attackRange, -0.15f);
         }
+        rangeCircle.SetPositions(rangeVertices);
     }
 }

@@ -72,6 +72,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
             occupiedBuildingCells.Clear();
             stegs.Clear();
             stegByGrid.Clear();
+            landNodes.Clear();
+            landFrontier.Clear();
             Instance = null;
         }
     }
@@ -111,8 +113,11 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     public static bool IsWalkable(Vector2 pos)
     {
         Vector2Int grid = ToGrid(pos);
-        return (IslandManager.IsLand(grid) && !IslandManager.IsTerrainBlocked(grid)) || stegByGrid.ContainsKey(grid);
+        return IsWalkable(grid);
     }
+
+    private static bool IsWalkable(Vector2Int grid) =>
+        IslandManager.WalkableGround(grid) || stegByGrid.ContainsKey(grid);
 
     public static bool CanPlacePierAt(Vector2Int grid)
     {
@@ -633,7 +638,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         lodging.isPreBuiltLodging = true;
         lodging.startPreConstructed = true;
         lodging.displayNameOverride = "Hauptlager";
-        lodging.sleepCapacityOverride = mainData.sleepCapacity;
+        var start = VillagerManager.GetStartingPopulation();
+        lodging.sleepCapacityOverride = Mathf.Max(mainData.sleepCapacity, start.villagers + start.workers);
         lodging.footprintWidthOverride = 3;
         lodging.footprintHeightOverride = 3;
         lodging.InitializeStatsImmediate();
@@ -686,11 +692,15 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     // ── Fast Binary-Heap A* Pathfinding (Land & 8-Dir Diagonal Water!) ───────
 
     public static List<Vector2> FindPath(Vector2 start, Vector2 destination, int maxIterations = 8000)
+        => FindPathInto(start, destination, maxIterations, new List<Vector2>());
+
+    internal static List<Vector2> FindPathInto(Vector2 start, Vector2 destination, int maxIterations, List<Vector2> result)
     {
+        result.Clear();
         Vector2Int destGrid = ToGrid(destination);
         if (!IsWalkable(destGrid)) destGrid = FindNearestWalkableCell(destGrid, 2);
-        if (!IsWalkable(destGrid)) return new List<Vector2>();
-        return FindLandPath(start, destGrid, destGrid, 0, maxIterations);
+        if (!IsWalkable(destGrid)) return result;
+        return FindLandPath(start, destGrid, destGrid, 0, maxIterations, result);
     }
 
     public static List<Vector2> FindShipBuildPath(Vector2 start, BuildingInstance ship)
@@ -698,53 +708,73 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         Vector2Int span = new Vector2Int(ship.FootprintWidth - 1, ship.FootprintHeight - 1);
         Vector2Int min = ToGrid((Vector2)ship.transform.position - (Vector2)span * 0.5f);
         // Search all four sides together. A nearby shore may belong to a different island.
-        return FindLandPath(start, min, min + span, 1, int.MaxValue);
+        return FindLandPath(start, min, min + span, 1, int.MaxValue, new List<Vector2>());
     }
 
+    // Synchronous main-thread searches reuse their storage. A stamp isolates each
+    // search, even if a pier was built or removed between two orders.
+    private struct LandNode
+    {
+        public uint stamp;
+        public Vector2Int parent;
+        public float cost;
+        public bool closed;
+    }
+    private static readonly Dictionary<Vector2Int, LandNode> landNodes = new();
+    private static readonly MinHeap landFrontier = new();
+    private static readonly Vector2Int[] landSteps = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
+    private static uint landStamp;
+
     private static List<Vector2> FindLandPath(Vector2 start, Vector2Int min, Vector2Int max,
-        int reach, int maxIterations)
+        int reach, int maxIterations, List<Vector2> result)
     {
         int DistanceToTarget(Vector2Int p) =>
             Mathf.Abs(p.x - Mathf.Clamp(p.x, min.x, max.x)) +
             Mathf.Abs(p.y - Mathf.Clamp(p.y, min.y, max.y));
 
-        List<Vector2> empty = new List<Vector2>();
         Vector2Int startGrid = ToGrid(start);
         if (!IsWalkable(startGrid)) startGrid = FindNearestWalkableCell(startGrid, 2);
-        if (!IsWalkable(startGrid)) return empty;
-        if (DistanceToTarget(startGrid) == reach) return new List<Vector2> { startGrid };
+        if (!IsWalkable(startGrid)) return result;
+        if (DistanceToTarget(startGrid) == reach) { result.Add(startGrid); return result; }
 
-        MinHeap frontier = new MinHeap();
+        landStamp = unchecked(landStamp + 1);
+        if (landStamp == 0) { landNodes.Clear(); landStamp = 1; }
+        MinHeap frontier = landFrontier;
+        frontier.Clear();
         frontier.Push(startGrid, 0f);
-
-        Dictionary<Vector2Int, Vector2Int> cameFrom = new Dictionary<Vector2Int, Vector2Int>();
-        Dictionary<Vector2Int, float> costSoFar = new Dictionary<Vector2Int, float> { [startGrid] = 0f };
-        HashSet<Vector2Int> closed = new HashSet<Vector2Int>();
-        Vector2Int[] dirs = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
+        landNodes[startGrid] = new LandNode { stamp = landStamp };
 
         int iterations = 0;
         while (frontier.Count > 0 && iterations++ < maxIterations)
         {
             Vector2Int current = frontier.Pop();
-            if (DistanceToTarget(current) == reach) return ReconstructPath(cameFrom, current);
-            if (!closed.Add(current)) continue;
-
-            float currentCost = costSoFar[current];
+            if (DistanceToTarget(current) == reach)
+            {
+                while (current != startGrid)
+                {
+                    result.Add(current);
+                    current = landNodes[current].parent;
+                }
+                result.Reverse();
+                return result;
+            }
+            LandNode node = landNodes[current];
+            if (node.closed) continue;
+            node.closed = true;
+            landNodes[current] = node;
+            float newCost = node.cost + 1f;
             for (int i = 0; i < 4; i++)
             {
-                Vector2Int next = current + dirs[i];
+                Vector2Int next = current + landSteps[i];
+                bool visited = landNodes.TryGetValue(next, out var previous) && previous.stamp == landStamp;
+                if (visited && newCost >= previous.cost) continue;
                 if (!IsWalkable(next)) continue;
-
-                float newCost = currentCost + 1f;
-                if (costSoFar.TryGetValue(next, out float existing) && newCost >= existing) continue;
-
-                costSoFar[next] = newCost;
-                cameFrom[next] = current;
+                landNodes[next] = new LandNode { stamp = landStamp, parent = current, cost = newCost, closed = visited && previous.closed };
                 frontier.Push(next, newCost + DistanceToTarget(next) * 1.001f);
             }
         }
 
-        return empty;
+        return result;
     }
 
     /// <summary>
@@ -933,6 +963,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     {
         private readonly List<(Vector2Int node, float priority)> heap = new List<(Vector2Int, float)>(128);
         public int Count => heap.Count;
+        public void Clear() => heap.Clear();
 
         public void Push(Vector2Int node, float priority)
         {

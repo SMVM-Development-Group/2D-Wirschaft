@@ -69,9 +69,12 @@ public static class IslesPreview
         File.WriteAllBytes("Night.png",tex.EncodeToPNG());
         RenderTexture.active=null;camera.targetTexture=null;
         var cells=(HashSet<Vector2Int>)typeof(IslesView).GetField("nextWheat",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(test);
-        var field=GameObject.Find("Island display/Weizenfeld").GetComponent<MeshFilter>().sharedMesh;
+        // The small test plot lies inside one streamed tile. Force near detail even in batch mode.
+        typeof(IslesView).GetField("showWheat",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(test,true);
         void Sow()=>Run("UpdateWheat",123);
         cells.Add(new Vector2Int(-4,-3));Sow();
+        var plot=GameObject.Find("Island display/Weizenfeld");
+        var field=plot.GetComponent<MeshFilter>().sharedMesh;
         int single=field.vertexCount;
         cells.Add(new Vector2Int(-3,-3));Sow();
         int joined=field.vertexCount;
@@ -81,15 +84,23 @@ public static class IslesPreview
         cells.Remove(new Vector2Int(-3,-3));Sow();
         if(field.vertexCount!=single)throw new System.Exception("Wheat changed after restoring cell");
         cells.Clear();Sow();
-        if(field.vertexCount!=0)throw new System.Exception("Removed wheat still visible");
+        if(plot.GetComponent<MeshRenderer>().enabled)throw new System.Exception("Removed wheat still visible");
         Debug.Log("ISLES wheat join, restore and clear OK");
         var cell=new Vector2(-4,-3);
         var nodes=(Dictionary<Vector2,ResourceType>)typeof(IslandManager).GetField("resourceNodes",BindingFlags.Static|BindingFlags.NonPublic).GetValue(null);
-        var surface=GameObject.Find("Island display/Shore").GetComponent<MeshCollider>();
+        var surfaces=GameObject.Find("Island display").GetComponentsInChildren<MeshCollider>();
+        if(surfaces.Length<4)throw new System.Exception("Expected terrain on all sides of the origin");
+        MeshCollider surface=null;
         float Ground(){
             Run("Landscape",Vector2.zero,im);
-            if(!surface.Raycast(new Ray(new Vector3(cell.x,5,cell.y),Vector3.down),out var hit,10))throw new System.Exception("Missing terrain collider");
-            return hit.point.y;
+            var ray=new Ray(new Vector3(cell.x,5,cell.y),Vector3.down);
+            foreach(var part in surfaces)if(part.Raycast(ray,out var hit,10)){
+                surface=part;
+                var distance=(float)typeof(IslesView).GetMethod("TerrainDistance",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(test,new object[]{ray,5f});
+                if(Mathf.Abs(distance-hit.distance)>.001f)throw new System.Exception("Pointer missed terrain");
+                return hit.point.y;
+            }
+            throw new System.Exception("Missing terrain collider");
         }
         float low=Ground();
         nodes.Add(cell,ResourceType.Iron);
@@ -105,8 +116,9 @@ public static class IslesPreview
         if(Mathf.Abs(high-low-1.15f)>.01f||Mathf.Abs(hidden-low)>.01f||Mathf.Abs(restored-high)>.01f||Mathf.Abs(removed-low)>.01f)
             throw new System.Exception("Resource terrain out of sync");
         var before=surface.sharedMesh;
-        camera.orthographicSize=120;
+        cam.orthographicSize=120;
         if(Mathf.Abs(Ground()-low)>.01f||surface.sharedMesh!=before)throw new System.Exception("Zoom changed terrain");
+        cam.orthographicSize=8;
         var origin=new Vector2Int(-60,-60);
         var pixels=new Color32[121*121];
         fog.transform.position=new Vector3(.35f,-2.16f,0);

@@ -13,9 +13,9 @@ HLSLPROGRAM
 struct V {float4 pos:SV_POSITION; float3 w:TEXCOORD0; float3 n:TEXCOORD1; float4 tint:COLOR;};
 float4 _Lanterns[12];
 int _LampCount;
-float _Sea,_Night,_Detail,_Speed;
+float _Sea,_Night,_Detail,_Speed,_Lite;
 float4 _Region;
-sampler2D _Vision,_Fields;
+sampler2D _Vision,_Fields,_Sight;
 V vert(float3 pos:POSITION,float3 n:NORMAL,float4 tint:COLOR){
  V o;o.w=TransformObjectToWorld(pos);o.tint=tint;
  if(_Sea>2.5)o.tint.xy=pos.xz;
@@ -36,6 +36,8 @@ float4 frag(V i):SV_Target{
  float2 p=i.w.xz;
  float2 uv=(p-_Region.xy)/_Region.zw;
  float4 field=tex2D(_Vision,uv);
+ field.r=tex2D(_Sight,uv).r;
+ float footprint=max(length(ddx(p)),length(ddy(p)));
  if(field.r==0&&_Sea<1.5){
     float3 mist=lerp(float3(.014,.036,.082),float3(.036,.073,.135),noise(.074*p+.18*noise(p*.21)));
     return float4(mist*(1-.48*_Night),1);
@@ -49,12 +51,22 @@ float4 frag(V i):SV_Target{
  }
  float t=_Time.y*.33;
  float large=noise(p*.21);
- float mid=noise(p*1.17);
- float footprint=max(length(ddx(p)),length(ddy(p)));
- float fine=lerp(noise(float2(p.x+p.y*.55,p.y-p.x*.55)*5.5),.5,smoothstep(.08,.27,footprint));
- float grain=lerp(noise(float2(p.x-p.y*.68,p.y+p.x*.68)*27),.5,smoothstep(.016,.085,footprint));
- float variation=.42*large+.29*mid+.19*fine+.10*grain;
  float3 fog=lerp(float3(.014,.036,.082),float3(.036,.073,.135),noise(.074*p+.18*large));
+ // Beyond the shallow-water fringe, Low uses two moving wave layers.
+ // Disturbed water, shoals, the surf and the ship wake retain their shoreline path.
+ if(_Lite>.5&&_Sea>.5&&_Sea<1.5&&field.g==0&&field.b==0){
+    float2 q=float2(p.x+.32*p.y,p.y-.32*p.x);
+    float swell=noise(q*float2(.36,.92)+float2(-.52*t,t));
+    float roll=noise(q*float2(.89,3.8)+float2(t,.95*t)+1.85*swell);
+    float shoal=saturate(.4*(large-.5));
+    float3 deep=lerp(float3(.005,.047,.155),float3(.006,.245,.436),smoothstep(.0,.54,shoal));
+    deep*=.77+.38*(.7*roll+.3*swell)+.14*(swell-.5);
+    deep+=float3(.18,.31,.39)*smoothstep(.85,.98,roll)*(1-.78*_Night)*(1-.55*smoothstep(.04,.18,footprint));
+    deep*=lerp(float3(1,1,1),float3(.17,.28,.54),_Night);
+    return float4(lerp(fog*(1-.48*_Night),deep,field.r),1);
+ }
+ float mid=noise(p*1.17);
+ float fine=lerp(noise(float2(p.x+p.y*.55,p.y-p.x*.55)*5.5),.5,smoothstep(.08,.27,footprint));
  float visible=field.r;
  // Blur the tile mask across cell corners and break up the tideline in world units.
  float2 d=.54/_Region.zw;
@@ -99,6 +111,9 @@ float4 frag(V i):SV_Target{
     c=lerp(c,float3(.83,1,.98),saturate(_Speed*spray*(.24+1.1*ripple)));
     }
  }else{
+    float grain=.5;
+    if(footprint<.085)grain=lerp(noise(float2(p.x-p.y*.68,p.y+p.x*.68)*27),.5,smoothstep(.016,.085,footprint));
+    float variation=.42*large+.29*mid+.19*fine+.10*grain;
     float3 sand=lerp(float3(.62,.35,.15),float3(1,.83,.49),smoothstep(.45,.83,bank));
     sand*=.8+.24*mid+.18*grain;
     float lush=smoothstep(.16,.84,.64*large+.24*mid+.12*fine);

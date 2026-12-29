@@ -57,8 +57,8 @@ public sealed partial class Voyage
         }
         float gain = ambienceGain * Mathf.SmoothStep(0f, 1f, clock / 1.4f)
             * (1f - Mathf.SmoothStep(0f, 1f, elapsed / 2.6f));
-        waves.volume = gain * Mathf.Lerp(0.13f, 0.085f, travel);
-        shoreBirds.volume = gain * Mathf.Lerp(0.65f, 0.38f, travel);
+        waves.volume = gain * Mathf.Lerp(0.18f, 0.09f, travel);
+        shoreBirds.volume = gain * Mathf.Lerp(0.38f, 0.19f, travel);
     }
 
     void Sound(AudioSource voice, AudioClip clip, float gain, float pitch)
@@ -74,7 +74,7 @@ public sealed partial class Voyage
     {
         if (launching || Time.unscaledTime < nextButton) return;
         nextButton = Time.unscaledTime + 0.09f;
-        Sound(buttonVoice, tap, 0.31f, setting ? 1.18f : 1f);
+        Sound(buttonVoice, tap, 0.23f, setting ? 1.10f : 1f);
     }
 
     void NotifyCrew(Signal signal)

@@ -77,6 +77,7 @@ public static class IslesPlayCheck {
         int[] ids=BuildingInstance.AllBuildings.Select(b=>b.netId).OrderBy(n=>n).ToArray();
         var health=BuildingInstance.AllBuildings.OrderBy(b=>b.netId).Select(b=>b.currentHP).ToArray();
         if(buildings==null){
+            CheckIslandLand();
             buildings=ids;hp=health;mask=Camera.main.cullingMask;
             int before=PlayerPrefs.GetInt("Isles.View",0);
             IslesView.Options();
@@ -129,8 +130,10 @@ public static class IslesPlayCheck {
                 CheckResourceScale();
                 try{CheckHeadings();CheckPlacement();}
                 catch(System.Exception e){Debug.LogException(e);EditorApplication.Exit(5);return;}
-                var fields=GameObject.Find("Island display/Weizenfeld").GetComponent<MeshFilter>().sharedMesh;
-                if(fields.vertexCount>0){
+                var plot=GameObject.Find("Island display").GetComponentsInChildren<MeshFilter>()
+                    .FirstOrDefault(f=>f.name=="Weizenfeld"&&f.GetComponent<MeshRenderer>().enabled&&f.sharedMesh.vertexCount>0);
+                if(plot){
+                    var fields=plot.sharedMesh;
                     var positions=fields.vertices;
                     var center=positions[positions.Length/2];
                     var previous=cam.transform.position;
@@ -161,6 +164,23 @@ public static class IslesPlayCheck {
             return;
         }
         IslesView.TestMode=three?0:1+cycles/2%3;
+    }
+    static void CheckIslandLand(){
+        var im=IslandManager.Instance;
+        int target=(int)typeof(IslandManager).GetField("blocksPerIsland",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(im);
+        int lakeCount=0;
+        for(int i=0;i<im.IslandCount;i++){
+            var cells=IslandManager.GetIslandCells(i);
+            var dry=new System.Collections.Generic.HashSet<Vector2Int>(cells.Where(p=>!IslandManager.IsLake(p)));
+            if(dry.Count!=target)throw new System.Exception("Island "+i+" has "+dry.Count+" dry cells, expected "+target);
+            if(cells.Count>dry.Count)lakeCount++;
+            var open=new System.Collections.Generic.Queue<Vector2Int>();
+            var first=dry.First();open.Enqueue(first);dry.Remove(first);
+            var dirs=new[]{Vector2Int.up,Vector2Int.down,Vector2Int.left,Vector2Int.right};
+            while(open.Count>0){var p=open.Dequeue();foreach(var d in dirs)if(dry.Remove(p+d))open.Enqueue(p+d);}
+            if(dry.Count!=0)throw new System.Exception("Island "+i+" has disconnected dry land");
+        }
+        Debug.Log("ISLES LAND OK: "+im.IslandCount+" islands, "+target+" dry tiles each, "+lakeCount+" lakes");
     }
     static void CheckBarracksAndShips(){
         var manager=BuildingManager.Instance;
@@ -340,7 +360,9 @@ public static class IslesPlayCheck {
         var refresh=typeof(IslesView).GetMethod("Refresh",flags);
         var walker=Object.FindObjectsByType<Villager>().First(v=>v.isLocal&&v.Exposed);
         var original=walker.transform.position;
-        var targets=proxies.Keys.OfType<SpriteRenderer>().GroupBy(r=>IslandManager.GetResourceType(r.transform.position)).Select(g=>g.First()).ToArray();
+        var targets=proxies.Keys.OfType<SpriteRenderer>()
+            .Where(sr=>((GameObject)proxies[sr].GetType().GetField("root").GetValue(proxies[sr])).activeInHierarchy)
+            .GroupBy(r=>IslandManager.GetResourceType(r.transform.position)).Select(g=>g.First()).ToArray();
         try{
             foreach(var sr in targets){
                 var proxy=proxies[sr];

@@ -43,6 +43,8 @@ public class ShipCargoUI : MonoBehaviour
     private GameObject controlsGroupGO;
     private Button btnAutoBoardToggle;
     private TextMeshProUGUI txtAutoBoardToggle;
+    private Button btnRepair;
+    private TextMeshProUGUI txtRepair;
     private Button btnSail;
     private Button btnExplore;
     private TextMeshProUGUI txtExplore;
@@ -272,6 +274,16 @@ public class ShipCargoUI : MonoBehaviour
         txtHP.rectTransform.offsetMin = Vector2.zero;
         txtHP.rectTransform.offsetMax = Vector2.zero;
 
+        btnRepair = UITheme.CreateButton(panelRoot, "RepairShip", "Reparieren", UITheme.ButtonPrimary,
+            UITheme.BorderGoldSoft, 13f, () =>
+            {
+                if (currentShip == null) return;
+                currentShip.ToggleRepair();
+                RefreshHeaderStatsOnly();
+            });
+        btnRepair.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
+        txtRepair = btnRepair.GetComponentInChildren<TextMeshProUGUI>();
+
         // Construction Progress Bar (shown only while unbuilt!)
         RectTransform progBox = UITheme.CreateRect("BuildProgBox", panelRoot);
         buildProgBoxGO = progBox.gameObject;
@@ -496,6 +508,14 @@ public class ShipCargoUI : MonoBehaviour
 
         bool built = currentShip.IsConstructed();
         BuildingInstance bi = currentShip.GetComponent<BuildingInstance>();
+        bool damaged = built && bi != null && bi.CanRepair();
+        btnRepair.gameObject.SetActive(damaged);
+        if (damaged)
+        {
+            btnRepair.interactable = currentShip.GetRepairAction(out string label);
+            txtRepair.text = label;
+            UITheme.SetButtonBaseColor(btnRepair, btnRepair.interactable ? UITheme.ButtonPrimary : UITheme.ButtonDisabled);
+        }
         if (buildProgBoxGO != null) buildProgBoxGO.SetActive(!built);
         if (!built && bi != null)
         {

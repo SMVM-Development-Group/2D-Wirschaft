@@ -50,15 +50,15 @@ public class DefenseTower : MonoBehaviour
         float bestDist = float.MaxValue;
 
         // 1. Hostile Soldiers (highest priority, respects Fog of War & embarked state!)
-        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        float padding = .5f * (building.FootprintWidth + building.FootprintHeight);
+        var nearby = SoldierGrid.Nearby(building.transform.position, range + padding, true, building.ownerActorNumber);
+        for (int i = 0; i < nearby.Count; i++)
         {
-            Soldier s = Soldier.ActiveSoldiers[i];
+            Soldier s = nearby[i];
             if (s == null || !s.gameObject.activeInHierarchy || s.IsDead || s.isEmbarked) continue;
             if (s.ownerActorNumber == building.ownerActorNumber) continue;
-            if (!FogProjector.IsVisible(s.Position2D)) continue;
-
             float d = building.DistanceToFootprint(s.Position2D);
-            if (d <= range && d < bestDist)
+            if (d <= range && d < bestDist && FogProjector.IsVisible(s.Position2D))
             {
                 bestDist = d;
                 best = s.transform;
@@ -72,10 +72,8 @@ public class DefenseTower : MonoBehaviour
             Ship ship = Ship.ActiveShips[i];
             if (ship == null || !ship.gameObject.activeInHierarchy || ship.currentHP <= 0) continue;
             if (ship.ownerActorNumber == building.ownerActorNumber) continue;
-            if (!FogProjector.IsVisible(ship.transform.position)) continue;
-
             float d = building.DistanceToFootprint(ship.transform.position);
-            if (d <= range && d < bestDist)
+            if (d <= range && d < bestDist && FogProjector.IsVisible(ship.transform.position))
             {
                 bestDist = d;
                 best = ship.transform;

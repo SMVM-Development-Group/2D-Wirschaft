@@ -36,7 +36,8 @@ internal sealed class UnitSpriteAnimation
         public int fps;
         public bool loop;
         [NonSerialized] public Sprite[] sprites;
-        [NonSerialized] public Texture2D mask;
+        [NonSerialized] public Texture2D mask, sheet;
+        [NonSerialized] public Vector4[] atlas;
         [NonSerialized] public Dictionary<Color, Material> materials;
     }
 
@@ -46,6 +47,34 @@ internal sealed class UnitSpriteAnimation
     internal string ActionName => current?.clip;
     internal float Phase => current?.sprites == null ? 0 : Mathf.Clamp01((dying?deathTime*current.fps:frame)/current.sprites.Length);
     internal float DeathFade => !dying || current?.sprites == null ? 0f : Mathf.Clamp01((deathTime - current.sprites.Length / (float)Mathf.Max(1, current.fps) - 2.6f) / 1.0f);
+    private Clip projectedFrom, projectedClip;
+    private string projectedFacing;
+    private static int lastSheetLoad = -1;
+
+    // Rotate the directional overview art without changing the simulation's facing or clip.
+    internal (Texture2D sheet, Texture2D mask, Vector4 uv, Color team, Color tint) ProjectFrame(Vector2 right, Color light)
+    {
+        float x = Vector2.Dot(Heading, right);
+        float y = Heading.y * right.x - Heading.x * right.y;
+        string direction = Mathf.Abs(x) > Mathf.Abs(y) ? (x > 0 ? "Right" : "Left") : (y > 0 ? "Up" : "Down");
+        if (projectedFrom != current || projectedFacing != direction)
+        {
+            projectedFrom = current;
+            projectedFacing = direction;
+            clips.TryGetValue(direction + current.clip, out projectedClip);
+        }
+        var clip = projectedClip;
+        // Avoid a burst of new sheet loads when rotating a large formation.
+        if (clip != null && clip.sprites == null && lastSheetLoad != Time.frameCount)
+        {
+            lastSheetLoad = Time.frameCount;
+            if (!Load(clip)) projectedClip = clip = null;
+        }
+        if (clip?.sprites == null) clip = current;
+        int index = Mathf.Min(clip.sprites.Length - 1, (int)(Phase * clip.sprites.Length));
+        return (clip.sheet, clip.mask, clip.atlas[index], teamColor, renderer.color * light);
+    }
+    internal bool Ready => current?.sprites != null && renderer && renderer.gameObject.activeInHierarchy;
     internal bool Visible => renderer && renderer.enabled && renderer.gameObject.activeInHierarchy;
     private Clip current;
     private float frame;
@@ -139,6 +168,7 @@ internal sealed class UnitSpriteAnimation
         if (!IsPlayingAction && !Play(loop)) Play("Idle");
         if (current == null) return;
 
+        int previous = (int)frame;
         frame += Time.deltaTime * current.fps;
         if (frame >= current.sprites.Length)
         {
@@ -149,7 +179,7 @@ internal sealed class UnitSpriteAnimation
             }
             frame %= current.sprites.Length;
         }
-        renderer.sprite = current.sprites[(int)frame];
+        if ((int)frame != previous) renderer.sprite = current.sprites[(int)frame];
     }
 
     public bool BeginDeath(string direction, float elapsed)
@@ -193,11 +223,15 @@ internal sealed class UnitSpriteAnimation
 
         // The archive lists frames from the upper left. Unity texture coordinates start at the bottom.
         clip.sprites = new Sprite[manifest.frames];
+        clip.sheet = sheet;
+        clip.atlas = new Vector4[manifest.frames];
         for (int i = 0; i < clip.sprites.Length; i++)
         {
             int x = i % manifest.columns;
             int y = manifest.rows - 1 - i / manifest.columns;
             var rect = new Rect(x * cell, y * cell, cell, cell);
+            clip.atlas[i] = new Vector4((rect.xMin + .5f) / sheet.width, (rect.yMin + .5f) / sheet.height,
+                (rect.xMax - .5f) / sheet.width, (rect.yMax - .5f) / sheet.height);
             clip.sprites[i] = Sprite.Create(sheet, rect, new Vector2(0.5f, 0.5f), cell, 0, SpriteMeshType.FullRect);
             clip.sprites[i].name = $"{clip.unit}_{clip.clip}_{i}";
         }
@@ -214,15 +248,20 @@ internal sealed class UnitSpriteAnimation
     private void ApplyTeamMask()
     {
         if (!UsesTeamMask) return;
-        current.materials ??= new Dictionary<Color, Material>();
-        if (!current.materials.TryGetValue(teamColor, out Material material) || !material)
+        renderer.sharedMaterial = TeamMaterial(current);
+    }
+
+    private Material TeamMaterial(Clip clip)
+    {
+        clip.materials ??= new Dictionary<Color, Material>();
+        if (!clip.materials.TryGetValue(teamColor, out Material material) || !material)
         {
             material = new Material(teamShader);
-            material.SetTexture(TeamMask, current.mask);
+            material.SetTexture(TeamMask, clip.mask);
             material.SetColor(TeamColor, teamColor);
-            current.materials[teamColor] = material;
+            clip.materials[teamColor] = material;
         }
-        renderer.sharedMaterial = material;
+        return material;
     }
 
     public static void CopyTeamMask(SpriteRenderer source, SpriteRenderer destination)

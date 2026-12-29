@@ -160,7 +160,47 @@ public class VillagerManager : MonoBehaviour
         return beds;
     }
 
-    public void SpawnStartingPopulation(int islandIndex)
+    // Share one census across all houses. Refresh before a birth in case ownership
+    // or capacity changed since another house ran earlier in this frame.
+    private readonly Dictionary<int, int> freeBedsByIsland = new Dictionary<int, int>();
+    private int censusFrame = -1;
+    private int population;
+    private int capacity;
+
+    public bool CanGrowAt(Vector2 position, out int residents, out int beds, bool refresh = false)
+    {
+        if (refresh || censusFrame != Time.frameCount)
+        {
+            censusFrame = Time.frameCount;
+            freeBedsByIsland.Clear();
+            population = capacity = 0;
+            foreach (var b in BuildingInstance.AllBuildings)
+            {
+                if (b == null || !b.isLocal || !b.IsConstructed()) continue;
+                int count = b.GetSleepCapacity();
+                if (count <= 0) continue;
+                capacity += count;
+                int island = IslandManager.GetIslandIdAt(b.transform.position);
+                freeBedsByIsland.TryGetValue(island, out int available);
+                freeBedsByIsland[island] = available + count;
+            }
+            foreach (var v in activeVillagers)
+            {
+                if (v == null || !v.isLocal) continue;
+                population++;
+                int island = ResolveEntityIslandId(v.transform.position);
+                if (freeBedsByIsland.TryGetValue(island, out int available))
+                    freeBedsByIsland[island] = available - 1;
+            }
+        }
+        residents = population;
+        beds = capacity;
+        int target = IslandManager.GetIslandIdAt(position);
+        return population < capacity && target >= 0 &&
+               freeBedsByIsland.TryGetValue(target, out int free) && free > 0;
+    }
+
+    public static (int villagers, int workers) GetStartingPopulation()
     {
         int startVillagers = 10;
         int startWorkers = 2;
@@ -174,16 +214,15 @@ public class VillagerManager : MonoBehaviour
                 startWorkers = Mathf.Clamp(System.Convert.ToInt32(wObj), 1, 15);
         }
 
+        return (startVillagers, startWorkers);
+    }
+
+    public void SpawnStartingPopulation(int islandIndex)
+    {
+        var (startVillagers, startWorkers) = GetStartingPopulation();
         Vector2 islandCenter = IslandManager.Instance != null
             ? IslandManager.Instance.GetIslandPosition(islandIndex)
             : Vector2.zero;
-
-        int total = startVillagers + startWorkers;
-        if (Player_UI.Instance != null)
-        {
-            int curMax = Player_UI.Instance.GetMaxPopulation();
-            if (curMax < total + 4) Player_UI.Instance.SetMaxResource("bevolkerung", total + 6);
-        }
 
         for (int i = 0; i < startWorkers; i++)
         {
@@ -258,6 +297,7 @@ public class VillagerManager : MonoBehaviour
         }
 
         activeVillagers.Add(v);
+        if (v.isLocal) censusFrame = -1;
         return v;
     }
 

@@ -101,6 +101,172 @@ public class PlacementManager : MonoBehaviour
         if (Instance == this) Instance = null;
     }
 
+    // Auto builds exactly one object through the normal construction/network pipeline.
+    // Only islands with a completed, registered local warehouse are searched.
+    public bool TryAutoBuild(BuildingData data)
+    {
+        if (data == null || WarehouseManager.Instance == null || ResourceManager.Instance == null ||
+            BuildingManager.Instance == null) return false;
+        if (data.isWarehouseType)
+            return AutoBuildFailed("Neue Inseln müssen per Lagerhaus manuell erschlossen werden.");
+        if (!ResourceManager.Instance.CanAfford(data.woodCost, data.stoneCost, data.ironCost, data.goldCost))
+            return AutoBuildFailed("Nicht genug Rohstoffe.");
+
+        if (ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive())
+            ShipSailingMode.Instance.DisableSailingMode();
+        CancelPlacement(silent: true);
+        currentBuilding = data;
+        Vector2 focus = mainCamera != null ? (Vector2)mainCamera.transform.position : Vector2.zero;
+        float bestScore = float.PositiveInfinity;
+        Vector2 best = Vector2.zero;
+        int bestW = Mathf.Max(1, data.width), bestH = Mathf.Max(1, data.height), bestRot = 0;
+        var owned = new Dictionary<int, Vector2>();
+        foreach (var warehouse in WarehouseManager.Instance.LocalWarehouses)
+        {
+            if (!warehouse || !warehouse.isLocal) continue;
+            int island = IslandManager.GetIslandIdAt(warehouse.transform.position);
+            if (island >= 0) owned[island] = warehouse.transform.position;
+        }
+        int focusIsland = IslandManager.GetIslandIdAt(focus);
+        float IslandPenalty(int island) => owned.ContainsKey(focusIsland) && island != focusIsland ? 10000f : 0f;
+        void Consider(Vector2 center, int w, int h, int rotation, float score)
+        {
+            if (score > bestScore || (score == bestScore &&
+                (center.x > best.x || (center.x == best.x && center.y >= best.y)))) return;
+            bestScore = score; best = center; bestW = w; bestH = h; bestRot = rotation;
+        }
+        if (data.placementRule == PlacementRule.Ship)
+        {
+            int length = Mathf.Max(data.width, data.height), width = Mathf.Max(1, Mathf.Min(data.width, data.height));
+            foreach (var pier in BuildingManager.GetStegPositions())
+            {
+                int island = BuildingManager.GetPierConnectedIslandId(pier);
+                if (!owned.ContainsKey(island)) continue;
+                if (TryFindBestShipPlacement(pier, length, width, out Vector2 center, out int rot, out int w, out int h))
+                    Consider(center, w, h, rot, IslandPenalty(island) + Vector2.Distance(center, focus) -
+                        CountBroadsidePierContacts(center, w, h) * 2f);
+            }
+        }
+        else if (data.placementRule == PlacementRule.Pier)
+        {
+            // Make a single pier tile; prefer extending an existing owned pier.
+            var tested = new HashSet<Vector2Int>();
+            void TestPier(Vector2Int cell, int island, bool extension)
+            {
+                if (!tested.Add(cell)) return;
+                if (EvaluatePierLine(new List<Vector2Int> { cell }).Count == 0) return;
+                Consider(cell, 1, 1, 0, IslandPenalty(island) + Vector2.Distance(cell, focus) +
+                    Vector2.Distance(cell, owned[island]) * .25f - (extension ? 12f : 0f));
+            }
+            foreach (var pier in BuildingManager.GetStegPositions())
+            {
+                int island = BuildingManager.GetPierConnectedIslandId(pier);
+                if (!owned.ContainsKey(island)) continue;
+                foreach (var dir in directions) TestPier(pier + dir, island, true);
+            }
+            foreach (var pair in owned)
+            {
+                var cells = IslandManager.GetIslandCells(pair.Key);
+                if (cells == null) continue;
+                foreach (var cell in cells)
+                    foreach (var dir in directions)
+                        if (!IslandManager.IsLand(cell + dir)) TestPier(cell + dir, pair.Key, false);
+            }
+        }
+        else if (data.placementRule == PlacementRule.LandOnly)
+        {
+            foreach (var pair in owned)
+            {
+                var cells = IslandManager.GetIslandCells(pair.Key);
+                if (cells == null) continue;
+                foreach (var cell in cells)
+                {
+                    if (BuildingManager.IsOccupied(cell) || !FogProjector.IsExplored(cell)) continue;
+                    for (int orientation = 0; orientation < (data.width == data.height ? 1 : 2); orientation++)
+                    {
+                        int w = Mathf.Max(1, orientation == 0 ? data.width : data.height);
+                        int h = Mathf.Max(1, orientation == 0 ? data.height : data.width);
+                        Vector2 center = (Vector2)cell + new Vector2((w - 1) * .5f, (h - 1) * .5f);
+                        if (!ValidateStandardPlacement(center, w, h, out _)) continue;
+                        int matching = 0, unrelated = 0, freeAccess = 0, coast = 0;
+                        bool sameIsland = true;
+                        for (int x = -1; x <= w; x++)
+                        for (int y = -1; y <= h; y++)
+                        {
+                            Vector2Int tile = cell + new Vector2Int(x, y);
+                            bool inside = x >= 0 && x < w && y >= 0 && y < h;
+                            if (inside)
+                            {
+                                if (IslandManager.GetIslandIdAt(tile) != pair.Key) sameIsland = false;
+                                ResourceType res = IslandManager.GetResourceType(tile);
+                                if (res != ResourceType.None)
+                                {
+                                    if (res == data.requiredResourceType) matching++;
+                                    else unrelated++;
+                                }
+                            }
+                            else if ((x >= 0 && x < w) || (y >= 0 && y < h))
+                            {
+                                if (!IslandManager.IsLand(tile)) coast++;
+                                else if (!BuildingManager.IsOccupied(tile)) freeAccess++;
+                            }
+                        }
+                        if (!sameIsland || freeAccess == 0) continue;
+                        float score = IslandPenalty(pair.Key) + Vector2.Distance(center, pair.Value) * .9f +
+                            Vector2.Distance(center, focus) * .20f + unrelated * 100f - matching * 10f +
+                            coast * 2f - Mathf.Min(freeAccess, 4) * 1.5f;
+                        Consider(center, w, h, orientation * 90, score);
+                    }
+                }
+            }
+        }
+        if (float.IsPositiveInfinity(bestScore))
+        {
+            CancelPlacement(silent: true);
+            return AutoBuildFailed("Kein geeigneter erkundeter Bauplatz auf einer eigenen Insel gefunden.");
+        }
+
+        // Final validation and commit happen synchronously, with normal costs and network events.
+        currentOccupiedWidth = bestW; currentOccupiedHeight = bestH; currentRotationDegrees = bestRot;
+        if (data.placementRule == PlacementRule.Pier)
+        {
+            int before = PlacedPierTiles;
+            BuildPierLine(EvaluatePierLine(new List<Vector2Int> { BuildingManager.ToGrid(best) }));
+            CancelPlacement(silent: true);
+            if (PlacedPierTiles == before) return AutoBuildFailed("Steg konnte nicht gebaut werden.");
+        }
+        else
+        {
+            bool valid = data.placementRule == PlacementRule.Ship
+                ? IsValidShipFootprint(best, bestW, bestH)
+                : ValidateStandardPlacement(best, bestW, bestH, out _);
+            if (!valid)
+            {
+                CancelPlacement(silent: true);
+                return AutoBuildFailed("Der Bauplatz ist nicht mehr frei.");
+            }
+            bool built = ConfirmStandardBuildingPlacement(best);
+            CancelPlacement(silent: true);
+            if (!built) return AutoBuildFailed("Gebäude konnte nicht gebaut werden.");
+        }
+        if (mainCamera != null)
+        {
+            Vector3 viewport = IslesView.Viewport(mainCamera, best);
+            if (viewport.x < 0f || viewport.x > 1f || viewport.y < 0f || viewport.y > 1f)
+                NotificationManager.Instance?.NotifyAt("auto_build_" + data.buildingName,
+                    UITheme.GetLocalizedBuildingName(data) + ": Bau gestartet. Antippen zum Bauplatz.",
+                    best, 2f, NotificationType.Success);
+        }
+        return true;
+    }
+
+    private bool AutoBuildFailed(string reason)
+    {
+        NotificationManager.Instance?.Notify("auto_build_failed", reason, 3f, NotificationType.Warning);
+        AudioManager.Instance?.PlayErrorSound();
+        return false;
+    }
+
     public void StartPlacement(BuildingData data)
     {
         if (data == null) return;
@@ -626,24 +792,24 @@ public class PlacementManager : MonoBehaviour
         return true;
     }
 
-    private void ConfirmStandardBuildingPlacement(Vector2 center)
+    private bool ConfirmStandardBuildingPlacement(Vector2 center)
     {
-        if (ResourceManager.Instance == null || BuildingManager.Instance == null) return;
+        if (ResourceManager.Instance == null || BuildingManager.Instance == null || currentBuilding == null) return false;
 
         if (!ResourceManager.Instance.CanAfford(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost))
         {
             NotificationManager.Instance?.Notify("cant_afford", "Nicht genug Rohstoffe!", 2.5f, NotificationType.Warning);
             AudioManager.Instance?.PlayErrorSound();
-            return;
+            return false;
         }
-
-        ResourceManager.Instance.SpendResources(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost);
 
         int owner = NetEvents.LocalActorNumber;
         int netId = NetEvents.AllocateNetId();
 
-        BuildingManager.Instance.SpawnBuilding(
+        var spawned = BuildingManager.Instance.SpawnBuilding(
             currentBuilding, center, true, currentRotationDegrees, currentOccupiedWidth, currentOccupiedHeight, owner, netId, false);
+        if (!spawned) return false;
+        ResourceManager.Instance.SpendResources(currentBuilding.woodCost, currentBuilding.stoneCost, currentBuilding.ironCost, currentBuilding.goldCost);
 
         if (PhotonNetwork.InRoom)
         {
@@ -679,6 +845,7 @@ public class PlacementManager : MonoBehaviour
             hasTouchPreview = false;
             if (ghostParent != null) ghostParent.SetActive(false);
         }
+        return true;
     }
 
     // ── Pier Line Drag Placement ─────────────────────────────────────────────

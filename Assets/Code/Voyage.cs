@@ -400,7 +400,15 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
 
             case "prefs":
                 heading.text = "Einstellungen";
-                AddSliderRow("Gesamt-Ton", PlayerPrefs.GetFloat("Audio_Master", 0.85f), 0f, 1f,
+                Link("Audio & Atmosphäre", "prefs_audio", "secondary-gold");
+                Link("Grafik & Leistung", "prefs_graphics", "secondary-gold");
+                Link("Steuerung & Bedienung", "prefs_controls", "secondary-gold");
+                ActionButton("Neu verbinden", () => menu?.OnReconnectClicked(), "small");
+                break;
+
+            case "prefs_audio":
+                heading.text = "Audio & Atmosphäre";
+                AddSliderRow("Gesamtlautstärke", PlayerPrefs.GetFloat("Audio_Master", 0.85f), 0f, 1f,
                     v => $"{Mathf.RoundToInt(v * 100)}%",
                     v => { PlayerPrefs.SetFloat("Audio_Master", v); PlayerPrefs.Save(); RefreshAudioVolumes(); });
                 AddSliderRow("Umgebung", PlayerPrefs.GetFloat("Audio_Ambient", 0.65f), 0f, 1f,
@@ -409,31 +417,50 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 AddSliderRow("Effekte", PlayerPrefs.GetFloat("Audio_SFX", 0.90f), 0f, 1f,
                     v => $"{Mathf.RoundToInt(v * 100)}%",
                     v => { PlayerPrefs.SetFloat("Audio_SFX", v); PlayerPrefs.Save(); RefreshAudioVolumes(); });
-                AddSliderRow("Scroll-Tempo", UITheme.ScrollSensitivity, UITheme.MinScrollSensitivity, UITheme.MaxScrollSensitivity,
-                    v => $"{v:0.0}x",
-                    v => UITheme.SetScrollSensitivity(v));
-
-                bool schoolOn = PlayerPrefs.GetInt("SchoolMode.Enabled", 0) == 1;
-                var toggleRow1 = new VisualElement();
-                toggleRow1.AddToClassList("action-row");
-                actions.Add(toggleRow1);
-                ActionButton("Parallax: " + (parallax ? "An" : "Aus"), () => { parallax = !parallax; Page("prefs", false); }, "small", toggleRow1);
-                if (!PointerInput.Mobile) ActionButton("Vollbild: " + (Screen.fullScreen ? "An" : "Aus"), () => { Screen.fullScreen = !Screen.fullScreen; Page("prefs", false); }, "small", toggleRow1);
-
-                ActionButton("Darstellung / View · 2D • 3D", IslesView.Options, "small", toggleRow1);
-                var toggleRow2 = new VisualElement();
-                toggleRow2.AddToClassList("action-row");
-                actions.Add(toggleRow2);
-                if (!PointerInput.Mobile) ActionButton("Schulmodus: " + (schoolOn ? "An" : "Aus"), () =>
-                {
-                    PlayerPrefs.SetInt("SchoolMode.Enabled", schoolOn ? 0 : 1);
-                    PlayerPrefs.Save();
-                    SchoolModeUI.Instance?.SetEnabled(!schoolOn);
-                    Page("prefs", false);
-                }, "small", toggleRow2);
-                ActionButton("Neu verbinden", () => menu?.OnReconnectClicked(), "small", toggleRow2);
+                ActionButton("Audio zurücksetzen", () => {
+                    PlayerPrefs.SetFloat("Audio_Master", .85f);
+                    PlayerPrefs.SetFloat("Audio_Ambient", .65f);
+                    PlayerPrefs.SetFloat("Audio_SFX", .90f);
+                    PlayerPrefs.Save(); RefreshAudioVolumes(); Page("prefs_audio", false);
+                }, "small");
                 break;
 
+            case "prefs_graphics":
+                heading.text = "Grafik & Leistung";
+                var qualityNames = new[] { "2D | Maximale Leistung", "3D | Niedrig", "3D | Normal", "3D | Hoch" };
+                Choice("Darstellung", qualityNames[IslesView.CurrentMode], qualityNames,
+                    selected => IslesView.SetMode(Array.IndexOf(qualityNames, selected)));
+                var fpsNames = new[] { "Automatisch", "30 FPS", "60 FPS" };
+                int fpsCurrent = PlayerPrefs.GetInt("Graphics.FPS", 0);
+                Choice("Bildrate", fpsNames[fpsCurrent == 30 ? 1 : fpsCurrent == 60 ? 2 : 0], fpsNames, selected =>
+                {
+                    int fps = Array.IndexOf(fpsNames, selected) * 30;
+                    PlayerPrefs.SetInt("Graphics.FPS", fps);
+                    PlayerPrefs.Save(); Player_UI.ApplyFrameLimit();
+                });
+                ActionButton("Parallax: " + (parallax ? "An" : "Aus"), () => { parallax = !parallax; Page("prefs_graphics", false); }, "small");
+                if (!PointerInput.Mobile)
+                    ActionButton("Vollbild: " + (Screen.fullScreen ? "An" : "Aus"), () => { Screen.fullScreen = !Screen.fullScreen; Page("prefs_graphics", false); }, "small");
+                break;
+
+            case "prefs_controls":
+                heading.text = "Steuerung & Bedienung";
+                AddSliderRow("Scroll-Tempo", UITheme.ScrollSensitivity, UITheme.MinScrollSensitivity, UITheme.MaxScrollSensitivity,
+                    v => $"{v:0.0}x", v => UITheme.SetScrollSensitivity(v));
+                AddSliderRow("Kamera / Zoom", CameraController.CameraSpeed, .5f, 2f, v => $"{v:0.0}x",
+                    v => { PlayerPrefs.SetFloat("Camera.Speed", v); PlayerPrefs.Save(); });
+                Choice("Kamerawackeln", CameraController.ShakeEnabled, Switches, on =>
+                    { PlayerPrefs.SetInt("Camera.Shake", on ? 1 : 0); PlayerPrefs.Save(); });
+                if (PointerInput.Mobile)
+                    Choice("3D-Drehgeste", CameraController.TouchOrbitEnabled, Switches, on =>
+                        { PlayerPrefs.SetInt("Camera.TouchOrbit", on ? 1 : 0); PlayerPrefs.Save(); });
+                else
+                    Choice("Schulmodus", PlayerPrefs.GetInt("SchoolMode.Enabled", 0) == 1, Switches, on =>
+                    {
+                        PlayerPrefs.SetInt("SchoolMode.Enabled", on ? 1 : 0);
+                        PlayerPrefs.Save(); SchoolModeUI.Instance?.SetEnabled(on);
+                    });
+                break;
             case "credits":
                 heading.text = "Mitwirkende";
                 var gameTitle = new Label("Isles of Wealth");
@@ -572,7 +599,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 return;
         }
 
-        Link("Zurück", "home", "small");
+        Link("Zurück", page.StartsWith("prefs_") ? "prefs" : "home", "small");
         if ((page == "find" || page == "create") && !PhotonNetwork.InLobby && string.IsNullOrEmpty(notice.text))
             SetNoticeText($"Netzwerkstatus: {PhotonNetwork.NetworkClientState}");
     }

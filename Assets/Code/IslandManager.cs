@@ -18,7 +18,19 @@ public class IslandManager : MonoBehaviour
 {
     internal int VisualSeed {get; private set;}
     internal IReadOnlyList<(Vector2 pos, SpriteRenderer sr, ResourceType type)> Nodes => resourceNodeRenderers;
+    internal int NodeVersion { get; private set; }
+    internal Sprite DistanceArt(Vector2 pos,ResourceType type)
+    {
+        int variant=((int)pos.x*31+(int)pos.y)&3;
+        return type==ResourceType.Wood ? GetCanopy(variant) : IslandArt.Deposit(type,variant);
+    }
     internal static int ReliefVersion { get; private set; }
+    internal static event System.Action<Vector2Int> ReliefChanged;
+    private static void MarkRelief(Vector2 position)
+    {
+        ReliefVersion++;
+        ReliefChanged?.Invoke(Vector2Int.RoundToInt(position));
+    }
     static bool RaisesTerrain(ResourceType type) => type == ResourceType.Stone || type == ResourceType.Iron || type == ResourceType.Gold;
     public static IslandManager Instance;
     private static readonly Dictionary<Vector2, ResourceType> resourceNodes = new Dictionary<Vector2, ResourceType>();
@@ -26,6 +38,22 @@ public class IslandManager : MonoBehaviour
     private static readonly HashSet<Vector2> hiddenResourceNodes = new HashSet<Vector2>();
 
     private readonly List<(Vector2 pos, SpriteRenderer sr, ResourceType type)> resourceNodeRenderers = new();
+    // Positions are immutable. Keep the whole-map wheat mask separate from the
+    // 16-cell buckets so camera movement never changes which crops are planted.
+    internal sealed class NodeSector
+    {
+        internal Vector2 center;
+        internal bool dirty, animals;
+        internal readonly List<(Vector2 pos, SpriteRenderer sr, ResourceType type)> entries = new();
+    }
+    internal readonly Dictionary<Vector2Int, NodeSector> nodeSectors = new();
+    internal readonly List<(Vector2 pos, SpriteRenderer sr)> wheatNodes = new();
+    private static Vector2Int SectorKey(Vector2 p) =>
+        new Vector2Int(Mathf.FloorToInt(p.x / 16f), Mathf.FloorToInt(p.y / 16f));
+    private void RevealSector(Vector2Int p)
+    {
+        if (nodeSectors.TryGetValue(SectorKey(p), out var sector)) sector.dirty = true;
+    }
 
     public static ResourceType GetResourceType(Vector2 pos)
     {
@@ -44,19 +72,20 @@ public class IslandManager : MonoBehaviour
     {
         Vector2 snapped = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
         bool changed = hidden ? hiddenResourceNodes.Add(snapped) : hiddenResourceNodes.Remove(snapped);
-        if (changed && resourceNodes.TryGetValue(snapped, out var type) && RaisesTerrain(type)) ReliefVersion++;
+        if (changed && Instance) Instance.NodeVersion++;
+        if (changed && resourceNodes.TryGetValue(snapped, out var type) && RaisesTerrain(type)) MarkRelief(snapped);
 
-        if (Instance != null)
+        if (Instance != null && Instance.nodeSectors.TryGetValue(SectorKey(snapped), out var sector))
         {
-            for (int i = 0; i < Instance.resourceNodeRenderers.Count; i++)
+            for (int i = 0; i < sector.entries.Count; i++)
             {
-                var entry = Instance.resourceNodeRenderers[i];
+                var entry = sector.entries[i];
                 if (new Vector2(Mathf.Round(entry.pos.x), Mathf.Round(entry.pos.y)) == snapped && entry.sr != null)
                 {
                     entry.sr.enabled = !hidden && FogProjector.IsExplored(entry.pos);
                 }
             }
-            Instance.exploredVersion = -1;
+            sector.dirty = true;
         }
     }
 
@@ -66,12 +95,13 @@ public class IslandManager : MonoBehaviour
     public static void RemoveResourceNodeAt(Vector2 pos, bool broadcast = false)
     {
         Vector2 snapped = new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y));
-        if (RaisesTerrain(GetResourceType(snapped))) ReliefVersion++;
+        if (RaisesTerrain(GetResourceType(snapped))) MarkRelief(snapped);
         hiddenResourceNodes.Remove(snapped);
         bool removed = resourceNodes.Remove(snapped);
         if (removed)
         {
             removedResourceNodes.Add(snapped);
+            if (Instance) Instance.NodeVersion++;
         }
 
         if (Instance != null)
@@ -86,6 +116,12 @@ public class IslandManager : MonoBehaviour
                         Destroy(entry.sr.gameObject);
                     }
                     Instance.resourceNodeRenderers.RemoveAt(i);
+                    if (Instance.nodeSectors.TryGetValue(SectorKey(entry.pos), out var sector))
+                    {
+                        sector.entries.Remove(entry);
+                        if (sector.entries.Count == 0) Instance.nodeSectors.Remove(SectorKey(entry.pos));
+                    }
+                    if (entry.type == ResourceType.Wheat) Instance.wheatNodes.Remove((entry.pos, entry.sr));
                 }
             }
         }
@@ -111,8 +147,27 @@ public class IslandManager : MonoBehaviour
     private static readonly HashSet<Vector2> shallowWaterCells = new HashSet<Vector2>();
     // Inland features belong to the island for ownership and ship navigation.
     private static readonly HashSet<Vector2Int> lakes = new HashSet<Vector2Int>();
-    public static bool IsTerrainBlocked(Vector2Int cell) => lakes.Contains(cell);
-    public static bool IsLake(Vector2 pos) => lakes.Contains(new Vector2Int(Mathf.RoundToInt(pos.x), Mathf.RoundToInt(pos.y)));
+    // Frozen after generation. Bit 0 = island (including lake), bit 1 = lake.
+    // Piers stay dynamic and are checked by BuildingManager on each query.
+    private static byte[] terrainFlags;
+    private static int terrainStride;
+    private static int TerrainIndex(Vector2Int cell)
+    {
+        int x = cell.x + terrainStride / 2, y = cell.y + terrainStride / 2;
+        return (uint)x < terrainStride && (uint)y < terrainStride ? y * terrainStride + x : -1;
+    }
+
+    internal static bool WalkableGround(Vector2Int cell)
+    {
+        int index = TerrainIndex(cell);
+        return index >= 0 ? terrainFlags[index] == 1 : allLandCells.Contains(cell) && !lakes.Contains(cell);
+    }
+    public static bool IsTerrainBlocked(Vector2Int cell)
+    {
+        int index = TerrainIndex(cell);
+        return index >= 0 ? (terrainFlags[index] & 2) != 0 : lakes.Contains(cell);
+    }
+    public static bool IsLake(Vector2 pos) => IsTerrainBlocked(Vector2Int.RoundToInt(pos));
 
 
     private readonly List<Texture2D> coastMaps = new List<Texture2D>();
@@ -130,7 +185,9 @@ public class IslandManager : MonoBehaviour
 
     public static bool IsLand(Vector2 pos)
     {
-        return allLandCells.Contains(new Vector2(Mathf.Round(pos.x), Mathf.Round(pos.y)));
+        var cell = Vector2Int.RoundToInt(pos);
+        int index = TerrainIndex(cell);
+        return index >= 0 ? (terrainFlags[index] & 1) != 0 : allLandCells.Contains(cell);
     }
 
     public static bool IsShallowWater(Vector2 pos)
@@ -184,12 +241,17 @@ public class IslandManager : MonoBehaviour
         ApplyLobbySettings();
 
         allLandCells.Clear();
+        terrainStride = 0;
+        terrainFlags = null;
         lakes.Clear();
         shallowWaterCells.Clear();
         resourceNodes.Clear();
         removedResourceNodes.Clear();
         hiddenResourceNodes.Clear();
         resourceNodeRenderers.Clear();
+        nodeSectors.Clear();
+        wheatNodes.Clear();
+        FogProjector.CellDiscovered += RevealSector;
         cellToIslandIndex.Clear();
     }
 
@@ -240,14 +302,26 @@ public class IslandManager : MonoBehaviour
         bool icons = (Player_UI.Instance && Player_UI.Instance.IsSubMenuOpen) ||
                      (PlacementManager.Instance && PlacementManager.Instance.IsPlacing);
         if (icons == showingIcons && Time.unscaledTime < nextFogCheckTime) return;
-        bool refresh = showingIcons != icons || exploredVersion != FogProjector.ExplorationVersion;
+        bool refreshAll = showingIcons != icons || exploredVersion < 0 || exploredVersion > FogProjector.ExplorationVersion;
         exploredVersion = FogProjector.ExplorationVersion;
         showingIcons = icons;
         nextFogCheckTime = Time.unscaledTime + 0.25f;
 
-        for (int i = 0; i < resourceNodeRenderers.Count; i++)
+        foreach (var sector in nodeSectors.Values)
         {
-            var entry = resourceNodeRenderers[i];
+            bool refresh = refreshAll || sector.dirty;
+            sector.dirty = false;
+            if (!refresh && (icons || !sector.animals)) continue;
+            UpdateSector(sector, refresh, icons);
+        }
+    }
+
+    private void UpdateSector(NodeSector sector, bool refresh, bool icons)
+    {
+        for (int i = 0; i < sector.entries.Count; i++)
+        {
+            var entry = sector.entries[i];
+            if (!refresh && entry.type != ResourceType.Animal) continue;
             if (entry.sr == null) continue;
             if (hiddenResourceNodes.Contains(entry.pos))
             {
@@ -356,9 +430,14 @@ public class IslandManager : MonoBehaviour
         }
 
         // Shallow water ring around every land cell
+        terrainStride = Mathf.Clamp(Mathf.CeilToInt(gridSize) + 1, 1, 1601);
+        terrainFlags = new byte[terrainStride * terrainStride];
         Vector2Int[] cardDirs = { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
         foreach (Vector2 landCell in allLandCells)
         {
+            var integerCell = Vector2Int.RoundToInt(landCell);
+            int index = TerrainIndex(integerCell);
+            if (index >= 0 && landCell.Equals((Vector2)integerCell)) terrainFlags[index] = 1;
             for (int d = 0; d < 4; d++)
             {
                 Vector2 neighbor = new Vector2(landCell.x + cardDirs[d].x, landCell.y + cardDirs[d].y);
@@ -369,11 +448,17 @@ public class IslandManager : MonoBehaviour
             }
         }
 
+        foreach (var lake in lakes)
+        {
+            int index = TerrainIndex(lake);
+            if (index >= 0) terrainFlags[index] |= 2;
+        }
         IsGenerated = true;
     }
 
     private void OnDestroy()
     {
+        FogProjector.CellDiscovered -= RevealSector;
         for (int i = 0; i < coastMaps.Count; i++) if (coastMaps[i] != null) Destroy(coastMaps[i]);
         for (int i = 0; i < runtimeMaterials.Count; i++) if (runtimeMaterials[i] != null) Destroy(runtimeMaterials[i]);
         foreach (var canopy in canopies)
@@ -391,8 +476,7 @@ public class IslandManager : MonoBehaviour
     // The integer tie breakers keep equal scores stable across multiplayer clients.
     private void CreateIsland(Vector2 startPos, IslandType type, int islandIdx, int shape, int extent)
     {
-        int count = type == IslandType.Plains ? blocksPerIsland :
-            Mathf.RoundToInt(blocksPerIsland * Random.Range(.74f, 1.24f));
+        int count = blocksPerIsland;
         float radius = Mathf.Sqrt(count / Mathf.PI);
         float angle = Random.Range(0f, 2f * Mathf.PI);
         Vector2 axis = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
@@ -433,71 +517,115 @@ public class IslandManager : MonoBehaviour
             frontier.Add((p.sqrMagnitude <= 25 ? -1f : score, x, y));
         }
 
-        Offer(0, 0);
-        while (occupiedCells.Count < count && frontier.Count > 0)
+        void GrowTo(int target)
         {
-            var next = frontier.Min;
-            frontier.Remove(next);
-            int x = next.x, y = next.y;
-            occupiedCells.Add(startPos + new Vector2(x, y));
-            Offer(x-1, y);
-            Offer(x+1, y);
-            Offer(x, y-1);
-            Offer(x, y+1);
+            while (occupiedCells.Count < target && frontier.Count > 0)
+            {
+                var next = frontier.Min;
+                frontier.Remove(next);
+                int x = next.x, y = next.y;
+                occupiedCells.Add(startPos + new Vector2(x, y));
+                Offer(x-1, y);
+                Offer(x+1, y);
+                Offer(x, y-1);
+                Offer(x, y+1);
+            }
         }
 
-        HashSet<Vector2Int> islandGridSet = new HashSet<Vector2Int>(occupiedCells.Count);
+        Offer(0, 0);
+        GrowTo(count);
+        var islandGridSet = new HashSet<Vector2Int>();
+        foreach (var cell in occupiedCells) islandGridSet.Add(Vector2Int.RoundToInt(cell));
+
+        // The lake is inside the original footprint. Continue the same connected
+        // coastline growth until every water cell has been compensated by dry land.
+        var lake = CreateLakes(Vector2Int.RoundToInt(startPos), type, islandGridSet, VisualSeed);
+        GrowTo(count + lake.Count);
+        // Never sacrifice playable land if an unusually small generation bound is exhausted.
+        if (occupiedCells.Count != count + lake.Count)
+        {
+            lake.Clear();
+            occupiedCells.RemoveWhere(cell => !islandGridSet.Contains(Vector2Int.RoundToInt(cell)));
+        }
+        foreach (var cell in lake) lakes.Add(cell);
+
         foreach (Vector2 cell in occupiedCells)
         {
             allLandCells.Add(cell);
-            Vector2Int g = new Vector2Int(Mathf.RoundToInt(cell.x), Mathf.RoundToInt(cell.y));
+            Vector2Int g = Vector2Int.RoundToInt(cell);
             islandGridSet.Add(g);
-            if (!cellToIslandIndex.ContainsKey(g))
-                cellToIslandIndex[g] = islandIdx;
+            if (!cellToIslandIndex.ContainsKey(g)) cellToIslandIndex[g] = islandIdx;
         }
         islandCellSets.Add(islandGridSet);
-
-        TryAddLake(Vector2Int.RoundToInt(startPos), type, islandGridSet);
         DistributeResources(occupiedCells, type, islandIdx, startPos);
-
         RenderIsland(startPos, type, islandIdx, islandGridSet);
     }
 
-    private static void TryAddLake(Vector2Int origin, IslandType biome, HashSet<Vector2Int> land)
+    private static HashSet<Vector2Int> CreateLakes(Vector2Int origin, IslandType biome, HashSet<Vector2Int> land, int seed)
     {
-        // A separate stream keeps decorative changes out of the multiplayer map RNG.
-        var rng = new System.Random(unchecked(origin.x * 73856093 ^ origin.y * 19349663));
-        bool home = biome == IslandType.Plains;
-        // Preserve the random sequence for lakes on existing map seeds.
-        if (!home) rng.Next();
-        if (!home && rng.Next(100) >= (biome == IslandType.Desert ? 25 : 70)) return;
-        int radius = home ? 3 : rng.Next(2, 5);
+        var rng = new System.Random(unchecked(seed * 83492791 ^ origin.x * 73856093 ^ origin.y * 19349663));
+        var result = new HashSet<Vector2Int>();
+        int roll = rng.Next(100);
+        int chance = biome == IslandType.Desert ? 25 : biome == IslandType.Plains ? 85 : 70;
+        int count = roll >= chance ? 0 : roll < chance / 4 ? 2 : 1;
+        for (int i = 0; i < count; i++) TryPlaceLake(origin, land, result, rng);
+        return result;
+    }
 
-        // A clear ring around the lake preserves a path around it on all sides.
-        int margin = radius + 1;
-        for (int attempt = 0; attempt < 160; attempt++)
+    private static void TryPlaceLake(Vector2Int origin, HashSet<Vector2Int> land, HashSet<Vector2Int> result, System.Random rng)
+    {
+        int radius = rng.Next(2, 6);
+        float aspect = .62f + (float)rng.NextDouble() * .75f;
+        float angle = (float)rng.NextDouble() * 2f * Mathf.PI;
+        float phase = (float)rng.NextDouble() * 2f * Mathf.PI;
+        var axis = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+        var normal = new Vector2(-axis.y, axis.x);
+        var shape = new HashSet<Vector2Int>();
+        int extent = Mathf.CeilToInt(radius * Mathf.Max(1f, aspect) * 1.35f);
+        for (int y = -extent; y <= extent; y++)
+        for (int x = -extent; x <= extent; x++)
         {
-            var center = origin + new Vector2Int(rng.Next(-21, 22), rng.Next(-21, 22));
-            if ((center - origin).sqrMagnitude < (6 + radius)*(6 + radius)) continue;
+            var p = new Vector2(x, y);
+            float u = Vector2.Dot(p, axis), v = Vector2.Dot(p, normal) / aspect;
+            float t = Mathf.Atan2(v, u);
+            float edge = radius * (1f + .19f * Mathf.Cos(3f*t + phase) + .13f * Mathf.Sin(2f*t - phase));
+            if (u*u + v*v <= edge*edge) shape.Add(new Vector2Int(x, y));
+        }
+        // Keep only the four-connected water body, never isolated water pixels.
+        var queue = new Queue<Vector2Int>();
+        var connected = new HashSet<Vector2Int> { Vector2Int.zero };
+        queue.Enqueue(Vector2Int.zero);
+        var dirs = new[] { Vector2Int.up, Vector2Int.down, Vector2Int.left, Vector2Int.right };
+        while (queue.Count > 0)
+        {
+            var cell = queue.Dequeue();
+            foreach (var dir in dirs)
+                if (shape.Contains(cell + dir) && connected.Add(cell + dir)) queue.Enqueue(cell + dir);
+        }
+        // Leave an uninterrupted dry bank and the starting warehouse clearance.
+        var candidates = new List<Vector2Int>(land);
+        candidates.Sort((a,b) => a.x != b.x ? a.x.CompareTo(b.x) : a.y.CompareTo(b.y));
+        for (int i = candidates.Count - 1; i >= 0; i--)
+        {
+            int pick = rng.Next(i + 1);
+            (candidates[i], candidates[pick]) = (candidates[pick], candidates[i]);
+            var center = candidates[i];
+            if ((center-origin).sqrMagnitude < 64) continue;
             bool clear = true;
-            for (int y = -margin; y <= margin && clear; y++)
-            for (int x = -margin; x <= margin; x++)
+            foreach (var offset in connected)
             {
-                var cell = center + new Vector2Int(x, y);
-                if (!land.Contains(cell) || lakes.Contains(cell)) { clear = false; break; }
+                var cell = center + offset;
+                if ((cell-origin).sqrMagnitude <= 36) { clear = false; break; }
+                for (int y = -1; y <= 1 && clear; y++)
+                for (int x = -1; x <= 1; x++)
+                {
+                    var bank = cell + new Vector2Int(x,y);
+                    if (!land.Contains(bank) || result.Contains(bank)) { clear = false; break; }
+                }
+                if (!clear) break;
             }
             if (!clear) continue;
-
-            int turns = rng.Next(4);
-            for (int y = -radius; y <= radius; y++)
-            for (int x = -radius; x <= radius; x++)
-            {
-                float v = (y + .14f*x*x) * 1.28f;
-                if (x*x + v*v > radius*radius + 1) continue;
-                var offset = new Vector2Int(x, y);
-                for (int t = 0; t < turns; t++) offset = new Vector2Int(-offset.y, offset.x);
-                lakes.Add(center + offset);
-            }
+            foreach (var offset in connected) result.Add(center + offset);
             return;
         }
     }
@@ -836,6 +964,15 @@ public class IslandManager : MonoBehaviour
         sr.sortingOrder = 11;
         sr.enabled = false;
         resourceNodeRenderers.Add((pos, sr, type));
+        var key = SectorKey(pos);
+        if (!nodeSectors.TryGetValue(key, out var sector))
+        {
+            sector = new NodeSector { center = (Vector2)(key * 16) + Vector2.one * 8 };
+            nodeSectors.Add(key, sector);
+        }
+        sector.entries.Add((pos, sr, type));
+        sector.animals |= type == ResourceType.Animal;
+        if (type == ResourceType.Wheat) wheatNodes.Add((pos, sr));
         exploredVersion = -1;
     }
 

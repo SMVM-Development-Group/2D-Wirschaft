@@ -171,6 +171,7 @@ public class Villager : MonoBehaviour
 
     private void Awake()
     {
+        IslesView.Track(this);
         spriteRenderer = GetComponentInChildren<SpriteRenderer>();
         if (spriteRenderer != null) spriteRenderer.sortingOrder = 20;
     }
@@ -206,6 +207,7 @@ public class Villager : MonoBehaviour
 
     private void OnDestroy()
     {
+        IslesView.Forget(this);
         if (!dead) CleanupAllAssignments();
     }
 

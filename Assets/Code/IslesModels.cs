@@ -30,7 +30,7 @@ public sealed partial class IslesView
             var key=obj.transform;
             if(!previews.TryGetValue(key,out var proxy)||proxy.id!=id||proxy.w!=w||proxy.d!=d){
                 proxy?.Dispose();
-                var asset=Resources.Load<GameObject>(Folder+id);
+                var asset=Asset(id);
                 if(!asset)return;
                 previews[key]=proxy=new Proxy(this,asset,key,id,w,d,null,null);
             }
@@ -44,19 +44,38 @@ public sealed partial class IslesView
     void Refresh(Vector2 center,IslandManager im,float night){
         darkness=night;
         seen.Clear();lights.Clear();
-        bool Near(Vector2 p)=>Mathf.Abs(center.x-p.x)<reach&&Mathf.Abs(center.y-p.y)<reach;
+        smallUnits.Clear();iconNodes.Clear();assigned.Clear();
+        int nodeCount=0;
+        batchesDirty|=nodeVersion!=im.NodeVersion||batchLayout!=layoutHash;
+        batchLayout=layoutHash;
+        nodeVersion=im.NodeVersion;
+        bool Near(Vector2 p,float margin=12f)=>OnScreen(p,margin,8f);
         void Show(Component owner,string id,int w=1,int d=1,UnitSpriteAnimation unit=null,BuildingInstance site=null){
-            if(!owner||id==null||!Near(owner.transform.position)||!seen.Add(owner))return;
+            if(!owner||id==null||!Near(owner.transform.position,id.EndsWith("Ship")?Mathf.Max(12f,Mathf.Max(w,d)*2+2):12f)||!seen.Add(owner))return;
+            if(unit!=null&&!site&&UseSprite(owner)){
+                smallUnits.Add((owner,unit,id,null));
+                seen.Remove(owner);
+                return;
+            }
             if(proxies.TryGetValue(owner,out var old)){
                 if(old.id==id&&ReferenceEquals(old.site,site)&&old.w==w&&old.d==d&&old.SameAnimation(unit))return;
                 old.Dispose();proxies.Remove(owner);
             }
-            var asset=Resources.Load<GameObject>(Folder+id);
+            if(unit!=null&&(owner is Soldier soldier?SoldierVisible(soldier):unit.Visible)&&Application.isPlaying&&!Application.isBatchMode){
+                smallUnits.Add((owner,unit,id,site));
+                return;
+            }
+            var asset=Asset(id);
             if(asset)proxies[owner]=new Proxy(this,asset,owner,id,w,d,unit,site);
         }
         foreach(var b in BuildingInstance.AllBuildings){
-            if(!b||!b.data||!Near(b.transform.position)||(!b.isLocal&&!FogProjector.IsVisible(b.transform.position)))continue;
-            Show(b,Model(b.data),b.FootprintWidth,b.FootprintHeight);
+            if(!b||!b.data||!Near(b.transform.position,b.data.placementRule==PlacementRule.Ship?Mathf.Max(12f,Mathf.Max(b.FootprintWidth,b.FootprintHeight)*2+2):12f)||(!b.isLocal&&!RenderVisible(b.transform.position)))continue;
+            string model=Model(b.data);
+            if(model==null&&b.data.placementRule==PlacementRule.Ship){
+                var ship=b.GetComponent<Ship>();
+                if(ship)model=ship.shipLevel>=3?"LargeShip":ship.shipLevel==2?"MediumShip":"SmallShip";
+            }
+            Show(b,model,b.FootprintWidth,b.FootprintHeight);
             if(b.IsConstructed()&&!b.data.shipData&&night>.05f&&b.data.placementRule!=PlacementRule.Pier){
                 var front=Quaternion.Euler(0,-b.transform.eulerAngles.z,0)*Vector3.back;
                 float depth=Mathf.Abs(front.x)>.5f?b.FootprintWidth:b.FootprintHeight;
@@ -64,44 +83,56 @@ public sealed partial class IslesView
             }
         }
         nextWheat.Clear();
-        foreach(var node in im.Nodes){
-            if(node.type==ResourceType.Wheat){
-                if(node.sr&&node.sr.enabled&&!BuildingManager.IsOccupied(node.pos)){
-                    var cell=Vector2Int.RoundToInt(node.pos);
-                    if((cell-origin).x>=0&&(cell-origin).y>=0&&(cell-origin).x<=radius*2&&(cell-origin).y<=radius*2)nextWheat.Add(cell);
+        foreach(var crop in im.wheatNodes){
+            if(!crop.sr||!crop.sr.enabled||BuildingManager.IsOccupied(crop.pos))continue;
+            var cell=Vector2Int.RoundToInt(crop.pos);
+            if((uint)(cell.x-origin.x)<=radius*2&&(uint)(cell.y-origin.y)<=radius*2)nextWheat.Add(cell);
+        }
+        foreach(var sector in im.nodeSectors.Values){
+            // The half-diagonal of a 16x16 bucket is <12. Keep the 12-unit
+            // prefetch margin in addition to this bound, even during orbit.
+            if(!OnScreen(sector.center,24f,8f))continue;
+            foreach(var node in sector.entries){
+                if(buildIconsActive&&Near(node.pos))iconNodes.Add(node);
+                if(node.type==ResourceType.Wheat)continue;
+                if(node.type==ResourceType.None||!Near(node.pos)||!node.sr||!node.sr.enabled||BuildingManager.IsOccupied(node.pos))continue;
+                if(!distantNodes&&proxies.ContainsKey(node.sr)){seen.Add(node.sr);continue;}
+                if(buildIconsActive)continue;
+                if(!distantNodes&&(!Application.isPlaying||Application.isBatchMode)){
+                    ShowNode(node.sr,node.pos,node.type);seen.Add(node.sr);
+                }else{
+                    if(nodeCount==smallNodes.Count){
+                        smallNodes.Add((node.sr,node.pos,node.type));
+                        batchesDirty=true;
+                    }else if(smallNodes[nodeCount].owner!=node.sr){
+                        smallNodes[nodeCount]=(node.sr,node.pos,node.type);
+                        batchesDirty=true;
+                    }
+                    nodeCount++;
                 }
-                continue;
-            }
-            if(!node.sr||!node.sr.enabled||node.type==ResourceType.None||!Near(node.pos)||BuildingManager.IsOccupied(node.pos))continue;
-            string id=deposits[(int)node.type];
-            float cluster=Mathf.PerlinNoise(node.pos.x*.32f+13,node.pos.y*.32f+35);
-            if(node.type==ResourceType.Wood&&cluster>.54f)id="Nadelbaum";
-            Show(node.sr,id);
-            if(proxies.TryGetValue(node.sr,out var deposit)){
-                var cell=Vector2Int.RoundToInt(node.pos);
-                bool tree=node.type==ResourceType.Wood||node.type==ResourceType.Fruit;
-                float jitter=Mathf.Repeat(cell.x*.75487766f+cell.y*.5698403f,1);
-                float size=tree?1.06f+jitter*.5f:.78f+.37f*jitter;
-                deposit.root.transform.localScale=Vector3.one*size;
-                deposit.root.transform.localRotation=Quaternion.Euler(0,jitter*360,0);
-                deposit.scatter=new Vector2(jitter-.5f,Mathf.Repeat(jitter*7,1)-.5f)*.42f;
             }
         }
+        if(nodeCount<smallNodes.Count){
+            smallNodes.RemoveRange(nodeCount,smallNodes.Count-nodeCount);
+            batchesDirty=true;
+        }
         UpdateWheat(im.VisualSeed);
-        var assigned=new HashSet<BuildingInstance>();
         foreach(var v in villagers){
-            if(!v||v.IsOnShip()||(!v.isLocal&&!FogProjector.IsVisible(v.transform.position)))continue;
+            if(!v||!v.gameObject.activeInHierarchy||!Near(v.transform.position)||v.IsOnShip()||(!v.isLocal&&!RenderVisible(v.transform.position)))continue;
             var a=v.Visual;
             var site=v.AssignedBuilding;
-            if(site&&v.IsAtWorkplace&&site.IsCurrentlyWorkTime()&&!site.IsProductionPaused&&site.IsConstructed()&&Model(site.data) is string name&&!site.data.shipData&&assigned.Add(site))
+            if(!distantUnits&&site&&v.IsAtWorkplace&&site.IsCurrentlyWorkTime()&&!site.IsProductionPaused&&site.IsConstructed()&&Model(site.data) is string name&&!site.data.shipData&&assigned.Add(site))
                 Show(v,"Job_"+name,site.FootprintWidth,site.FootprintHeight,a,site);
             else if(a!=null&&a.Visible)Show(v,a.Model,1,1,a);
         }
         // ActiveSoldiers drops a soldier at the start of Death, before the rig has finished.
-        foreach(var s in soldiers)
-            if(s&&!s.isEmbarked&&s.Visual!=null&&s.Visual.Visible&&(s.IsOwnedByLocalPlayer||FogProjector.IsVisible(s.transform.position)))Show(s,s.Visual.Model,1,1,s.Visual);
+        RankSoldiers();
+        foreach(var entry in soldierRanks){
+            var s=entry.unit;
+            Show(s,s.Visual.Model,1,1,s.Visual);
+        }
         foreach(var pier in BuildingManager.Piers)
-            if(pier&&FogProjector.IsExplored(pier.transform.position)&&!pier.GetComponent<BuildingInstance>())Show(pier,"Steg");
+            if(pier&&Near(pier.transform.position)&&FogProjector.IsExplored(pier.transform.position)&&!pier.GetComponent<BuildingInstance>())Show(pier,"Steg");
         stale.Clear();
         foreach(var p in proxies)if(!p.Key||!seen.Contains(p.Key))stale.Add(p.Key);
         foreach(var key in stale){proxies[key].Dispose();proxies.Remove(key);}
@@ -128,8 +159,8 @@ public sealed partial class IslesView
         var map=Resources.Load<Texture2D>(Folder+"Maps/"+key+"_Albedo");
         if(map){
             m.mainTexture=map;
-            var bump=Resources.Load<Texture2D>(Folder+"Maps/"+key+"_Normal");
-            if(bump&&mode>1){m.SetTexture("_BumpMap",bump);m.EnableKeyword("_NORMALMAP");}
+            var bump=mode>1?Resources.Load<Texture2D>(Folder+"Maps/"+key+"_Normal"):null;
+            if(bump){m.SetTexture("_BumpMap",bump);m.EnableKeyword("_NORMALMAP");}
         }else{
             m.color=original.HasProperty("_Color")?original.color:Color.white;
             string fabric=key.StartsWith("Serge")?"02 Twill":key.StartsWith("Leather")?"03 Tanned hide":key.StartsWith("Canvas")?"01 Sailcloth":key.StartsWith("Alloy")?"04 Forged steel":null;
@@ -272,10 +303,12 @@ public sealed partial class IslesView
                 }
                 r.sharedMaterials=mats;
             }
-            float span=Mathf.Max(.001f,bounds.size.x,bounds.size.z);
+            float span=Mathf.Max(.001f,Mathf.Max(bounds.size.x,bounds.size.z));
             float houseFill=(w==1&&d==1&&id!="Steg")?1.04f:.97f;
             float scale=boat?Mathf.Max(w,d)*1.12f/span:house?Mathf.Min((rotated?d:w)/Mathf.Max(.01f,bounds.size.x),(rotated?w:d)/Mathf.Max(.01f,bounds.size.z))*houseFill:
                 unit!=null?UnitTargetHeight(id)/Mathf.Max(.01f,bounds.size.y):.94f/span;
+            // The small residence should read as a modest cottage, not a town hall.
+            if(house && id=="Kleines_Haus")scale*=.68f;
             Vector3 offset=new Vector3(bounds.center.x,bounds.min.y,bounds.center.z);
             if(unit!=null&&!site){
                 // Weapons and backpacks skew the bounding box. The belt lies on the rig's axis.
@@ -757,16 +790,33 @@ public sealed partial class IslesView
                 ApplyWeaponAppearance(v,rebuildGear:true);
             }
         }
+        int staticLayout;
+        bool placed;
+        float windowNight=-1;
+        public void TickVisible(IslesView v){
+            Vector2 anchor=site?site.transform.position:owner.transform.position;
+            float radius=boat?Mathf.Max(w,d)*2+2:house||site?Mathf.Max(w,d)+2:2;
+            if(!v.OnScreen(anchor,radius,house||site?8:5)){
+                if(root.activeSelf)root.SetActive(false);
+                previousPos=anchor;
+                return;
+            }
+            Tick(v);
+        }
         public void Tick(IslesView v){
             bool hideForBuildIcons=v.buildIconsActive&&owner is SpriteRenderer;
             if(hideForBuildIcons||!owner.gameObject.activeInHierarchy||owner is SpriteRenderer {enabled:false}||owner is Soldier {isEmbarked:true}||
-               (building&&!building.isLocal||owner is Soldier enemy&&!enemy.IsOwnedByLocalPlayer||owner is Villager remote&&!remote.isLocal)&&!FogProjector.IsVisible(owner.transform.position)||
+               (building&&!building.isLocal||owner is Soldier enemy&&!enemy.IsOwnedByLocalPlayer||owner is Villager remote&&!remote.isLocal)&&!v.RenderVisible(owner.transform.position)||
                owner is Villager vCheck&&vCheck.IsOnShip()||
-               unit!=null&&!site&&!unit.Visible||!ReferenceEquals(site,null)&&!site){
+               unit!=null&&!site&&!(soldier?v.SoldierVisible(soldier):unit.Visible)||!ReferenceEquals(site,null)&&!site){
                 if(root.activeSelf)root.SetActive(false);
                 return;
             }
             if(!root.activeSelf)root.SetActive(true);
+            if(owner is SpriteRenderer){
+                if(placed&&staticLayout==v.layoutHash)return;
+                staticLayout=v.layoutHash;placed=true;
+            }
             Vector2 pos=site?site.transform.position:(Vector2)owner.transform.position+scatter;
             if(owner is Transform){
                 if(!PlacementManager.Instance)return;
@@ -796,7 +846,7 @@ public sealed partial class IslesView
             }
             if(ring){
                 bool alive=unit.ActionName!="Death";
-                ring.gameObject.SetActive(alive);
+                if(ring.gameObject.activeSelf!=alive)ring.gameObject.SetActive(alive);
                 if(alive){
                     float pulse=soldier&&soldier.IsSelected?1f+.06f*Mathf.Sin(Time.time*5.2f):1f;
                     float diameter=(soldier&&soldier.IsSelected?.68f:.42f)*pulse;
@@ -826,14 +876,18 @@ public sealed partial class IslesView
             if(baseBlock){
                 baseBlock.localPosition=Vector3.down*(floor+.18f)*.5f;
                 float x=angle%180==0?w:d,z=angle%180==0?d:w;
-                baseBlock.localScale=new Vector3(x*.94f/baseSize.x,(floor+.18f)/baseSize.y,z*.94f/baseSize.z);
+                float foundationFill=id=="Kleines_Haus"?.74f:.94f;
+                baseBlock.localScale=new Vector3(x*foundationFill/baseSize.x,(floor+.18f)/baseSize.y,z*foundationFill/baseSize.z);
             }
             if(!(owner is Transform))ApplyHitFlash(v);
             if(windows.Count>0&&building&&!hadFlash){
                 float n=building.IsConstructed()?v.darkness:0;
-                block.Clear();
-                block.SetColor("_EmissionColor",new Color(2,.8f,.14f)*Mathf.SmoothStep(0,1,Mathf.Clamp01(3*n-.2f-Mathf.Repeat(pos.x*.29f,.6f))));
-                foreach(var window in windows)window.renderer.SetPropertyBlock(block,window.index);
+                if(n!=windowNight){
+                    windowNight=n;
+                    block.Clear();
+                    block.SetColor("_EmissionColor",new Color(2,.8f,.14f)*Mathf.SmoothStep(0,1,Mathf.Clamp01(3*n-.2f-Mathf.Repeat(pos.x*.29f,.6f))));
+                    foreach(var window in windows)window.renderer.SetPropertyBlock(block,window.index);
+                }
             }
             if(!first||owner is SpriteRenderer&&finished)return;
             AnimationClip clip=first;

@@ -111,7 +111,7 @@ public class Player_UI : MonoBehaviour
     private class BuildCardEntry
     {
         public BuildingData data;
-        public Button btn;
+        public Button btn, autoBtn;
         public readonly List<(string resId, int cost, TextMeshProUGUI txt)> costBadges = new List<(string, int, TextMeshProUGUI)>();
     }
 
@@ -198,6 +198,7 @@ public class Player_UI : MonoBehaviour
         if (Instance == null)
         {
             Instance = this;
+            FogProjector.CellDiscovered += DiscoverMinimapCell;
         }
         else
         {
@@ -213,6 +214,7 @@ public class Player_UI : MonoBehaviour
     private void OnDestroy()
     {
         if (minimapTex != null) Destroy(minimapTex);
+        FogProjector.CellDiscovered -= DiscoverMinimapCell;
         if (Instance == this) Instance = null;
     }
 
@@ -452,7 +454,7 @@ public class Player_UI : MonoBehaviour
         EnsureResourceKey("weizen", "Weizen", 25, 999);
         EnsureResourceKey("fleisch", "Fleisch", 10, 999);
         EnsureResourceKey("wüstenfrucht", "Frucht", 10, 999);
-        EnsureResourceKey("bevolkerung", "Bewohner", 0, 20);
+        EnsureResourceKey("bevolkerung", "Bewohner", 0, 0);
         EnsureResourceKey("dorfbewohner", "Freie Bürger", 0, 999);
         EnsureResourceKey("arbeiter", "Bauarbeiter", 0, 999);
         EnsureResourceKey("soldaten", "Soldaten", 0, 10);
@@ -620,19 +622,15 @@ public class Player_UI : MonoBehaviour
     }
 
     public int GetResource(string id) => !string.IsNullOrEmpty(id) && values.TryGetValue(id, out int v) ? v : 0;
-    public int GetMaxResource(string id) => !string.IsNullOrEmpty(id) && maxValues.TryGetValue(id, out int v) ? v : 999;
-    public int GetMaxPopulation() => GetMaxResource("bevolkerung");
+    public int GetMaxResource(string id) => id == "bevolkerung" ? GetMaxPopulation() :
+        !string.IsNullOrEmpty(id) && maxValues.TryGetValue(id, out int v) ? v : 999;
+    public int GetMaxPopulation() => VillagerManager.Instance != null ? VillagerManager.Instance.GetTotalLocalBeds() : 0;
 
     public void SetMaxResource(string id, int max)
     {
         if (string.IsNullOrEmpty(id)) return;
         maxValues[id] = Mathf.Max(1, max);
         UpdateSlotDisplay(id);
-    }
-
-    public void AddMaxPopulation(int delta)
-    {
-        SetMaxResource("bevolkerung", Mathf.Max(5, GetMaxPopulation() + delta));
     }
 
     public Sprite GetIcon(string id)
@@ -940,7 +938,8 @@ public class Player_UI : MonoBehaviour
         // Update Population sub-label with free workers/beds
         if (rateTexts.TryGetValue("bevolkerung", out TextMeshProUGUI popSub) && popSub != null && VillagerManager.Instance != null)
         {
-            int beds = VillagerManager.Instance.GetTotalLocalBeds();
+            UpdateSlotDisplay("bevolkerung");
+            int beds = GetMaxPopulation();
             popSub.text = $"Betten: {beds}";
             popSub.color = beds < GetResource("bevolkerung") ? UITheme.TextNegative : UITheme.TextSecondary;
         }
@@ -1291,7 +1290,7 @@ public class Player_UI : MonoBehaviour
         subMenuGridContent.sizeDelta = Vector2.zero;
 
         GridLayoutGroup glg = subMenuGridContent.gameObject.AddComponent<GridLayoutGroup>();
-        glg.cellSize = new Vector2(184f, 174f);
+        glg.cellSize = new Vector2(184f, 224f);
         glg.spacing = new Vector2(12f, 12f);
         glg.padding = new RectOffset(14, 14, 12, 12);
         glg.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
@@ -1417,7 +1416,10 @@ public class Player_UI : MonoBehaviour
         RectTransform costRow = UITheme.CreateRect("CostRow", cardBtn.transform);
         costRow.gameObject.AddComponent<LayoutElement>().preferredHeight = 28f;
 
-        BuildCardEntry entry = new BuildCardEntry { data = d, btn = cardBtn };
+        Button autoBtn = UITheme.CreateButton(cardBtn.transform, "Auto", "AUTO", UITheme.ButtonGold,
+            UITheme.BorderGold, 14f, () => PlacementManager.Instance?.TryAutoBuild(d));
+        autoBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 38f;
+        BuildCardEntry entry = new BuildCardEntry { data = d, btn = cardBtn, autoBtn = autoBtn };
         PopulateCostIconRow(costRow, d, entry.costBadges);
         visibleBuildCards.Add(entry);
     }
@@ -1498,6 +1500,11 @@ public class Player_UI : MonoBehaviour
             if (entry.btn == null || entry.data == null) continue;
             bool afford = ResourceManager.Instance.CanAfford(entry.data.woodCost, entry.data.stoneCost, entry.data.ironCost, entry.data.goldCost);
             UITheme.SetButtonBaseColor(entry.btn, afford ? UITheme.CardBg : UITheme.ButtonDisabled);
+            if (entry.autoBtn != null)
+            {
+                entry.autoBtn.interactable = afford;
+                UITheme.SetButtonBaseColor(entry.autoBtn, afford ? UITheme.ButtonGold : UITheme.ButtonDisabled);
+            }
             for (int i = 0; i < entry.costBadges.Count; i++)
             {
                 var badge = entry.costBadges[i];
@@ -1926,8 +1933,30 @@ public class Player_UI : MonoBehaviour
         MinimapClickHandler clickHandler = minimapRect.gameObject.AddComponent<MinimapClickHandler>();
         clickHandler.minimapRect = minimapRect;
 
-        // Compact 3D Compass tucked directly inside MinimapFrame header (ZERO overlap with BottomDock or SidePanels!)
-        if (!PointerInput.Mobile)
+        // Desktop compass in the minimap header; touch controls above the minimap.
+        if (PointerInput.Mobile)
+        {
+            RectTransform comp = UITheme.CreateRect("Mobile3DControls", frame);
+            compass3DPanel = comp.gameObject;
+            comp.anchorMin = comp.anchorMax = new Vector2(1f, 1f);
+            comp.pivot = new Vector2(1f, 0f);
+            comp.anchoredPosition = new Vector2(0f, 6f);
+            comp.sizeDelta = new Vector2(224f, 60f);
+            var group = comp.gameObject.AddComponent<HorizontalLayoutGroup>();
+            group.spacing = 4;
+            group.childForceExpandWidth = true;
+            group.childForceExpandHeight = true;
+            Button OrbitButton(string name, string label, Vector2 delta, bool reset = false)
+                => UITheme.CreateButton(comp, name, label, UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 18f,
+                    () => { if (Camera.main != null) IslesView.Orbit(Camera.main, delta, reset); });
+            OrbitButton("TurnLeft", "<", new Vector2(-180, 0));
+            txtCompass3D = OrbitButton("North", "N", Vector2.zero, true).GetComponentInChildren<TextMeshProUGUI>();
+            OrbitButton("TurnRight", ">", new Vector2(180, 0));
+            OrbitButton("TiltUp", "+", new Vector2(0, -75));
+            OrbitButton("TiltDown", "-", new Vector2(0, 75));
+            compass3DPanel.SetActive(false);
+        }
+        else
         {
             RectTransform comp = UITheme.CreateRect("Compass3DBar", frame);
             compass3DPanel = comp.gameObject;
@@ -2001,6 +2030,31 @@ public class Player_UI : MonoBehaviour
         }
     }
 
+    private readonly List<Vector3> minimapVision = new();
+    private int minimapVersion = -1;
+    private static Vector2 MinimapPoint(int x, int y, float half) =>
+        new Vector2(Mathf.Lerp(-half, half, (float)x / (MinimapRes - 1)),
+                    Mathf.Lerp(-half, half, (float)y / (MinimapRes - 1)));
+
+    private static Color32 TerrainColor(Vector2 point)
+    {
+        if (IslandManager.IsLake(point)) return new Color32(34, 112, 146, 255);
+        if (IslandManager.IsLand(point)) return new Color32(78, 126, 72, 255);
+        return new Color32(20, 48, 82, 255);
+    }
+
+    private void DiscoverMinimapCell(Vector2Int cell)
+    {
+        // Fall back to the full pass after generation, a reset or any missed notification.
+        if (terrainVersion < 0 || terrainVersion + 1 != FogProjector.ExplorationVersion ||
+            terrainHalf * 2 < MinimapRes || !IslandManager.Instance || !IslandManager.Instance.IsGenerated) return;
+        terrainVersion++;
+        int x = Mathf.RoundToInt(Mathf.InverseLerp(-terrainHalf, terrainHalf, cell.x) * (MinimapRes - 1));
+        int y = Mathf.RoundToInt(Mathf.InverseLerp(-terrainHalf, terrainHalf, cell.y) * (MinimapRes - 1));
+        var point = MinimapPoint(x, y, terrainHalf);
+        if (Vector2Int.RoundToInt(point) == cell) minimapTerrain[y * MinimapRes + x] = TerrainColor(point);
+    }
+
     private void UpdateMinimapTexture()
     {
         if (minimapTex == null || minimapPixels == null) return;
@@ -2016,26 +2070,12 @@ public class Player_UI : MonoBehaviour
             for (int y = 0; y < MinimapRes; y++)
             for (int x = 0; x < MinimapRes; x++)
             {
-                var point = new Vector2(Mathf.Lerp(-half, half, (float)x / (MinimapRes - 1)),
-                    Mathf.Lerp(-half, half, (float)y / (MinimapRes - 1)));
-                if (!FogProjector.IsExplored(point))
-                {
-                    minimapTerrain[y * MinimapRes + x] = new Color32(13, 19, 29, 255);
-                }
-                else if (IslandManager.IsLake(point))
-                {
-                    minimapTerrain[y * MinimapRes + x] = new Color32(34, 112, 146, 255);
-                }
-                else if (IslandManager.IsLand(point))
-                {
-                    minimapTerrain[y * MinimapRes + x] = new Color32(78, 126, 72, 255);
-                }
-                else
-                {
-                    minimapTerrain[y * MinimapRes + x] = new Color32(20, 48, 82, 255);
-                }
+                var point = MinimapPoint(x, y, half);
+                minimapTerrain[y * MinimapRes + x] = FogProjector.IsExplored(point)
+                    ? TerrainColor(point) : new Color32(13, 19, 29, 255);
             }
         }
+        FogProjector.VisionChanged(minimapVision, ref minimapVersion);
         System.Array.Copy(minimapTerrain, minimapPixels, minimapTerrain.Length);
 
         // Draw Buildings (enemy buildings respect live FogProjector.IsVisible so no fog leak!)
@@ -2043,7 +2083,7 @@ public class Player_UI : MonoBehaviour
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
             if (b == null) continue;
-            if (!b.isLocal && !FogProjector.IsVisible(b.transform.position)) continue;
+            if (!b.isLocal && !FogProjector.VisibleIn(minimapVision, b.transform.position)) continue;
 
             Color c = PlayerColorUtility.GetColorForActor(b.ownerActorNumber, b.isLocal);
             int rad = (b.data != null && b.data.isWarehouseType) ? 2 : 1;
@@ -2055,7 +2095,7 @@ public class Player_UI : MonoBehaviour
         {
             Ship ship = Ship.ActiveShips[i];
             if (ship == null || ship.currentHP <= 0) continue;
-            if (!ship.isLocal && !FogProjector.IsVisible(ship.transform.position)) continue;
+            if (!ship.isLocal && !FogProjector.VisibleIn(minimapVision, ship.transform.position)) continue;
             Color sc = ship.isLocal ? new Color(0.98f, 0.86f, 0.36f) : new Color(1f, 0.38f, 0.28f);
             PlotMinimapDot(ship.transform.position, half, sc, ship.shipLevel >= 3 ? 2 : 1);
         }
@@ -2065,7 +2105,7 @@ public class Player_UI : MonoBehaviour
         {
             Soldier s = Soldier.ActiveSoldiers[i];
             if (s == null || s.IsDead || s.isEmbarked) continue;
-            if (!s.IsOwnedByLocalPlayer && !FogProjector.IsVisible(s.Position2D)) continue;
+            if (!s.IsOwnedByLocalPlayer && !FogProjector.VisibleIn(minimapVision, s.Position2D)) continue;
             PlotMinimapDot(s.Position2D, half, s.IsOwnedByLocalPlayer ? Color.white : Color.red, 1);
         }
 
@@ -2315,122 +2355,211 @@ public class Player_UI : MonoBehaviour
 
     // ── Pause / Settings / Help Modal ────────────────────────────────────────
 
+    private System.Action refreshSettings;
+
     private void BuildPauseMenuModal()
     {
         RectTransform root = UITheme.CreateRect("PauseMenuModal", LayerModals);
         pauseMenuModal = root.gameObject;
-        root.anchorMin = Vector2.zero;
-        root.anchorMax = Vector2.one;
-        root.offsetMin = Vector2.zero;
-        root.offsetMax = Vector2.zero;
-
-        Image dim = pauseMenuModal.AddComponent<Image>();
-        dim.color = UITheme.BackdropDim;
-        pauseAnimator = pauseMenuModal.AddComponent<UIPanelAnimator>();
+        root.anchorMin = Vector2.zero; root.anchorMax = Vector2.one;
+        root.offsetMin = root.offsetMax = Vector2.zero;
+        root.gameObject.AddComponent<Image>().color = UITheme.BackdropDim;
+        pauseAnimator = root.gameObject.AddComponent<UIPanelAnimator>();
 
         RectTransform win = UITheme.CreateRect("PauseWindow", root);
-        win.anchorMin = new Vector2(0.5f, 0.5f);
-        win.anchorMax = new Vector2(0.5f, 0.5f);
-        win.pivot = new Vector2(0.5f, 0.5f);
-        win.sizeDelta = new Vector2(588f, 694f);
-        Image winImg = UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
-        winImg.raycastTarget = true;
+        win.anchorMin = win.anchorMax = win.pivot = Vector2.one * .5f;
+        win.sizeDelta = new Vector2(740, 590);
+        UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         pauseAnimator.windowTarget = win;
+        var layout = win.gameObject.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(24, 24, 20, 20);
+        layout.spacing = 12;
+        layout.childControlWidth = layout.childControlHeight = true;
+        layout.childForceExpandWidth = true;
+        layout.childForceExpandHeight = false;
 
-        VerticalLayoutGroup vlg = win.gameObject.AddComponent<VerticalLayoutGroup>();
-        vlg.padding = new RectOffset(28, 28, 22, 22);
-        vlg.spacing = 10f;
-        vlg.childControlWidth = true;
-        vlg.childControlHeight = true;
-        vlg.childForceExpandWidth = true;
-        vlg.childForceExpandHeight = false;
+        UITheme.CreateText(win, "Title", "EINSTELLUNGEN", 26, UITheme.TextGold,
+            TextAlignmentOptions.MidlineLeft, FontStyles.Bold).gameObject.AddComponent<LayoutElement>().preferredHeight = 38;
+        var tabs = UITheme.CreateRect("Tabs", win);
+        tabs.gameObject.AddComponent<LayoutElement>().preferredHeight = 46;
+        var tabLayout = tabs.gameObject.AddComponent<HorizontalLayoutGroup>();
+        tabLayout.spacing = 6;
+        tabLayout.childControlWidth = tabLayout.childControlHeight = true;
+        tabLayout.childForceExpandWidth = tabLayout.childForceExpandHeight = true;
 
-        UITheme.CreateText(win, "Title", "SPIELMENÜ & EINSTELLUNGEN", 22f, UITheme.TextGold, TextAlignmentOptions.Center, FontStyles.Bold)
-            .gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
-
-        UITheme.CreateDivider(win);
-
-        // Audio Sliders (re-synced every time Pause opens!)
-        masterVolSlider = CreateVolumeSliderRow(win, "Gesamtlautstärke", AudioManager.Instance != null ? AudioManager.Instance.MasterVolume : 0.85f,
-            v => AudioManager.Instance?.SetVolumes(v, AudioManager.Instance.AmbientVolume, AudioManager.Instance.SfxVolume));
-        ambientVolSlider = CreateVolumeSliderRow(win, "Umgebung / Natur", AudioManager.Instance != null ? AudioManager.Instance.AmbientVolume : 0.65f,
-            v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, v, AudioManager.Instance.SfxVolume));
-        sfxVolSlider = CreateVolumeSliderRow(win, "Soundeffekte", AudioManager.Instance != null ? AudioManager.Instance.SfxVolume : 0.90f,
-            v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, AudioManager.Instance.AmbientVolume, v));
-
-        scrollSpeedSlider = CreateScrollSpeedSliderRow(win);
-        UITheme.CreateButton(win, "View", "Darstellung / View   2D • 3D", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 14f, IslesView.Options).gameObject.AddComponent<LayoutElement>().preferredHeight = 32;
-
-        if (!PointerInput.Mobile)
+        var body = UITheme.CreateRect("Content", win);
+        body.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1;
+        UITheme.ApplyPanelStyle(body.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+        var pages = new List<RectTransform>();
+        var tabButtons = new List<Button>();
+        void ShowPage(int index)
         {
-            btnSchoolModeToggle = UITheme.CreateButton(win, "SchoolModeToggleBtn", "Schulmodus (Auto-Klick): AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13f, () =>
+            for (int i = 0; i < pages.Count; i++)
             {
-                SchoolModeUI.Instance?.Toggle();
-                RefreshSchoolModeButtonLabel();
-            });
-            btnSchoolModeToggle.gameObject.AddComponent<LayoutElement>().preferredHeight = 36f;
-            txtSchoolModeToggle = btnSchoolModeToggle.GetComponentInChildren<TextMeshProUGUI>();
-            RefreshSchoolModeButtonLabel();
+                pages[i].gameObject.SetActive(i == index);
+                UITheme.SetButtonBaseColor(tabButtons[i], i == index ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+            }
         }
+        RectTransform Page(string name)
+        {
+            int index = pages.Count;
+            tabButtons.Add(UITheme.CreateButton(tabs, "Tab_" + name, name, UITheme.ButtonNeutral,
+                UITheme.BorderGoldSoft, 15, () => ShowPage(index)));
+            var page = UITheme.CreateRect(name, body);
+            page.anchorMin = Vector2.zero; page.anchorMax = Vector2.one;
+            page.offsetMin = page.offsetMax = Vector2.zero;
+            var group = page.gameObject.AddComponent<VerticalLayoutGroup>();
+            group.padding = new RectOffset(18, 18, 16, 16);
+            group.spacing = 9;
+            group.childControlWidth = group.childControlHeight = true;
+            group.childForceExpandWidth = true; group.childForceExpandHeight = false;
+            pages.Add(page);
+            return page;
+        }
+        void Heading(Transform parent, string title, string description)
+        {
+            UITheme.CreateText(parent, "Heading", title, 19, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
+                .gameObject.AddComponent<LayoutElement>().preferredHeight = 28;
+            UITheme.CreateText(parent, "Description", description, 13, UITheme.TextSecondary, TextAlignmentOptions.TopLeft)
+                .gameObject.AddComponent<LayoutElement>().preferredHeight = 32;
+        }
+        Button Action(Transform parent, string label, UnityEngine.Events.UnityAction action, Color color, float height = 40)
+        {
+            var button = UITheme.CreateButton(parent, label, label, color, UITheme.BorderGoldSoft, 14, action);
+            button.gameObject.AddComponent<LayoutElement>().preferredHeight = height;
+            return button;
+        }
+        RectTransform audio = Page("Audio");
+        Heading(audio, "Klang & Atmosphäre", "Alle Regler wirken sofort und werden dauerhaft gespeichert.");
+        masterVolSlider = CreateVolumeSliderRow(audio, "Gesamtlautstärke", AudioManager.Instance?.MasterVolume ?? .85f,
+            v => AudioManager.Instance?.SetVolumes(v, AudioManager.Instance.AmbientVolume, AudioManager.Instance.SfxVolume));
+        ambientVolSlider = CreateVolumeSliderRow(audio, "Umgebung / Natur", AudioManager.Instance?.AmbientVolume ?? .65f,
+            v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, v, AudioManager.Instance.SfxVolume));
+        sfxVolSlider = CreateVolumeSliderRow(audio, "Soundeffekte", AudioManager.Instance?.SfxVolume ?? .90f,
+            v => AudioManager.Instance?.SetVolumes(AudioManager.Instance.MasterVolume, AudioManager.Instance.AmbientVolume, v));
+        Action(audio, "Tonprobe abspielen", () => AudioManager.Instance?.PlaySelectSound(), UITheme.ButtonNeutral);
+        Action(audio, "Audio zurücksetzen", () => { masterVolSlider.value = .85f; ambientVolSlider.value = .65f; sfxVolSlider.value = .90f; }, UITheme.ButtonNeutral);
 
-        UITheme.CreateDivider(win);
+        RectTransform graphics = Page("Grafik");
+        Heading(graphics, "Darstellung & Leistung", "Auf dem Handy empfiehlt sich 3D mit niedriger Qualität.");
+        var choices = new List<Button>();
+        var names = new[] { "2D  |  Maximale Leistung", "3D  |  Niedrig", "3D  |  Normal", "3D  |  Hoch" };
+        void RefreshGraphics()
+        {
+            for (int i = 0; i < choices.Count; i++)
+                UITheme.SetButtonBaseColor(choices[i], i == IslesView.CurrentMode ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+        }
+        for (int i = 0; i < names.Length; i++)
+        {
+            int selected = i;
+            choices.Add(Action(graphics, names[i], () => { IslesView.SetMode(selected); RefreshGraphics(); RefreshViewModeHud(); }, UITheme.ButtonNeutral, 39));
+        }
+        Button frameLimit = null;
+        void RefreshFrameLimit() => frameLimit.GetComponentInChildren<TextMeshProUGUI>().text =
+            "Bildrate: " + (PlayerPrefs.GetInt("Graphics.FPS", 0) switch { 30 => "30 FPS (sparsam)", 60 => "60 FPS (flüssig)", _ => "Automatisch" });
+        frameLimit = Action(graphics, "Bildrate", () =>
+        {
+            int fps = PlayerPrefs.GetInt("Graphics.FPS", 0) switch { 0 => 30, 30 => 60, _ => 0 };
+            PlayerPrefs.SetInt("Graphics.FPS", fps); PlayerPrefs.Save();
+            ApplyFrameLimit(); RefreshFrameLimit();
+        }, UITheme.ButtonNeutral);
+        RefreshFrameLimit();
 
-        RectTransform helpBox = UITheme.CreateRect("ControlsCard", win);
-        UITheme.ApplyPanelStyle(helpBox.gameObject, UITheme.CardBg, UITheme.BorderSubtle, true);
-        VerticalLayoutGroup hvlg = helpBox.gameObject.AddComponent<VerticalLayoutGroup>();
-        hvlg.padding = new RectOffset(14, 14, 10, 10);
-        UITheme.CreateText(helpBox, "Controls", PointerInput.Mobile ?
-            "<b>TOUCHSTEUERUNG</b>\nZiehen bewegt die Karte. Zwei Finger zoomen. Heim zeigt die Insel.\n" +
-            "Truppen öffnen, Rahmen wählen und ziehen. Erweitern fügt Einheiten hinzu.\n" +
-            "Speichern und Nummer wählen. Nummer antippen zum Laden, zweimal zum Zentrieren.\n" +
-            "Ziel halten für Befehle. Mit Bewegen oder Segeln auch die Minikarte antippen.\n" +
-            "Bauplatz antippen und bestätigen. Mehrfachbau hält das Werkzeug aktiv." :
-            "<color=#F7D77F><b>STEUERUNG</b></color>\n" +
-            "• <b>WASD / Rechtsklick ziehen:</b> Kamera   ·   <b>Mausrad:</b> Zoom\n" +
-            "• <b>3D [V]:</b> Q/E oder Mausrad-Ziehen zum Drehen/Neigen · Ende = Nord-Reset\n" +
-            "• <b>[Space]:</b> Heimatinsel   ·   <b>[T]:</b> Chat   ·   <b>[Tab]:</b> Spielerliste\n" +
-            "• <b>Linksklick / Rahmen:</b> Auswählen (+Shift erweitern, Doppelklick = Typ)\n" +
-            "• <b>Rechtsklick (Armee/Schiff/Minimap):</b> Bewegen, Segeln oder Angreifen\n" +
-            "• <b>[F]</b> Angriffsmarsch  ·  <b>[H]</b> Position halten  ·  <b>[X]</b> Stop  ·  <b>[Ctrl+1..4]</b> Gruppen",
-            12f, UITheme.TextSecondary, TextAlignmentOptions.TopLeft);
+        RectTransform controls = Page("Steuerung");
+        Heading(controls, "Kamera & Bedienung", PointerInput.Mobile ? "Ziehen, zoomen und in 3D mit zwei Fingern drehen." : "WASD, Mausrad und rechte Maustaste bewegen die Kamera.");
+        scrollSpeedSlider = CreateScrollSpeedSliderRow(controls);
+        CreateVolumeSliderRow(controls, "Kamera / Zoom", (CameraController.CameraSpeed - .5f) / 1.5f,
+            v => { PlayerPrefs.SetFloat("Camera.Speed", .5f + v * 1.5f); PlayerPrefs.Save(); },
+            v => $"{.5f + v * 1.5f:0.0}x");
+        Button shake = null, twist = null;
+        void RefreshControls()
+        {
+            shake.GetComponentInChildren<TextMeshProUGUI>().text = "Kamerawackeln: " + (CameraController.ShakeEnabled ? "AN" : "AUS");
+            UITheme.SetButtonBaseColor(shake, CameraController.ShakeEnabled ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+            if (twist != null)
+            {
+                twist.GetComponentInChildren<TextMeshProUGUI>().text = "3D-Drehgeste: " + (CameraController.TouchOrbitEnabled ? "AN" : "AUS");
+                UITheme.SetButtonBaseColor(twist, CameraController.TouchOrbitEnabled ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+            }
+        }
+        shake = Action(controls, "Kamerawackeln", () =>
+        {
+            PlayerPrefs.SetInt("Camera.Shake", CameraController.ShakeEnabled ? 0 : 1);
+            PlayerPrefs.Save(); RefreshControls();
+        }, UITheme.ButtonNeutral);
+        if (PointerInput.Mobile)
+            twist = Action(controls, "3D-Drehgeste", () =>
+            {
+                PlayerPrefs.SetInt("Camera.TouchOrbit", CameraController.TouchOrbitEnabled ? 0 : 1);
+                PlayerPrefs.Save(); RefreshControls();
+            }, UITheme.ButtonNeutral);
+        else
+        {
+            btnSchoolModeToggle = Action(controls, "Schulmodus", () =>
+            {
+                SchoolModeUI.Instance?.Toggle(); RefreshSchoolModeButtonLabel();
+            }, UITheme.ButtonNeutral);
+            txtSchoolModeToggle = btnSchoolModeToggle.GetComponentInChildren<TextMeshProUGUI>();
+        }
+        Action(controls, "Kamera auf Norden ausrichten", () => IslesView.Orbit(Camera.main, Vector2.zero, true), UITheme.ButtonNeutral);
 
-        RectTransform sp = UITheme.CreateRect("Spacer", win);
-        sp.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1f;
+        RectTransform help = Page("Hilfe");
+        Heading(help, "Kurzreferenz", "Die Steuerung gilt in 2D und 3D.");
+        var helpText = UITheme.CreateText(help, "Controls", PointerInput.Mobile ?
+            "<b>Karte</b>  Ziehen, zwei Finger zum Zoomen, drehen durch Verdrehen der Finger.\n\n<b>3D</b>  Pfeile über der Minikarte drehen und neigen die Ansicht.\n\n<b>Bauen</b>  Gebäude antippen und platzieren oder AUTO für sofortigen Bau auf eigener Insel.\n\n<b>Truppen</b>  Rahmen aktivieren und ziehen; Ziele halten oder Minikarte verwenden." :
+            "<b>Kamera</b>  WASD / Rechtsklick ziehen, Mausrad zum Zoomen.\n\n<b>3D</b>  V wechseln, Q/E oder mittlere Maustaste drehen, Ende = Norden.\n\n<b>Bauen</b>  R drehen, Shift für Mehrfachbau, AUTO für sofortige Platzierung.\n\n<b>Truppen</b>  Linksklick / Rahmen, Rechtsklick zum Befehl, F Angriffsmarsch, H halten, X Stop.",
+            15, UITheme.TextPrimary, TextAlignmentOptions.TopLeft);
+        helpText.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1;
 
-        UITheme.CreateButton(win, "ResumeBtn", "WEITERSPIELEN", UITheme.ButtonPrimary, UITheme.BorderGold, 16f, TogglePauseMenu)
-            .gameObject.AddComponent<LayoutElement>().preferredHeight = 46f;
-
+        var footer = UITheme.CreateRect("Actions", win);
+        footer.gameObject.AddComponent<LayoutElement>().preferredHeight = 48;
+        var footerLayout = footer.gameObject.AddComponent<HorizontalLayoutGroup>();
+        footerLayout.spacing = 8; footerLayout.childForceExpandWidth = true; footerLayout.childForceExpandHeight = true;
+        UITheme.CreateButton(footer, "ResumeBtn", "WEITERSPIELEN", UITheme.ButtonPrimary, UITheme.BorderGold, 16, TogglePauseMenu);
         if (!PointerInput.Mobile && ParallelGameWindow.IsSupported)
         {
-            const string openWindowLabel = "NEUES SPIELFENSTER";
-            Button openWindowButton = null;
-            openWindowButton = UITheme.CreateButton(win, "OpenGameWindowBtn", openWindowLabel,
-                UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 14f, () =>
-                {
+            Button open = null;
+            open = UITheme.CreateButton(footer, "OpenGameWindowBtn", "NEUES FENSTER", UITheme.ButtonNeutral,
+                UITheme.BorderGoldSoft, 13, () => {
                     string error = ParallelGameWindow.Open();
-                    openWindowButton.GetComponentInChildren<TextMeshProUGUI>().text = error ?? openWindowLabel;
+                    open.GetComponentInChildren<TextMeshProUGUI>().text = error ?? "NEUES FENSTER";
                 });
-            openWindowButton.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
         }
-
-        returnMenuBtn = UITheme.CreateButton(win, "ReturnMenuBtn", "ZURÜCK ZUM HAUPTMENÜ", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 15f, () =>
+        returnMenuBtn = UITheme.CreateButton(footer, "ReturnMenuBtn", "HAUPTMENÜ", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 14, () =>
         {
             if (!pendingReturnMenuConfirm)
             {
                 pendingReturnMenuConfirm = true;
-                if (returnMenuBtnLabel != null) returnMenuBtnLabel.text = "WIRKLICH VERLASSEN? (ERNEUT KLICKEN)";
+                returnMenuBtnLabel.text = "WIRKLICH VERLASSEN?";
                 UITheme.SetButtonBaseColor(returnMenuBtn, UITheme.AccentRedHi);
                 return;
             }
             GameManager.Instance?.ReturnToMenu();
         });
-        returnMenuBtn.gameObject.AddComponent<LayoutElement>().preferredHeight = 44f;
         returnMenuBtnLabel = returnMenuBtn.GetComponentInChildren<TextMeshProUGUI>();
-
+        refreshSettings = () => { RefreshGraphics(); RefreshControls(); RefreshFrameLimit(); RefreshSchoolModeButtonLabel(); };
+        refreshSettings();
+        ShowPage(0);
         pauseMenuModal.SetActive(false);
     }
 
-    private Slider CreateVolumeSliderRow(Transform parent, string label, float initialVal, System.Action<float> onChanged)
+    private static int originalVSync, originalFrameRate;
+    private static bool originalFrameSettingsKnown;
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+    internal static void ApplyFrameLimit()
+    {
+        if (!originalFrameSettingsKnown)
+        {
+            originalVSync = QualitySettings.vSyncCount;
+            originalFrameRate = Application.targetFrameRate;
+            originalFrameSettingsKnown = true;
+        }
+        int fps = PlayerPrefs.GetInt("Graphics.FPS", 0);
+        QualitySettings.vSyncCount = fps == 0 ? originalVSync : 0;
+        Application.targetFrameRate = fps == 0 ? originalFrameRate : fps == 30 ? 30 : 60;
+    }
+    private Slider CreateVolumeSliderRow(Transform parent, string label, float initialVal, System.Action<float> onChanged,
+        System.Func<float, string> format = null)
     {
         RectTransform row = UITheme.CreateRect("Slider_" + label, parent);
         row.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
@@ -2482,12 +2611,13 @@ public class Player_UI : MonoBehaviour
         slider.handleRect = handle;
         slider.targetGraphic = handleImg;
 
-        TextMeshProUGUI pctTxt = UITheme.CreateText(row, "Pct", $"{Mathf.RoundToInt(initialVal * 100f)}%", 13f, UITheme.TextGold, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+        string Display(float value) => format != null ? format(value) : $"{Mathf.RoundToInt(value * 100f)}%";
+        TextMeshProUGUI pctTxt = UITheme.CreateText(row, "Pct", Display(initialVal), 13f, UITheme.TextGold, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
         pctTxt.gameObject.AddComponent<LayoutElement>().preferredWidth = 46f;
 
         slider.onValueChanged.AddListener(v =>
         {
-            pctTxt.text = $"{Mathf.RoundToInt(v * 100f)}%";
+            pctTxt.text = Display(v);
             onChanged?.Invoke(v);
         });
         return slider;
@@ -2565,7 +2695,7 @@ public class Player_UI : MonoBehaviour
         {
             CloseAllModalsExcept("pause");
             pendingReturnMenuConfirm = false;
-            if (returnMenuBtnLabel != null) returnMenuBtnLabel.text = "ZURÜCK ZUM HAUPTMENÜ";
+            if (returnMenuBtnLabel != null) returnMenuBtnLabel.text = "HAUPTMENÜ";
             if (returnMenuBtn != null) UITheme.SetButtonBaseColor(returnMenuBtn, UITheme.ButtonDanger);
             if (AudioManager.Instance != null)
             {
@@ -2574,7 +2704,7 @@ public class Player_UI : MonoBehaviour
                 if (sfxVolSlider != null) sfxVolSlider.SetValueWithoutNotify(AudioManager.Instance.SfxVolume);
             }
             if (scrollSpeedSlider != null) scrollSpeedSlider.SetValueWithoutNotify(UITheme.ScrollSensitivity);
-            RefreshSchoolModeButtonLabel();
+            refreshSettings?.Invoke();
             pauseAnimator.ShowAnimated();
         }
     }

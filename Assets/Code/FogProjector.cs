@@ -71,27 +71,78 @@ public class FogProjector : MonoBehaviour
 
     public static bool IsVisible(Vector2 pos) => QueryDepth(pos, true) >= 0f;
 
-    // Same integer samples as IsVisible/IsExplored. Visit each local vision disc once.
+    internal static bool VisionChanged(List<Vector3> state, ref int version)
+    {
+        bool changed = version != explorationVersion;
+        version = explorationVersion;
+        int n = 0;
+        foreach (var r in revealers)
+        {
+            if (!r || !r.isLocalPlayer || !r.isActiveAndEnabled || r.radius < 0) continue;
+            Vector3 sample = r.transform.position;
+            sample.z = r.radius;
+            if (n == state.Count) { state.Add(sample); changed = true; }
+            else if (!state[n].Equals(sample)) { state[n] = sample; changed = true; }
+            n++;
+        }
+        if (n < state.Count) { state.RemoveRange(n, state.Count - n); changed = true; }
+        return changed;
+    }
+
+    internal static bool VisibleIn(List<Vector3> samples, Vector2 p)
+    {
+        for (int i = samples.Count - 1; i >= 0; i--)
+        {
+            var r = samples[i];
+            if (Mathf.Abs(p.x - r.x) <= r.z && Mathf.Abs(p.y - r.y) <= r.z && Vector2.Distance(p, r) <= r.z)
+                return true;
+        }
+        return false;
+    }
+
+    internal static event System.Action<Vector2Int> CellDiscovered;
+
+    // Editor reference check uses exactly the same rasterizer as the 3D view.
     public static void PaintVisibility(Color32[] map, Vector2Int origin, int width)
+    {
+        var discs = new List<Vector3>();
+        int version = -1;
+        VisionChanged(discs, ref version);
+        var bytes = new byte[width * width];
+        CopyExplored(bytes, origin, width);
+        PaintSight(bytes, origin, width, discs);
+        for (int i = 0; i < bytes.Length; i++) map[i].r = bytes[i];
+    }
+
+    internal static void CopyExplored(byte[] map, Vector2Int origin, int width)
     {
         foreach (var cell in exploredCells)
         {
             var p = cell - origin;
-            if ((uint)p.x < width && (uint)p.y < width) map[p.y * width + p.x].r = 125;
+            if ((uint)p.x < width && (uint)p.y < width) map[p.y * width + p.x] = 125;
         }
-        foreach (var r in revealers)
+    }
+
+    internal static void PaintSight(byte[] map, Vector2Int origin, int width, List<Vector3> discs)
+    {
+        foreach (var r in discs)
         {
-            if (!r || !r.isLocalPlayer || !r.isActiveAndEnabled || r.radius < 0) continue;
-            Vector2 center = r.transform.position;
-            float radius = r.radius;
+            Vector2 center = r;
+            float radius = r.z;
             int left = Mathf.Max(origin.x, Mathf.CeilToInt(center.x - radius));
             int right = Mathf.Min(origin.x + width - 1, Mathf.FloorToInt(center.x + radius));
             int bottom = Mathf.Max(origin.y, Mathf.CeilToInt(center.y - radius));
             int top = Mathf.Min(origin.y + width - 1, Mathf.FloorToInt(center.y + radius));
             for (int y = bottom; y <= top; y++)
-            for (int x = left; x <= right; x++)
-                if (Vector2.Distance(center, new Vector2(x, y)) <= radius)
-                    map[(y - origin.y) * width + x - origin.x].r = 255;
+            {
+                // A circle covers one contiguous span. Test the two boundaries with
+                // the original distance rule, including exact tangencies.
+                int lo = left, hi = right;
+                while (lo <= hi && Vector2.Distance(center, new Vector2(lo, y)) > radius) lo++;
+                while (hi > lo && Vector2.Distance(center, new Vector2(hi, y)) > radius) hi--;
+                int row = (y - origin.y) * width - origin.x;
+                for (int x = lo; x <= hi; x++) map[row + x] = 255;
+            }
         }
     }
 
@@ -100,6 +151,7 @@ public class FogProjector : MonoBehaviour
         if (exploredCells.Add(cell))
         {
             explorationVersion++;
+            CellDiscovered?.Invoke(cell);
             PaintExploredCell(cell);
         }
     }
@@ -123,6 +175,7 @@ public class FogProjector : MonoBehaviour
                     if (exploredCells.Add(cell))
                     {
                         explorationVersion++;
+                        CellDiscovered?.Invoke(cell);
                         PaintExploredCell(cell);
                     }
                 }
@@ -301,8 +354,15 @@ public class FogProjector : MonoBehaviour
         if (instancedFogMat.HasProperty("_MapSize")) instancedFogMat.SetFloat("_MapSize", mapSize);
     }
 
-    private void Update()
+    // The mask and explored GPU texture are only sampled by the 2D overlay.
+    // Read the requested mode too, so the first frame back in 2D is up to date.
+    private void LateUpdate()
     {
+        if (IslesView.IsActive3D && IslesView.CurrentMode != 0 && IslandManager.Instance && IslandManager.Instance.IsGenerated)
+        {
+            maskRenderTimer = exploredApplyTimer = 0f;
+            return;
+        }
         if (maskCamera != null)
         {
             maskRenderTimer -= Time.unscaledDeltaTime;

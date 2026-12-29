@@ -221,6 +221,7 @@ public class Ship : MonoBehaviour
             UpdateNavalCombat();
         }
 
+        if (isLocal) UpdateRepair();
         if (isLocal) UpdateSelectedOverlays();
     }
 
@@ -275,6 +276,7 @@ public class Ship : MonoBehaviour
         currentPath.AddRange(path);
         currentWaypointIndex = 0;
         targetPosition = new Vector3(destination.x, destination.y, transform.position.z);
+        CancelRepair();
         isMoving = true;
     }
 
@@ -308,6 +310,7 @@ public class Ship : MonoBehaviour
         if (IsExploring) { StopMovementCommand(); return; }
         if (!isLocal || isLocalAI || isSinking || !IsConstructed() || !HasCrew()) return;
         EndRoute();
+        CancelRepair();
         IsExploring = true;
         preferredDirection = netId & 3;
     }
@@ -491,9 +494,8 @@ public class Ship : MonoBehaviour
         {
             Ship other = ActiveShips[i];
             if (other == null || other == this || other.ownerActorNumber == ownerActorNumber || other.currentHP <= 0) continue;
-            if (!isLocalAI && !FogProjector.IsVisible(other.transform.position)) continue;
             float d = Vector2.Distance(transform.position, other.transform.position);
-            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestShip = other; }
+            if (d <= CannonRangeValue && d < bestDist && (isLocalAI || FogProjector.IsVisible(other.transform.position))) { bestDist = d; bestShip = other; }
         }
 
         if (bestShip != null)
@@ -509,13 +511,13 @@ public class Ship : MonoBehaviour
         // 2. Hostile Shoreline Soldiers (respects Fog of War & embarked state!)
         Soldier bestSol = null;
         bestDist = float.MaxValue;
-        for (int i = 0; i < Soldier.ActiveSoldiers.Count; i++)
+        var targets = SoldierGrid.Nearby(transform.position, CannonRangeValue + .001f, true, ownerActorNumber);
+        for (int i = 0; i < targets.Count; i++)
         {
-            Soldier s = Soldier.ActiveSoldiers[i];
+            Soldier s = targets[i];
             if (s == null || s.IsDead || s.isEmbarked || s.ownerActorNumber == ownerActorNumber) continue;
-            if (!isLocalAI && !FogProjector.IsVisible(s.Position2D)) continue;
             float d = Vector2.Distance(transform.position, s.Position2D);
-            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestSol = s; }
+            if (d <= CannonRangeValue && d < bestDist && (isLocalAI || FogProjector.IsVisible(s.Position2D))) { bestDist = d; bestSol = s; }
         }
 
         if (bestSol != null)
@@ -534,10 +536,10 @@ public class Ship : MonoBehaviour
         for (int i = 0; i < BuildingInstance.AllBuildings.Count; i++)
         {
             BuildingInstance b = BuildingInstance.AllBuildings[i];
-            if (b == null || b.ownerActorNumber == ownerActorNumber || b.currentHP <= 0 || b.GetComponent<Ship>() != null) continue;
-            if (!isLocalAI && !FogProjector.IsVisible(b.transform.position)) continue;
+            if (b == null || b.ownerActorNumber == ownerActorNumber || b.currentHP <= 0) continue;
             float d = b.DistanceToFootprint(transform.position);
-            if (d <= CannonRangeValue && d < bestDist) { bestDist = d; bestBld = b; }
+            if (d <= CannonRangeValue && d < bestDist && b.GetComponent<Ship>() == null &&
+                (isLocalAI || FogProjector.IsVisible(b.transform.position))) { bestDist = d; bestBld = b; }
         }
 
         if (bestBld != null)
@@ -712,6 +714,83 @@ public class Ship : MonoBehaviour
             OnCargoChanged?.Invoke();
         }
         return loaded;
+    }
+
+    private const float RepairDuration = 8f;
+    private const float CombatLock = 10f;
+    private float lastHullHit = float.NegativeInfinity;
+    private float repairEndsAt;
+    private Villager repairWorker;
+
+    private Villager BuilderOnBoard()
+    {
+        foreach (var slot in slots)
+            if (slot.content == ShipSlot.SlotContent.Builder && slot.villager != null &&
+                slot.villager.isLocal && slot.villager.role == Villager.Role.Worker)
+                return slot.villager;
+        return null;
+    }
+
+    internal void RecordHullHit()
+    {
+        lastHullHit = Time.time;
+        CancelRepair();
+    }
+
+    private float CombatRemaining => Mathf.Max(lastHullHit, lastCannonFireTime) + CombatLock - Time.time;
+    private bool CanWorkOnHull => isLocal && !isLocalAI && !isSinking && !isMoving && !IsExploring &&
+        CombatRemaining <= 0f && buildingInstance != null && buildingInstance.CanRepair();
+
+    internal bool RepairReady => repairEndsAt > 0f && Time.time >= repairEndsAt &&
+        CanWorkOnHull && repairWorker != null && repairWorker == BuilderOnBoard();
+
+    public bool GetRepairAction(out string label)
+    {
+        if (repairEndsAt > 0f)
+        {
+            label = $"Reparatur: {Mathf.Max(0f, repairEndsAt - Time.time):0.0} s | Abbrechen";
+            return true;
+        }
+        if (CombatRemaining > 0f) label = $"Reparatur nach Kampf: {Mathf.CeilToInt(CombatRemaining)} s";
+        else if (isMoving || IsExploring) label = "Reparatur: Schiff anhalten";
+        else if (BuilderOnBoard() == null) label = "Reparatur: Bauarbeiter laden";
+        else if (CanWorkOnHull)
+        {
+            buildingInstance.GetRepairCost(out int wood, out int stone);
+            bool affordable = ResourceManager.Instance != null && ResourceManager.Instance.CanAfford(wood, stone, 0, 0);
+            label = affordable ? $"Reparieren ({RepairDuration:0} s) | {wood} Holz, {stone} Stein"
+                               : $"Ben\u00f6tigt: {wood} Holz, {stone} Stein";
+            return affordable;
+        }
+        else label = "Reparatur nicht verf\u00fcgbar";
+        return false;
+    }
+
+    public void ToggleRepair()
+    {
+        if (repairEndsAt > 0f) { CancelRepair(); return; }
+        if (!GetRepairAction(out _)) return;
+        repairWorker = BuilderOnBoard();
+        repairEndsAt = Time.time + RepairDuration;
+    }
+
+    private void CancelRepair()
+    {
+        repairWorker = null;
+        repairEndsAt = 0f;
+    }
+
+    private void UpdateRepair()
+    {
+        if (repairEndsAt <= 0f) return;
+        if (!CanWorkOnHull || repairWorker == null || repairWorker != BuilderOnBoard())
+        {
+            CancelRepair();
+            return;
+        }
+        if (Time.time < repairEndsAt) return;
+        buildingInstance.TryRepair();
+        CancelRepair();
     }
 
     public bool TryLoadBuilder()
@@ -903,6 +982,7 @@ public class Ship : MonoBehaviour
                 Vector2 spawnP = FindSafeLandAround(landPos, 5, usedTiles);
                 if (slot.villager != null)
                 {
+                    if (slot.villager == repairWorker) CancelRepair();
                     slot.villager.ReleaseFromShip();
                     slot.villager.SetHomeAnchor(spawnP);
                     slot.villager.transform.position = new Vector3(spawnP.x, spawnP.y, -0.22f);
@@ -967,6 +1047,7 @@ public class Ship : MonoBehaviour
             if (!IslandManager.IsLand(landPos)) return false;
             if (slot.villager != null)
             {
+                if (slot.villager == repairWorker) CancelRepair();
                 slot.villager.ReleaseFromShip();
                 slot.villager.SetHomeAnchor(landPos);
                 slot.villager.transform.position = new Vector3(landPos.x, landPos.y, -0.22f);
@@ -1098,6 +1179,7 @@ public class Ship : MonoBehaviour
     public void TakeDamage(int damage, int attackerActor)
     {
         if (isSinking || damage <= 0) return;
+        RecordHullHit();
 
         currentHP = Mathf.Max(0, currentHP - damage);
         if (buildingInstance != null)
@@ -1134,6 +1216,7 @@ public class Ship : MonoBehaviour
     public void ApplyNetworkDamage(int damage)
     {
         if (isSinking || damage <= 0) return;
+        RecordHullHit();
         currentHP = Mathf.Max(0, currentHP - damage);
         if (buildingInstance != null)
         {

@@ -109,7 +109,9 @@ public class FogMemory : MonoBehaviour
         Vector2 pos = target.position;
 
         // 1) Noch nie aufgedeckt -> komplett unsichtbar
-        if (!FogProjector.IsExplored(pos))
+        float depth = FogProjector.VisibilityDepth(pos);
+        bool explored = FogProjector.IsExplored(pos);
+        if (!explored && depth < 0f)
         {
             if (state != FovState.Unexplored)
             {
@@ -122,7 +124,7 @@ public class FogMemory : MonoBehaviour
 
         // 2) Aktuell im Sichtkreis -> Live, alles normal
         //    (1 Zelle Hysterese gegen Flackern genau an der Sichtkante)
-        if (FogProjector.VisibilityDepth(pos) > -1f)
+        if (depth >= 0f || (explored && state == FovState.Live && depth > -1f))
         {
             lastSeenPos = target.position;
 

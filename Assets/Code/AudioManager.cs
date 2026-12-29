@@ -36,9 +36,9 @@ public class AudioManager : MonoBehaviour
     {
         if (Instance != null && Instance != this) { Destroy(gameObject); return; }
         Instance = this;
-        MasterVolume = PlayerPrefs.GetFloat("Audio_Master", 0.85f);
-        AmbientVolume = PlayerPrefs.GetFloat("Audio_Ambient", 0.65f);
-        SfxVolume = PlayerPrefs.GetFloat("Audio_SFX", 0.90f);
+        MasterVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_Master", 0.85f));
+        AmbientVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_Ambient", 0.65f));
+        SfxVolume = Mathf.Clamp01(PlayerPrefs.GetFloat("Audio_SFX", 0.90f));
     }
 
     private void OnDestroy()
@@ -116,7 +116,8 @@ public class AudioManager : MonoBehaviour
         feedbackFrame = Time.frameCount;
         if (!initialized || error == null || Time.unscaledTime < nextError || Effects <= 0f) return;
         nextError = Time.unscaledTime + 0.45f;
-        error.pitch = 0.76f;
+        error.volume = .32f * Effects;
+        error.pitch = 0.90f;
         error.Play();
     }
 
@@ -131,15 +132,16 @@ public class AudioManager : MonoBehaviour
         if (trade && message.clip == coins && message.isPlaying) return;
         nextMessage = Time.unscaledTime + 1.2f;
         message.clip = trade ? coins : notification;
+        message.volume = (trade ? .32f : .40f) * Effects;
         message.pitch = type == NotificationType.Combat ? 0.84f : type == NotificationType.Success ? 1.10f : 1f;
         message.Play();
     }
 
     // Generous audible radii so default zoom (20–40) hears the living world clearly!
     public void PlayConstructionSound(Vector3 p) =>
-        Play(Cue.Work, variation.Next(3) == 0 ? multiHammer : (variation.Next(2) == 0 ? hammerA : hammerB), p, 24f, 0.18f, 1.8f);
-    public void PlayPlacementSound(Vector3 p) => Play(Cue.Place, timber, p, 34f, 0.44f, 0.18f, 1.14f);
-    public void PlayCompleteSound(Vector3 p) => Play(Cue.Complete, steel, p, 32f, 0.28f, 0.9f, 1.26f);
+        Play(Cue.Work, variation.Next(5) == 0 ? multiHammer : (variation.Next(2) == 0 ? hammerA : hammerB), p, 18f, 0.13f, 2.8f);
+    public void PlayPlacementSound(Vector3 p) => Play(Cue.Place, timber, p, 28f, 0.36f, 0.18f, 1.05f);
+    public void PlayCompleteSound(Vector3 p) => Play(Cue.Complete, steel, p, 28f, 0.24f, 1.1f, 1.16f);
     public void PlayCargoSound(Vector3 p) => Play(Cue.Cargo, woodHit, p, 28f, 0.36f, 0.45f, 0.92f);
     public void PlayRecruitSound(Vector3 p) => Play(Cue.Recruit, steel, p, 28f, 0.24f, 0.9f, 0.86f);
     public void PlayDemolishSound(Vector3 p) => Play(Cue.Demolition, variation.Next(2) == 0 ? rubble : demolishFall, p, 38f, 0.26f, 0.45f);
@@ -188,11 +190,14 @@ public class AudioManager : MonoBehaviour
     {
         Vector2 delta = v.position - (Vector2)mainCam.transform.position;
         float zoom = Mathf.Max(0.01f, mainCam.orthographicSize);
-        float x = delta.x / (zoom * mainCam.aspect);
-        float edge = Mathf.Max(Mathf.Abs(x), Mathf.Abs(delta.y) / zoom);
-        float distance = Mathf.Max(delta.magnitude / Mathf.Max(v.radius, zoom * 1.15f), edge * 0.88f);
-        float proximity = 1f - Mathf.SmoothStep(0f, 1.15f, distance);
-        float detail = Mathf.Lerp(1f, 0.32f, Mathf.InverseLerp(22f, 88f, zoom));
+        // Project through the actual view so panning follows the rotated 3D camera.
+        Vector3 screen = IslesView.Viewport(mainCam, v.position);
+        float x = (screen.x - .5f) * 2f;
+        float edge = Mathf.Max(Mathf.Abs(x), Mathf.Abs((screen.y - .5f) * 2f));
+        // Stop off-screen and distant construction noise even when zoomed far out.
+        float distance = Mathf.Max(delta.magnitude / Mathf.Max(v.radius, zoom * .75f), edge);
+        float proximity = 1f - Mathf.SmoothStep(0f, 1f, distance);
+        float detail = Mathf.Lerp(1f, 0.13f, Mathf.InverseLerp(18f, 75f, zoom));
         v.source.panStereo = Mathf.Clamp(x * 0.62f, -0.62f, 0.62f);
         v.source.volume = v.gain * Effects * proximity * detail;
         return v.source.volume > 0.001f;
@@ -203,9 +208,9 @@ public class AudioManager : MonoBehaviour
         if (!initialized) return;
         if (mainCam == null) mainCam = Camera.main;
 
-        click.volume = 0.30f * Effects;
-        error.volume = 0.44f * Effects;
-        message.volume = (message.clip == coins ? 0.36f : 0.54f) * Effects;
+        click.volume = 0.23f * Effects;
+        error.volume = 0.32f * Effects;
+        message.volume = (message.clip == coins ? 0.32f : 0.40f) * Effects;
 
         if (clickFrame == Time.frameCount && feedbackFrame != clickFrame && Time.unscaledTime >= nextClick && Effects > 0f)
         {
@@ -231,9 +236,9 @@ public class AudioManager : MonoBehaviour
         // Mute GameScene ambience while Voyage's own harbor surf/birds are still playing!
         float ambient = (mainCam == null || Voyage.Loading) ? 0f : MasterVolume * AmbientVolume;
         bool night = DayNightManager.Instance != null && DayNightManager.Instance.IsNight();
-        Fade(birds, ambient * (night ? 0.07f : 0.72f) * (1f - water));
-        Fade(sea, ambient * 0.11f * water);
-        Fade(people, ambient * 0.38f * crowd);
+        Fade(birds, ambient * (night ? 0.035f : 0.42f) * (1f - water));
+        Fade(sea, ambient * 0.17f * water);
+        Fade(people, ambient * 0.26f * crowd);
     }
 
     private void Fade(AudioSource source, float target)
@@ -255,7 +260,7 @@ public class AudioManager : MonoBehaviour
             for (int x = -1; x <= 1; x++)
                 for (int y = -1; y <= 1; y++)
                 {
-                    Vector2 sample = center + new Vector2(x * mainCam.aspect, y) * zoom * 0.55f;
+                    Vector2 sample = center + IslesView.GroundDelta(mainCam, new Vector2(x * mainCam.aspect, y)) * zoom * 0.55f;
                     if (!IslandManager.IsLand(sample) || IslandManager.IsLake(sample))
                         water += 1f / 9f;
                 }

@@ -87,7 +87,6 @@ public class BuildingInstance : MonoBehaviour
     public int sleepCapacityOverride = 0;
     public bool isBuilderHut = false;
     public int houseLevel = 1;
-    private int appliedPopBonus = 0;
     private int appliedSoldierBonus = 0;
     private readonly List<Villager> reservedBeds = new List<Villager>();
     private readonly List<Villager> sleepingVillagers = new List<Villager>();
@@ -513,7 +512,10 @@ public class BuildingInstance : MonoBehaviour
         return baseBeds + (houseLevel - 1) * perLevel;
     }
 
-    public int GetHousePopCapBonus()
+    public int GetHousePopCapBonus() => GetSleepCapacity();
+
+    // Preserve the existing military balance independently of residential capacity.
+    private int GetMilitaryHousingValue()
     {
         if (isPreBuiltLodging) return 8;
         if (!IsHouse || data == null) return 0;
@@ -528,7 +530,7 @@ public class BuildingInstance : MonoBehaviour
 
     public int GetHouseSoldierCapBonus()
     {
-        int popBonus = GetHousePopCapBonus();
+        int popBonus = GetMilitaryHousingValue();
         if (popBonus <= 0) return 0;
         return Mathf.Max(2, popBonus / 2);
     }
@@ -557,17 +559,8 @@ public class BuildingInstance : MonoBehaviour
     {
         if (!IsHouse || Player_UI.Instance == null) return;
 
-        int desiredPop = GetHousePopCapBonus();
         int desiredSol = GetHouseSoldierCapBonus();
-
-        int popDelta = desiredPop - appliedPopBonus;
         int solDelta = desiredSol - appliedSoldierBonus;
-
-        if (popDelta != 0)
-        {
-            Player_UI.Instance.AddMaxPopulation(popDelta);
-            appliedPopBonus = desiredPop;
-        }
         if (solDelta != 0)
         {
             int curMaxSol = Player_UI.Instance.GetMaxResource("soldaten");
@@ -579,11 +572,6 @@ public class BuildingInstance : MonoBehaviour
     private void RemoveHousingBonus()
     {
         if (Player_UI.Instance == null) return;
-        if (appliedPopBonus > 0)
-        {
-            Player_UI.Instance.AddMaxPopulation(-appliedPopBonus);
-            appliedPopBonus = 0;
-        }
         if (appliedSoldierBonus > 0)
         {
             int curMaxSol = Player_UI.Instance.GetMaxResource("soldaten");
@@ -602,12 +590,12 @@ public class BuildingInstance : MonoBehaviour
 
         if (Player_UI.Instance == null || VillagerManager.Instance == null) return;
 
-        // FIX: Check TOTAL population ("bevolkerung"), NOT unemployed ("dorfbewohner")!
-        int totalPop = Player_UI.Instance.GetResource("bevolkerung");
-        int maxPop = Player_UI.Instance.GetMaxPopulation();
-        if (totalPop >= maxPop)
+        var villagers = VillagerManager.Instance;
+        if (!villagers.CanGrowAt(transform.position, out int totalPop, out int maxPop))
         {
-            HouseGrowthStatus = $"Bevölkerungslimit erreicht ({totalPop}/{maxPop})";
+            HouseGrowthStatus = totalPop >= maxPop
+                ? $"Alle Betten belegt ({totalPop}/{maxPop})"
+                : "Keine freien Betten auf dieser Insel";
             HouseGrowthProgress = 0f;
             return;
         }
@@ -635,6 +623,8 @@ public class BuildingInstance : MonoBehaviour
 
         if (houseGrowthTimer >= baseInterval)
         {
+            Vector2 spawnPos = FindSafeLandSpawnAroundBuilding(true);
+            if (!villagers.CanGrowAt(spawnPos, out _, out _, true)) return;
             houseGrowthTimer = 0f;
             HouseGrowthProgress = 0f;
 
@@ -642,7 +632,6 @@ public class BuildingInstance : MonoBehaviour
             ResourceManager.Instance?.SpendResource("weizen", 1);
 
             Villager.Role spawnRole = isBuilderHut ? Villager.Role.Worker : Villager.Role.Villager;
-            Vector2 spawnPos = FindSafeLandSpawnAroundBuilding();
             Villager v = VillagerManager.Instance.SpawnVillagerAt(spawnPos, spawnRole, true);
             TotalProduced++;
 
@@ -798,6 +787,7 @@ public class BuildingInstance : MonoBehaviour
     public bool TryRepair()
     {
         if (!CanRepair() || ResourceManager.Instance == null) return false;
+        if (cachedShipComp != null && !cachedShipComp.RepairReady) return false;
         float cd = GetRepairCooldownRemaining();
         if (cd > 0.05f)
         {
@@ -815,6 +805,7 @@ public class BuildingInstance : MonoBehaviour
         ResourceManager.Instance.SpendResources(wood, stone, 0, 0);
         int healed = maxHP - currentHP;
         currentHP = maxHP;
+        if (cachedShipComp != null) cachedShipComp.currentHP = currentHP;
         lastRepairTime = Time.unscaledTime;
         UpdateHealthBar();
         PlayPlacementBounce();
@@ -832,6 +823,7 @@ public class BuildingInstance : MonoBehaviour
     public void ApplyNetworkRepair(int newHP)
     {
         currentHP = Mathf.Clamp(newHP, 1, maxHP);
+        if (cachedShipComp != null) cachedShipComp.currentHP = currentHP;
         UpdateHealthBar();
     }
 
@@ -1448,9 +1440,10 @@ public class BuildingInstance : MonoBehaviour
         }
     }
 
-    public Vector2 FindSafeLandSpawnAroundBuilding()
+    public Vector2 FindSafeLandSpawnAroundBuilding(bool sameIsland = false)
     {
         Vector2 center = transform.position;
+        int island = sameIsland ? IslandManager.GetIslandIdAt(center) : -1;
         int minR = Mathf.Max(FootprintWidth, FootprintHeight) / 2 + 1;
 
         for (int r = minR; r <= minR + 4; r++)
@@ -1461,6 +1454,7 @@ public class BuildingInstance : MonoBehaviour
                 {
                     if (Mathf.Abs(dx) != r && Mathf.Abs(dy) != r) continue;
                     Vector2 candidate = new Vector2(Mathf.Round(center.x + dx), Mathf.Round(center.y + dy));
+                    if (sameIsland && IslandManager.GetIslandIdAt(candidate) != island) continue;
                     if (IslandManager.IsLand(candidate) && !BuildingManager.IsOccupied(candidate))
                     {
                         return candidate;
@@ -1559,6 +1553,11 @@ public class BuildingInstance : MonoBehaviour
     private void ApplyDamageInternal(int amount, int attackerActor, bool broadcast)
     {
         currentHP = Mathf.Max(0, currentHP - amount);
+        if (cachedShipComp != null)
+        {
+            cachedShipComp.currentHP = currentHP;
+            cachedShipComp.RecordHullHit();
+        }
         damageFlashTimer = 0.16f;
         UpdateHealthBar();
 
