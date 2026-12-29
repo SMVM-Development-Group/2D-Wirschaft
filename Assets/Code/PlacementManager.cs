@@ -207,7 +207,8 @@ public class PlacementManager : MonoBehaviour
                             }
                             else if ((x >= 0 && x < w) || (y >= 0 && y < h))
                             {
-                                if (!IslandManager.IsLand(tile)) coast++;
+                                if (BuildingManager.IsStegAt(tile)) freeAccess++;
+                                else if (!IslandManager.IsLand(tile)) coast++;
                                 else if (!BuildingManager.IsOccupied(tile)) freeAccess++;
                             }
                         }

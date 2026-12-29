@@ -90,20 +90,8 @@ public class DefenseTower : MonoBehaviour
         int damage = building.data.towerDamage;
         int ownerActor = building.ownerActorNumber;
 
-        Soldier targetSoldier = target.GetComponent<Soldier>();
-        Ship targetShip = target.GetComponent<Ship>();
-
-        ArrowProjectile.SpawnWithImpact(start, end, target, () =>
-        {
-            if (targetSoldier != null && !targetSoldier.IsDead)
-            {
-                targetSoldier.TakeDamage(damage, ownerActor);
-            }
-            else if (targetShip != null && targetShip.gameObject != null)
-            {
-                targetShip.TakeDamage(damage, ownerActor);
-            }
-        }, isCannon: false, isFireBolt: true);
+        ArrowProjectile.SpawnWithImpact(start, end, target, null, isFireBolt: true,
+            onAreaImpact: point => DamageArea(point, damage, ownerActor));
 
         CombatVFX.SpawnTowerMuzzleFlash(start, end);
         building.PlayPlacementBounce();
@@ -112,6 +100,32 @@ public class DefenseTower : MonoBehaviour
         if (PhotonNetwork.InRoom)
         {
             NetEvents.RaiseUnreliable(NetEvents.TowerFireVfx, new object[] { start.x, start.y, end.x, end.y, false, true });
+        }
+    }
+
+    public const int ShipDamageMultiplier = 2;
+
+    private static void DamageArea(Vector2 point, int damage, int owner)
+    {
+        const float radius = 1f;
+        // Snapshot before callbacks since a death can change the grid and active lists.
+        var victims = UnityEngine.Pool.ListPool<Soldier>.Get();
+        var nearby = SoldierGrid.Nearby(point, radius, true, owner);
+        foreach (var unit in nearby)
+        {
+            if (unit == null || unit.IsDead || unit.isEmbarked || !unit.gameObject.activeInHierarchy ||
+                unit.ownerActorNumber == owner || (unit.Position2D - point).sqrMagnitude > radius * radius) continue;
+            victims.Add(unit);
+        }
+        foreach (var unit in victims) unit.TakeDamage(damage, owner);
+        UnityEngine.Pool.ListPool<Soldier>.Release(victims);
+
+        for (int i = Ship.ActiveShips.Count - 1; i >= 0; i--)
+        {
+            var ship = Ship.ActiveShips[i];
+            if (ship == null || ship.currentHP <= 0 || !ship.gameObject.activeInHierarchy ||
+                ship.ownerActorNumber == owner || ((Vector2)ship.transform.position - point).sqrMagnitude > radius * radius) continue;
+            ship.TakeDamage(damage * ShipDamageMultiplier, owner);
         }
     }
 

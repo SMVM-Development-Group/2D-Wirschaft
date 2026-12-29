@@ -836,12 +836,14 @@ public class IslandWarlordAI : MonoBehaviour
     {
         int island = IslandManager.GetIslandIdAt(beach);
         if (island < 0) return;
+        var deck = raiderShip != null ? raiderShip.DockTiles(boardingParty.Count) : null;
+        bool docked = deck != null && deck.Count > 0;
         for (int i = boardingParty.Count - 1; i >= 0; i--)
         {
             Soldier unit = boardingParty[i];
             if (unit == null || unit.IsDead) { boardingParty.RemoveAt(i); continue; }
-            Vector2 pos = FindSafeLand(beach + Random.insideUnitCircle * 2f);
-            if (IslandManager.GetIslandIdAt(pos) != island || BuildingManager.IsOccupied(pos)) continue;
+            Vector2 pos = docked ? (Vector2)deck[i % deck.Count] : FindSafeLand(beach + Random.insideUnitCircle * 2f);
+            if (!docked && (IslandManager.GetIslandIdAt(pos) != island || BuildingManager.IsOccupied(pos))) continue;
             unit.transform.position = new Vector3(pos.x, pos.y, 0f);
             SetEmbarked(unit, false);
             if (IsOnlineMultiplayer)

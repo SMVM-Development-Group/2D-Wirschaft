@@ -476,7 +476,8 @@ public class IslandManager : MonoBehaviour
     // The integer tie breakers keep equal scores stable across multiplayer clients.
     private void CreateIsland(Vector2 startPos, IslandType type, int islandIdx, int shape, int extent)
     {
-        int count = blocksPerIsland;
+        // Reserve one 1x1 and one 2x2 outpost within the dry land budget.
+        int count = blocksPerIsland - 5;
         float radius = Mathf.Sqrt(count / Mathf.PI);
         float angle = Random.Range(0f, 2f * Mathf.PI);
         Vector2 axis = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
@@ -558,7 +559,41 @@ public class IslandManager : MonoBehaviour
         }
         islandCellSets.Add(islandGridSet);
         DistributeResources(occupiedCells, type, islandIdx, startPos);
+        // Use opposite coastal extremes so the intervening cell is always water.
+        // Break ties explicitly for identical results on all Photon clients.
+        var axisOut = ((VisualSeed ^ islandIdx) & 1) == 0 ? Vector2Int.right : Vector2Int.up;
+        AddOutpost(axisOut, 1);
+        AddOutpost(-axisOut, 2);
         RenderIsland(startPos, type, islandIdx, islandGridSet);
+
+        void AddOutpost(Vector2Int outward, int side)
+        {
+            var tangent = new Vector2Int(-outward.y, outward.x);
+            var origin = Vector2Int.RoundToInt(startPos);
+            var shore = origin;
+            int best = int.MinValue;
+            foreach (Vector2 cell in occupiedCells)
+            {
+                var g = Vector2Int.RoundToInt(cell);
+                var delta = g - origin;
+                int along = delta.x * outward.x + delta.y * outward.y;
+                int across = delta.x * tangent.x + delta.y * tangent.y;
+                int score = along * (4 * extent + 1) - 2 * Mathf.Abs(across) + (across > 0 ? 1 : 0);
+                if (score <= best || lake.Contains(g)) continue;
+                shore = g;
+                best = score;
+            }
+            for (int x = 0; x < side; x++)
+            for (int y = 0; y < side; y++)
+            {
+                var tile = shore + outward * (2 + x) + tangent * y;
+                islandGridSet.Add(tile);
+                allLandCells.Add(tile);
+                cellToIslandIndex[tile] = islandIdx;
+            }
+            if (BuildingManager.Instance != null)
+                BuildingManager.Instance.PlaceStegAt(shore + outward, isLocal: false);
+        }
     }
 
     private static HashSet<Vector2Int> CreateLakes(Vector2Int origin, IslandType biome, HashSet<Vector2Int> land, int seed)

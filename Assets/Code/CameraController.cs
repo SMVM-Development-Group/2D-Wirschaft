@@ -345,7 +345,7 @@ public class CameraController : MonoBehaviour
                 {
                     float turn = Mathf.DeltaAngle(lastPinchAngle, angle);
                     if (Mathf.Abs(turn) > .3f && Mathf.Abs(turn) < 45f)
-                        IslesView.Orbit(cam, new Vector2(-turn * 4f, 0f));
+                        IslesView.Orbit(cam, new Vector2(turn * 4f, 0f));
                 }
                 // Pan camera with midpoint movement
                 Vector2 centerDelta = center - lastPinchCenter;

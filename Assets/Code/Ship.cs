@@ -950,6 +950,42 @@ public class Ship : MonoBehaviour
         }
     }
 
+    // Start at the nearest deck touching the hull. Only follow connected deck tiles.
+    internal List<Vector2Int> DockTiles(int capacity)
+    {
+        Vector2 center = transform.position;
+        float reachX = ((buildingInstance != null ? buildingInstance.FootprintWidth : 1) + 1) * .5f;
+        float reachY = ((buildingInstance != null ? buildingInstance.FootprintHeight : 1) + 1) * .5f;
+        float best = float.PositiveInfinity;
+        Vector2Int first = default;
+        for (int x = Mathf.FloorToInt(center.x - reachX); x <= Mathf.CeilToInt(center.x + reachX); x++)
+        for (int y = Mathf.FloorToInt(center.y - reachY); y <= Mathf.CeilToInt(center.y + reachY); y++)
+        {
+            var tile = new Vector2Int(x, y);
+            Vector2 delta = (Vector2)tile - center;
+            if (Mathf.Abs(delta.x) > reachX + .01f || Mathf.Abs(delta.y) > reachY + .01f ||
+                delta.sqrMagnitude >= best || !BuildingManager.IsStegAt(tile)) continue;
+            best = delta.sqrMagnitude;
+            first = tile;
+        }
+        var deck = new List<Vector2Int>();
+        if (float.IsInfinity(best)) return deck;
+        deck.Add(first);
+        for (int i = 0; i < deck.Count && deck.Count < capacity; i++)
+        {
+            Add(deck[i] + Vector2Int.up);
+            Add(deck[i] + Vector2Int.down);
+            Add(deck[i] + Vector2Int.left);
+            Add(deck[i] + Vector2Int.right);
+        }
+        return deck;
+
+        void Add(Vector2Int tile)
+        {
+            if (deck.Count < capacity && BuildingManager.IsStegAt(tile) && !deck.Contains(tile)) deck.Add(tile);
+        }
+    }
+
     public void UnloadAllToIsland()
     {
         if (!isLocal) return;
@@ -957,8 +993,10 @@ public class Ship : MonoBehaviour
         // Stop auto-boarding immediately so unloaded soldiers aren't sucked straight back onto the ship!
         autoBoardNearbySoldiers = false;
 
-        Vector2 landPos = FindNearestLandTile(12);
-        if (!IslandManager.IsLand(landPos))
+        var deck = DockTiles(slots.Count);
+        int nextDeck = 0;
+        Vector2 landPos = deck.Count > 0 ? (Vector2)deck[0] : FindNearestLandTile(12);
+        if (deck.Count == 0 && !IslandManager.IsLand(landPos))
         {
             NotificationManager.Instance?.Notify("ship_no_land", "Kein Land in Reichweite zum Ausladen! Fahre näher an eine Küste.", 3f, NotificationType.Warning);
             AudioManager.Instance?.PlayErrorSound();
@@ -979,7 +1017,7 @@ public class Ship : MonoBehaviour
             }
             else if (slot.content == ShipSlot.SlotContent.Builder)
             {
-                Vector2 spawnP = FindSafeLandAround(landPos, 5, usedTiles);
+                Vector2 spawnP = deck.Count > 0 ? (Vector2)deck[nextDeck++ % deck.Count] : FindSafeLandAround(landPos, 5, usedTiles);
                 if (slot.villager != null)
                 {
                     if (slot.villager == repairWorker) CancelRepair();
@@ -996,7 +1034,7 @@ public class Ship : MonoBehaviour
             }
             else if (slot.content == ShipSlot.SlotContent.Soldier)
             {
-                Vector2 spawnP = FindSafeLandAround(landPos, 6, usedTiles);
+                Vector2 spawnP = deck.Count > 0 ? (Vector2)deck[nextDeck++ % deck.Count] : FindSafeLandAround(landPos, 6, usedTiles);
                 if (slot.loadedSoldierRef != null)
                 {
                     slot.loadedSoldierRef.transform.position = new Vector3(spawnP.x, spawnP.y, -0.24f);
@@ -1043,8 +1081,10 @@ public class Ship : MonoBehaviour
         }
         else if (slot.content == ShipSlot.SlotContent.Builder)
         {
-            Vector2 landPos = FindNearestLandTile(14);
-            if (!IslandManager.IsLand(landPos)) return false;
+            var deck = DockTiles(1);
+            Vector2 landPos = deck.Count > 0 ? (Vector2)deck[0] : FindNearestLandTile(14);
+            if (deck.Count == 0 && !IslandManager.IsLand(landPos)) return false;
+            autoBoardNearbySoldiers = false;
             if (slot.villager != null)
             {
                 if (slot.villager == repairWorker) CancelRepair();
@@ -1056,8 +1096,10 @@ public class Ship : MonoBehaviour
         }
         else if (slot.content == ShipSlot.SlotContent.Soldier)
         {
-            Vector2 landPos = FindNearestLandTile(14);
-            if (!IslandManager.IsLand(landPos)) return false;
+            var deck = DockTiles(1);
+            Vector2 landPos = deck.Count > 0 ? (Vector2)deck[0] : FindNearestLandTile(14);
+            if (deck.Count == 0 && !IslandManager.IsLand(landPos)) return false;
+            autoBoardNearbySoldiers = false;
             if (slot.loadedSoldierRef != null)
             {
                 slot.loadedSoldierRef.transform.position = new Vector3(landPos.x, landPos.y, -0.24f);

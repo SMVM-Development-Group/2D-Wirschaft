@@ -18,6 +18,7 @@ public class ArrowProjectile : MonoBehaviour
     private WeaponMod weaponMod;
     private float trailTimer;
     private Action onImpact;
+    private Action<Vector2> onAreaImpact;
     private SpriteRenderer mainSr;
     private SpriteRenderer shadowSr;
     private Transform shadowTrans;
@@ -40,12 +41,14 @@ public class ArrowProjectile : MonoBehaviour
         Action onImpactCallback,
         bool isCannon = false,
         bool isFireBolt = false,
-        WeaponMod mod = WeaponMod.None)
+        WeaponMod mod = WeaponMod.None,
+        Action<Vector2> onAreaImpact = null)
     {
         // Hide visual if both ends are completely outside live sight, still execute gameplay impact!
         GameObject obj = new GameObject(isCannon ? "CannonballProjectile" : (isFireBolt ? "FireBoltProjectile" : "ArrowProjectile"));
         obj.transform.position = new Vector3(from.x, from.y, -0.36f);
         ArrowProjectile proj = obj.AddComponent<ArrowProjectile>();
+        proj.onAreaImpact = onAreaImpact;
         proj.Initialize(from, to, targetTransform, onImpactCallback, isCannon, isFireBolt, mod);
     }
 
@@ -184,6 +187,7 @@ public class ArrowProjectile : MonoBehaviour
                 CombatVFX.SpawnArrowImpact(targetPos, isFireBolt, weaponMod);
 
             onImpact?.Invoke();
+            onAreaImpact?.Invoke(targetPos);
             Destroy(gameObject);
         }
     }

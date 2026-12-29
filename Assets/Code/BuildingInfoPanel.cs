@@ -809,8 +809,8 @@ public class BuildingInfoPanel : MonoBehaviour
             {
                 txtStatsBody.text =
                     $"<b>Besatzung:</b> {workers} / {needed} Wache\n" +
-                    $"<b>Reichweite:</b> {d.towerRange:0} Felder  ·  <b>Schaden:</b> {d.towerDamage}\n" +
-                    $"<b>Feuerrate:</b> alle {d.towerAttackCooldown:0.0}s (Tag & Nacht aktiv)";
+                    $"<b>Reichweite:</b> {d.towerRange:0} Felder  ·  <b>Schaden:</b> {d.towerDamage} (Schiffe {d.towerDamage * DefenseTower.ShipDamageMultiplier})\n" +
+                    $"<b>Feuerrate:</b> alle {d.towerAttackCooldown:0.0}s | Radius: 1 Feld";
             }
             else if (isColonyWh)
             {
