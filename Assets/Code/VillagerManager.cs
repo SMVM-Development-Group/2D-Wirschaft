@@ -32,8 +32,10 @@ public class VillagerManager : MonoBehaviour
     private float workerAssignTimer;
     private float cachedFoodMoodEffect;
 
+    private System.Predicate<Villager> removeDestroyed;
     private void Awake()
     {
+        removeDestroyed = RemoveDestroyed;
         if (Instance == null)
         {
             Instance = this;
@@ -55,7 +57,7 @@ public class VillagerManager : MonoBehaviour
 
     private void Update()
     {
-        activeVillagers.RemoveAll(v => v == null);
+        activeVillagers.RemoveAll(removeDestroyed);
 
         workerAssignTimer += Time.deltaTime;
         if (workerAssignTimer >= 0.45f)
@@ -96,46 +98,78 @@ public class VillagerManager : MonoBehaviour
         return best;
     }
 
-    private readonly List<int> snapshot = new List<int>();
-    private readonly Dictionary<int, Villager> remoteById = new Dictionary<int, Villager>();
+    // Keep the four-int wire format. Even with five bytes per encoded int,
+    // a full packet stays below 1 KB before the Photon headers.
+    private const int SnapshotFields = 48 * 4;
+    private readonly List<int> snapshot = new List<int>(SnapshotFields);
+    private readonly Dictionary<int, Villager> villagersById = new();
+    private readonly Dictionary<int, (Vector3Int state, bool repeat)> sentStates = new();
+    private int snapshotTick;
+
+    private bool RemoveDestroyed(Villager v)
+    {
+        if (v != null) return false;
+        // A destroyed Unity object still has its managed netId.
+        if (!ReferenceEquals(v, null)) ForgetVillager(v);
+        return true;
+    }
+
+    private void ForgetVillager(Villager v)
+    {
+        if (!villagersById.TryGetValue(v.netId, out var current) || !ReferenceEquals(current, v)) return;
+        villagersById.Remove(v.netId);
+        sentStates.Remove(v.netId);
+    }
+
+    internal void RefreshVillagerSnapshots() => sentStates.Clear();
+
+    private void FlushSnapshot(System.Action<int[]> send)
+    {
+        if (snapshot.Count == 0) return;
+        send(snapshot.ToArray());
+        snapshot.Clear();
+    }
 
     private void BroadcastVillagers()
     {
         if (!PhotonNetwork.InRoom || PhotonNetwork.CurrentRoom.PlayerCount < 2) return;
-        snapshot.Clear();
+        CollectVillagerSnapshots(data => NetEvents.RaiseUnreliable(NetEvents.VillagerState, data));
+    }
+
+    private void CollectVillagerSnapshots(System.Action<int[]> send)
+    {
+        snapshotTick = (snapshotTick + 1) & 7;
         foreach (var v in activeVillagers)
         {
             if (v == null || !v.isLocal || v.Health <= 0f) continue;
             Vector2 pos = v.transform.position;
+            int hp = Mathf.Max(1, Mathf.RoundToInt(v.Health));
+            var state = new Vector3Int(Mathf.RoundToInt(pos.x * 100f), Mathf.RoundToInt(pos.y * 100f),
+                v.Exposed ? hp : -hp);
+            // Repeat changes once. Stagger idle refreshes over eight ticks so lost
+            // packets repair themselves without periodic full-population spikes.
+            bool changed = !sentStates.TryGetValue(v.netId, out var last) || last.state != state;
+            if (!changed && !last.repeat && (v.netId & 7) != snapshotTick) continue;
+            sentStates[v.netId] = (state, changed);
             snapshot.Add(v.netId);
-            snapshot.Add(Mathf.RoundToInt(pos.x * 100f));
-            snapshot.Add(Mathf.RoundToInt(pos.y * 100f));
-            // Negative HP marks sleeping residents and passengers as hidden.
-            snapshot.Add(Mathf.RoundToInt(v.Exposed ? v.Health : -v.Health));
+            snapshot.Add(state.x);
+            snapshot.Add(state.y);
+            snapshot.Add(state.z);
+            if (snapshot.Count == SnapshotFields) FlushSnapshot(send);
         }
-        if (snapshot.Count > 0) NetEvents.RaiseUnreliable(NetEvents.VillagerState, snapshot.ToArray());
+        FlushSnapshot(send);
     }
 
     public void ReceiveVillagers(int sender, int[] data)
     {
-        remoteById.Clear();
-        foreach (var v in activeVillagers)
-            if (v != null && !v.isLocal && v.ownerActorNumber == sender) remoteById[v.netId] = v;
-
         for (int i = 0; i + 3 < data.Length; i += 4)
-            if (remoteById.TryGetValue(data[i], out Villager v))
+            if (villagersById.TryGetValue(data[i], out Villager v) && v && !v.isLocal && v.ownerActorNumber == sender)
                 v.ApplySnapshot(new Vector2(data[i + 1], data[i + 2]) * 0.01f, data[i + 3]);
     }
 
     public Villager FindByNetId(int netId)
     {
-        if (netId <= 0) return null;
-        for (int i = 0; i < activeVillagers.Count; i++)
-        {
-            Villager v = activeVillagers[i];
-            if (v != null && v.netId == netId) return v;
-        }
-        return null;
+        return netId > 0 && villagersById.TryGetValue(netId, out var v) && v ? v : null;
     }
 
     public int GetLocalVillagerCount()
@@ -297,6 +331,7 @@ public class VillagerManager : MonoBehaviour
         }
 
         activeVillagers.Add(v);
+        villagersById[v.netId] = v;
         if (v.isLocal) censusFrame = -1;
         return v;
     }
@@ -421,7 +456,7 @@ public class VillagerManager : MonoBehaviour
 
     public void NotifyVillagerConverted(Villager v)
     {
-        if (v != null) activeVillagers.Remove(v);
+        if (v != null && activeVillagers.Remove(v)) ForgetVillager(v);
     }
 
     private void UpdateFoodAndMood()

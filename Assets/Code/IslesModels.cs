@@ -44,7 +44,7 @@ public sealed partial class IslesView
     void Refresh(Vector2 center,IslandManager im,float night){
         darkness=night;
         seen.Clear();lights.Clear();
-        smallUnits.Clear();iconNodes.Clear();assigned.Clear();
+        smallUnits.Clear();queuedUnits.Clear();iconNodes.Clear();assigned.Clear();
         int nodeCount=0;
         batchesDirty|=nodeVersion!=im.NodeVersion||batchLayout!=layoutHash;
         batchLayout=layoutHash;
@@ -88,6 +88,8 @@ public sealed partial class IslesView
             var cell=Vector2Int.RoundToInt(crop.pos);
             if((uint)(cell.x-origin.x)<=radius*2&&(uint)(cell.y-origin.y)<=radius*2)nextWheat.Add(cell);
         }
+        bool instanceProps=!distantNodes&&!buildIconsActive&&Application.isPlaying&&SystemInfo.supportsInstancing;
+        foreach(var group in resourceInstances.Values)group?.Begin(layoutHash);
         foreach(var sector in im.nodeSectors.Values){
             // The half-diagonal of a 16x16 bucket is <12. Keep the 12-unit
             // prefetch margin in addition to this bound, even during orbit.
@@ -96,6 +98,7 @@ public sealed partial class IslesView
                 if(buildIconsActive&&Near(node.pos))iconNodes.Add(node);
                 if(node.type==ResourceType.Wheat)continue;
                 if(node.type==ResourceType.None||!Near(node.pos)||!node.sr||!node.sr.enabled||BuildingManager.IsOccupied(node.pos))continue;
+                if(instanceProps&&node.sr.gameObject.activeInHierarchy&&InstanceNode(node.sr,node.pos,node.type))continue;
                 if(!distantNodes&&proxies.ContainsKey(node.sr)){seen.Add(node.sr);continue;}
                 if(buildIconsActive)continue;
                 if(!distantNodes&&(!Application.isPlaying||Application.isBatchMode)){
@@ -117,11 +120,12 @@ public sealed partial class IslesView
             batchesDirty=true;
         }
         UpdateWheat(im.VisualSeed);
-        foreach(var v in villagers){
-            if(!v||!v.gameObject.activeInHierarchy||!Near(v.transform.position)||v.IsOnShip()||(!v.isLocal&&!RenderVisible(v.transform.position)))continue;
+        RankVillagers();
+        foreach(var entry in villagerRanks){
+            var v=entry.unit;
             var a=v.Visual;
             var site=v.AssignedBuilding;
-            if(!distantUnits&&site&&v.IsAtWorkplace&&site.IsCurrentlyWorkTime()&&!site.IsProductionPaused&&site.IsConstructed()&&Model(site.data) is string name&&!site.data.shipData&&assigned.Add(site))
+            if(detailedVillagers.Contains(v)&&site&&v.IsAtWorkplace&&site.IsCurrentlyWorkTime()&&!site.IsProductionPaused&&site.IsConstructed()&&Model(site.data) is string name&&!site.data.shipData&&assigned.Add(site))
                 Show(v,"Job_"+name,site.FootprintWidth,site.FootprintHeight,a,site);
             else if(a!=null&&a.Visible)Show(v,a.Model,1,1,a);
         }
@@ -131,6 +135,7 @@ public sealed partial class IslesView
             var s=entry.unit;
             Show(s,s.Visual.Model,1,1,s.Visual);
         }
+        foreach(var entry in smallUnits)if(entry.owner is Soldier)queuedUnits.Add(entry.owner);
         foreach(var pier in BuildingManager.Piers)
             if(pier&&Near(pier.transform.position)&&FogProjector.IsExplored(pier.transform.position)&&!pier.GetComponent<BuildingInstance>())Show(pier,"Steg");
         stale.Clear();
@@ -231,6 +236,8 @@ public sealed partial class IslesView
         readonly MaterialPropertyBlock block=new();
         readonly MaterialPropertyBlock flashBlock=new();
         readonly Renderer[] renderers;
+        readonly List<(Renderer renderer,Transform bone,List<Matrix4x4> batch)> rigParts;
+        bool individualPose;
         readonly int angle;
         readonly Ship ship;
         readonly Transform ring;
@@ -276,6 +283,7 @@ public sealed partial class IslesView
                 if(first)first.SampleAnimation(model,(house||owner is Steg)&&!boat?first.length:0);
             }
             renderers=mesh.GetComponentsInChildren<Renderer>(true);
+            if(unit!=null&&Application.isPlaying&&SystemInfo.supportsInstancing)rigParts=new(renderers.Length);
             angle=owner is Transform?PlacementManager.Instance.PreviewAngle:Mathf.RoundToInt(owner.transform.eulerAngles.z);
             bool rotated=angle%180!=0&&!boat;
             Bounds bounds=new Bounds();bool initial=true;
@@ -283,6 +291,9 @@ public sealed partial class IslesView
                 if(unit==null||!(r is SkinnedMeshRenderer)){
                     if(initial){bounds=r.bounds;initial=false;}else bounds.Encapsulate(r.bounds);
                 }
+            }
+            foreach(var r in renderers){
+                bool custom=false;
                 var mats=r.sharedMaterials;
                 for(int i=0;i<mats.Length;i++){
                     string origName=mats[i]?mats[i].name:"";
@@ -291,6 +302,7 @@ public sealed partial class IslesView
                     if(soldier){
                         bool isSkinOrHair=origName.StartsWith("Skin")||origName.StartsWith("Hair")||r.name.StartsWith("Eye");
                         if(!isSkinOrHair){
+                            custom=true;
                             if(origName.StartsWith("Alloy")||origName.Contains("Steel")||origName.Contains("Metal")||origName.Contains("Blade")||origName.Contains("Weapon")||origName.Contains("Shield"))
                                 weaponMats.Add((r,i));
                             else if(origName.Contains("Trim")||origName.Contains("Belt"))
@@ -302,6 +314,16 @@ public sealed partial class IslesView
                     mats[i]=view.Convert(mats[i],id=="Laubbaum"||id=="Nadelbaum"||id=="Obstbaum");
                 }
                 r.sharedMaterials=mats;
+                // Small accessories cost a separate draw in every shadow cascade.
+                // Keep the main silhouette on Normal and all parts on Expensive.
+                bool shadows=view.mode==3||unit==null||view.mode==2&&r.bounds.size.sqrMagnitude>.04f*bounds.size.sqrMagnitude;
+                if(!shadows)r.shadowCastingMode=UnityEngine.Rendering.ShadowCastingMode.Off;
+                if(rigParts!=null&&!custom&&r is MeshRenderer&&r.enabled&&r.gameObject.activeInHierarchy&&
+                    mats.Length==1&&mats[0]&&mats[0].enableInstancing&&r.TryGetComponent(out MeshFilter filter)&&
+                    filter.sharedMesh&&filter.sharedMesh.subMeshCount==1){
+                    rigParts.Add((r,r.transform,view.RigBatch(filter.sharedMesh,mats[0],shadows)));
+                    r.forceRenderingOff=true;
+                }
             }
             float span=Mathf.Max(.001f,Mathf.Max(bounds.size.x,bounds.size.z));
             float houseFill=(w==1&&d==1&&id!="Steg")?1.04f:.97f;
@@ -790,6 +812,8 @@ public sealed partial class IslesView
                 ApplyWeaponAppearance(v,rebuildGear:true);
             }
         }
+        AnimationClip lastClip;
+        float nextPoseTime;
         int staticLayout;
         bool placed;
         float windowNight=-1;
@@ -802,6 +826,13 @@ public sealed partial class IslesView
                 return;
             }
             Tick(v);
+            if(rigParts==null||!root.activeSelf)return;
+            if(hadFlash!=individualPose){
+                individualPose=hadFlash;
+                foreach(var part in rigParts)part.renderer.forceRenderingOff=!individualPose;
+            }
+            if(!individualPose)
+                foreach(var part in rigParts)part.batch.Add(part.bone.localToWorldMatrix);
         }
         public void Tick(IslesView v){
             bool hideForBuildIcons=v.buildIconsActive&&owner is SpriteRenderer;
@@ -902,6 +933,16 @@ public sealed partial class IslesView
                 ApplyUnitCombatKinematics(actionName,unit.Phase);
             }
             if(!house||boat||building&&!building.IsConstructed()||!finished){
+                // Sample locomotion separately from world movement. Camera, heading,
+                // position, combat and death still advance on every rendered frame.
+                if(unit!=null&&!site&&Application.isPlaying&&!Application.isBatchMode&&
+                    (unit.ActionName=="Idle"||unit.ActionName=="Walk")){
+                    if(clip==lastClip&&Time.time<nextPoseTime)return;
+                    float interval=1f/(v.mode==1?30f:60f);
+                    nextPoseTime=clip==lastClip&&Time.time-nextPoseTime<interval
+                        ?nextPoseTime+interval:Time.time+interval;
+                }
+                lastClip=clip;
                 clip.SampleAnimation(animation.gameObject,time);
                 finished=owner is SpriteRenderer||house&&(!building||building.IsConstructed());
             }

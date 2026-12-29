@@ -53,6 +53,7 @@ public class Ship : MonoBehaviour
     private const float AutoBoardRadius = 7.5f;
 
     private BuildingInstance buildingInstance;
+    internal BuildingInstance Building => buildingInstance;
     private SpriteRenderer spriteRenderer;
     private readonly List<Vector2> currentPath = new List<Vector2>();
     private int currentWaypointIndex;

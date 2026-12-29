@@ -919,7 +919,7 @@ public class Soldier : MonoBehaviour
         CombatVFX.SpawnMeleeSlash(transform.position, strikePos, soldierType, isCounter, weaponMod);
         if (PhotonNetwork.InRoom)
         {
-            NetEvents.RaiseUnreliable(NetEvents.MeleeSlashVfx, new object[]
+            GameManager.SendAttackEffect(new object[]
             {
                 transform.position.x, transform.position.y,
                 strikePos.x, strikePos.y,
@@ -945,7 +945,7 @@ public class Soldier : MonoBehaviour
         AudioManager.Instance?.PlayBowSound(transform.position);
         if (PhotonNetwork.InRoom)
         {
-            NetEvents.RaiseUnreliable(NetEvents.SoldierAttackVfx, new object[] { from.x, from.y, to.x, to.y, false, fireBolt, netId, (int)weaponMod });
+            GameManager.SendAttackEffect(new object[] { from.x, from.y, to.x, to.y, false, fireBolt, netId, (int)weaponMod });
         }
     }
 

@@ -2,10 +2,8 @@ using UnityEngine;
 using UnityEngine.UI;
 using System.Collections.Generic;
 using TMPro;
-#if UNITY_WEBGL && !UNITY_EDITOR
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
-#endif
 
 [DefaultExecutionOrder(9000)]
 public sealed partial class IslesView : MonoBehaviour
@@ -256,6 +254,9 @@ public sealed partial class IslesView : MonoBehaviour
         Release(leaves);Release(wake);Release(fields);Release(leafTips);
         planted.Clear();nextWheat.Clear();
         Release(circle);Release(marker);Release(stone);Release(ground);Release(water);Release(seaMesh);Release(vision);Release(sightTexture);
+        // Destroy runs at frame end. Reopening in this frame must not reuse
+        // a foundation or foliage material already scheduled for destruction.
+        stone=leafTips=null;
         FogProjector.CellDiscovered-=RememberCell;
         sight=explored=null;sightTexture=null;
         DisposeCombat3D();
@@ -288,6 +289,14 @@ public sealed partial class IslesView : MonoBehaviour
         circle=new Mesh{vertices=rim,triangles=triangles};
         world=new GameObject("Island display");
         view=Child("Strategy").AddComponent<Camera>();
+        // The strategy shaders sample neither the camera colour nor depth copy.
+        // On PC, slot 1 uses the existing forward renderer without the deferred
+        // G-buffer and SSAO passes. Keep full shading on the highest preset.
+        var cameraData=view.GetUniversalAdditionalCameraData();
+        cameraData.requiresColorTexture=false;
+        cameraData.requiresDepthTexture=false;
+        if(mode<3&&GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipe&&pipe.name=="PC_RPAsset")
+            cameraData.SetRenderer(1);
         view.orthographic=true;view.clearFlags=CameraClearFlags.SolidColor;
         view.backgroundColor=new Color(.014f,.032f,.066f);
         SyncCamera();
@@ -300,7 +309,8 @@ public sealed partial class IslesView : MonoBehaviour
             l.cullingMask=view.cullingMask;l.color=new Color(1,.51f,.16f);l.range=3;l.intensity=0;lamps.Add(l);
         }
         ground=new Material(Resources.Load<Shader>(Folder+"Coast"));
-        water=new Material(ground);water.SetFloat("_Sea",1);water.SetFloat("_Detail",settings.detail);
+        // Render opaque land before the full-screen sea so depth can reject covered pixels.
+        water=new Material(ground){renderQueue=2001};water.SetFloat("_Sea",1);water.SetFloat("_Detail",settings.detail);
         leaves=new Material(ground);leaves.SetFloat("_Sea",2);
         wake=new Material(water){renderQueue=2010};wake.SetFloat("_Sea",3);
         IslandManager.ReliefChanged+=ResourceChanged;
@@ -365,6 +375,7 @@ public sealed partial class IslesView : MonoBehaviour
                 if(pair.Key)pair.Value.TickVisible(this);
                 else pair.Value.root.SetActive(false);
             }
+            DrawRigBatches();
             TickCombat3D(Time.deltaTime);
             source.cullingMask=oldMask&(1<<5);
         }catch(System.Exception e){Debug.LogException(e);Close();PlayerPrefs.SetInt(Key,0);}
@@ -416,8 +427,8 @@ public sealed partial class IslesView : MonoBehaviour
         float blades=mode==1?24:mode==2?16:9;
         bool grass=px>blades*(showGrass?.9f:1.1f)&&halfHeight<(showGrass?52:44);
         bool crop=px>blades*.72f*(showWheat?.9f:1.1f)&&halfHeight<(showWheat?52:44);
-        bool units=mode<3&&px<(mode==1?30:17)*(distantUnits?1.12f:.9f);
-        bool nodes=mode<3&&px<(mode==1?22:14)*(distantNodes?1.12f:.9f);
+        bool units=px<(mode==1?30:mode==2?20:12)*(distantUnits?1.12f:.9f);
+        bool nodes=px<(mode==1?22:mode==2?14:9)*(distantNodes?1.12f:.9f);
         bool changed=grass!=showGrass||crop!=showWheat||units!=distantUnits||nodes!=distantNodes;
         showGrass=grass;showWheat=crop;distantUnits=units;distantNodes=nodes;
         if(mode==1&&changed)sun.shadows=units?LightShadows.None:LightShadows.Hard;

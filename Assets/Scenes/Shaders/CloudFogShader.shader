@@ -150,8 +150,8 @@ Shader "Custom/CloudFogShader"
                 float fringe = explored + (body - 0.5) * rim * 0.5;
                 float edgeSoft = lerp(fringe, smoothstep(0.0, 0.94, fringe), 0.65);
 
-                // Keep explored terrain readable through a thin veil.
-                fixed4 shroudCol = fixed4(half3(0.21, 0.31, 0.48) * dayTint, 0.18);
+                // Darken explored land and water outside current vision.
+                fixed4 shroudCol = fixed4(half3(0.025, 0.045, 0.08) * dayTint, 0.32);
 
                 fixed4 baseCloud = lerp(unexploredCol, shroudCol, saturate(edgeSoft));
                 fixed4 finalCol  = lerp(baseCloud, fixed4(0, 0, 0, 0), saturate(visible));

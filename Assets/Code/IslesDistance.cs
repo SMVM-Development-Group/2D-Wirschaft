@@ -13,16 +13,15 @@ public sealed partial class IslesView
     bool SoldierVisible(Soldier s)=>s&&s.gameObject.activeInHierarchy&&!s.isEmbarked&&
         s.Visual!=null&&s.Visual.Ready&&(s.IsOwnedByLocalPlayer||RenderVisible(s.Position2D));
     void EnsureMovingUnits(){
-        queuedUnits.Clear();
-        foreach(var entry in smallUnits)if(entry.owner)queuedUnits.Add(entry.owner);
+        // Refresh rebuilds queuedUnits. A promoted soldier stays covered by its proxy.
         foreach(var s in trackedSoldiers){
-            if(!s||!OnScreen(s.Position2D,2f,5f)||proxies.ContainsKey(s)||queuedUnits.Contains(s)||!SoldierVisible(s))continue;
+            if(!s||!OnScreen(s.Position2D,2f,5f)||queuedUnits.Contains(s)||proxies.ContainsKey(s)||!SoldierVisible(s))continue;
             queuedUnits.Add(s);
             smallUnits.Add((s,s.Visual,s.Visual.Model,null));
         }
         foreach(var ship in Ship.ActiveShips){
             if(!ship||!ship.gameObject.activeInHierarchy)continue;
-            var b=ship.GetComponent<BuildingInstance>();
+            var b=ship.Building;
             if(!b||!b.data||proxies.ContainsKey(b)||!OnScreen(b.transform.position,Mathf.Max(b.FootprintWidth,b.FootprintHeight)*2+2,8f)||
                 (!b.isLocal&&!RenderVisible(b.transform.position)))continue;
             string id=Model(b.data)??(ship.shipLevel>=3?"LargeShip":ship.shipLevel==2?"MediumShip":"SmallShip");
@@ -38,6 +37,8 @@ public sealed partial class IslesView
     readonly Dictionary<string,GameObject> assets=new();
     readonly HashSet<BuildingInstance> assigned=new();
     readonly List<(Soldier unit,float score)> soldierRanks=new();
+    readonly List<(Villager unit,float score)> villagerRanks=new();
+    readonly HashSet<Villager> detailedVillagers=new();
     readonly HashSet<Soldier> detailedSoldiers=new();
     readonly List<Vector3> renderVision=new();
     int renderVisionFrame=-1,renderExploration=-1;
@@ -51,6 +52,31 @@ public sealed partial class IslesView
             renderVisionFrame=Time.frameCount;
         }
         return FogProjector.VisibleIn(renderVision,p);
+    }
+
+    // Dense settlements should not instantiate sixty-part rigs for every resident.
+    // Favour on-screen workers and keep existing models around the cutoff stable.
+    void RankVillagers(){
+        villagerRanks.Clear();detailedVillagers.Clear();
+        foreach(var v in villagers){
+            if(!v||!v.gameObject.activeInHierarchy||v.IsOnShip())continue;
+            Vector2 p=v.transform.position;
+            if(!OnScreen(p,12f,8f)||(!v.isLocal&&!RenderVisible(p)))continue;
+            bool working=v.IsAtWorkplace;
+            if(!working&&(v.Visual==null||!v.Visual.Visible))continue;
+            float score=(p-cameraCenter).sqrMagnitude;
+            if(!OnScreen(p,1.5f,4f))score+=1000000f;
+            if(working)score-=10000f;
+            if(proxies.ContainsKey(v))score-=25f;
+            villagerRanks.Add((v,score));
+        }
+        if(distantUnits)return;
+        int budget=mode==1?8:mode==2?16:32;
+        if(villagerRanks.Count>budget)villagerRanks.Sort((a,b)=>{
+            int c=a.score.CompareTo(b.score);
+            return c!=0?c:a.unit.netId.CompareTo(b.unit.netId);
+        });
+        for(int i=0;i<Mathf.Min(villagerRanks.Count,budget);i++)detailedVillagers.Add(villagerRanks[i].unit);
     }
 
     void RankSoldiers(){
@@ -67,8 +93,9 @@ public sealed partial class IslesView
             if(proxies.ContainsKey(s))score-=9f;
             soldierRanks.Add((s,score));
         }
-        if(distantUnits||mode==3)return;
-        int budget=mode==1?24:56;
+        if(distantUnits)return;
+        // Beyond the budget, keep each unit's animated, team-coloured overview art.
+        int budget=mode==1?16:mode==2?32:64;
         if(soldierRanks.Count>budget)soldierRanks.Sort((a,b)=>{
             int c=a.score.CompareTo(b.score);
             return c!=0?c:a.unit.netId.CompareTo(b.unit.netId);
@@ -76,7 +103,8 @@ public sealed partial class IslesView
         for(int i=0;i<Mathf.Min(soldierRanks.Count,budget);i++)detailedSoldiers.Add(soldierRanks[i].unit);
     }
     bool UseSprite(Component owner)=>distantUnits||
-        (mode<3&&owner is Soldier soldier&&!detailedSoldiers.Contains(soldier));
+        (owner is Soldier soldier&&!detailedSoldiers.Contains(soldier))||
+        (owner is Villager villager&&!detailedVillagers.Contains(villager));
     Shader distantShader;
     int nodeVersion,batchLayout;
     bool batchesDirty;
@@ -87,10 +115,12 @@ public sealed partial class IslesView
     void ClearDistant(){
         foreach(var batch in nodeBatches.Values){Release(batch.mesh);Release(batch.material);}
         foreach(var batch in unitBatches.Values){Release(batch.mesh);Release(batch.material);}
+        resourceInstances.Clear();rigBatches.Clear();
         unitBatches.Clear();activeSheets.Clear();
         nodeBatches.Clear();smallUnits.Clear();smallNodes.Clear();queuedUnits.Clear();
         iconNodes.Clear();assigned.Clear();assets.Clear();seen.Clear();stale.Clear();expired.Clear();
         batchesDirty=false;
+        villagerRanks.Clear();detailedVillagers.Clear();
         soldierRanks.Clear();detailedSoldiers.Clear();renderVision.Clear();renderVisionFrame=-1;
     }
     // One cutout draw per source atlas or canopy texture. Corners are expanded in view space.
@@ -158,10 +188,127 @@ public sealed partial class IslesView
         }
         foreach(var batch in nodeBatches.Values)batch.Upload();
     }
+    static void DrawInstances(Camera camera,Mesh mesh,Material material,int submesh,List<Matrix4x4> transforms,int count,bool shadows=true){
+        var rp=new RenderParams(material){
+            camera=camera,layer=Layer,receiveShadows=true,
+            shadowCastingMode=shadows?UnityEngine.Rendering.ShadowCastingMode.On:UnityEngine.Rendering.ShadowCastingMode.Off
+        };
+        for(int start=0;start<count;start+=250)
+            Graphics.RenderMeshInstanced(rp,mesh,submesh,transforms,Mathf.Min(250,count-start),start);
+    }
+
+    // Rigid parts of the animated figures share meshes. Each pose still comes
+    // from its own rig. Skinned parts, custom equipment and flashes render normally.
+    readonly Dictionary<(Mesh mesh,Material material,bool shadows),List<Matrix4x4>> rigBatches=new();
+    List<Matrix4x4> RigBatch(Mesh mesh,Material material,bool shadows){
+        var key=(mesh,material,shadows);
+        if(!rigBatches.TryGetValue(key,out var batch))rigBatches.Add(key,batch=new());
+        return batch;
+    }
+    void DrawRigBatches(){
+        foreach(var pair in rigBatches){
+            var batch=pair.Value;
+            if(batch.Count==0)continue;
+            DrawInstances(view,pair.Key.mesh,pair.Key.material,0,batch,batch.Count,pair.Key.shadows);
+            batch.Clear();
+        }
+    }
+
+    // Resource props keep their initial pose in the regular proxy path too. Sample
+    // one fitted model per species and reuse its parts across all visible cells.
+    sealed class ResourceInstances
+    {
+        sealed class Part
+        {
+            public Mesh mesh;
+            public Material[] materials;
+            public Matrix4x4 local;
+            public readonly List<Matrix4x4> transforms=new();
+        }
+        readonly List<Part> parts=new();
+        readonly List<Vector2> cells=new();
+        readonly List<int> visible=new();
+        readonly List<Matrix4x4> drawMatrices=new();
+        int layout,count;
+
+        public static ResourceInstances Create(IslesView view,SpriteRenderer owner,string id){
+            var prefab=view.Asset(id);
+            if(!prefab)return null;
+            var model=new Proxy(view,prefab,owner,id,1,1,null,null);
+            try{
+                model.Tick(view);
+                var result=new ResourceInstances();
+                var inverse=model.root.transform.worldToLocalMatrix;
+                foreach(var renderer in model.root.GetComponentsInChildren<Renderer>()){
+                    if(!renderer.enabled)continue;
+                    if(renderer is not MeshRenderer||!renderer.TryGetComponent(out MeshFilter filter))return null;
+                    var mesh=filter.sharedMesh;
+                    var materials=renderer.sharedMaterials;
+                    if(!mesh||materials.Length!=mesh.subMeshCount)return null;
+                    foreach(var material in materials)if(!material||!material.enableInstancing)return null;
+                    result.parts.Add(new Part{mesh=mesh,materials=materials,
+                        local=inverse*renderer.transform.localToWorldMatrix});
+                }
+                return result.parts.Count>0?result:null;
+            }finally{model.Dispose();}
+        }
+
+        public void Begin(int currentLayout){
+            count=0;
+            if(layout==currentLayout)return;
+            layout=currentLayout;
+            cells.Clear();
+            foreach(var part in parts)part.transforms.Clear();
+        }
+        public void Add(IslesView view,Vector2 cell,ResourceType type){
+            int index=count++;
+            if(index<cells.Count&&cells[index]==cell)return;
+            float jitter=Jitter(cell);
+            Vector2 p=cell+Scatter(jitter);
+            var matrix=Matrix4x4.TRS(XYZ(p,view.Height(p)),Quaternion.Euler(0,jitter*360,0),
+                Vector3.one*Scale(type,jitter));
+            if(index==cells.Count)cells.Add(cell);
+            else cells[index]=cell;
+            foreach(var part in parts){
+                var transform=matrix*part.local;
+                if(index==part.transforms.Count)part.transforms.Add(transform);
+                else part.transforms[index]=transform;
+            }
+        }
+        public void Draw(IslesView scene){
+            // Unity culls an entire instance group together. Keep the 12-tile
+            // prefetch ring cached but submit only models close to the viewport.
+            if(count==0)return;
+            visible.Clear();
+            for(int i=0;i<count;i++)if(scene.OnScreen(cells[i],2f,5f))visible.Add(i);
+            if(visible.Count==0)return;
+            foreach(var part in parts){
+                drawMatrices.Clear();
+                foreach(int i in visible)drawMatrices.Add(part.transforms[i]);
+                for(int i=0;i<part.materials.Length;i++)
+                    DrawInstances(scene.view,part.mesh,part.materials[i],i,drawMatrices,visible.Count);
+            }
+        }
+    }
+    readonly Dictionary<string,ResourceInstances> resourceInstances=new();
+    static string NodeModel(Vector2 p,ResourceType type){
+        if(type==ResourceType.Wood&&Mathf.PerlinNoise(p.x*.32f+13,p.y*.32f+35)>.54f)return "Nadelbaum";
+        return deposits[(int)type];
+    }
+    bool InstanceNode(SpriteRenderer owner,Vector2 p,ResourceType type){
+        string id=NodeModel(p,type);
+        if(!resourceInstances.TryGetValue(id,out var group)){
+            group=ResourceInstances.Create(this,owner,id);
+            resourceInstances.Add(id,group);
+            group?.Begin(layoutHash);
+        }
+        if(group==null)return false;
+        group.Add(this,p,type);
+        return true;
+    }
     void ShowNode(SpriteRenderer owner,Vector2 p,ResourceType type){
         if(proxies.ContainsKey(owner))return;
-        string id=deposits[(int)type];
-        if(type==ResourceType.Wood&&Mathf.PerlinNoise(p.x*.32f+13,p.y*.32f+35)>.54f)id="Nadelbaum";
+        string id=NodeModel(p,type);
         var prefab=Asset(id);
         if(!prefab)return;
         var proxy=new Proxy(this,prefab,owner,id,1,1,null,null);
@@ -181,7 +328,7 @@ public sealed partial class IslesView
         Color lighting=Color.Lerp(Color.white,new Color(.47f,.59f,.83f),night);
         for(int i=smallUnits.Count-1;i>=0;i--){
             var (owner,animation,id,site)=smallUnits[i];
-            if(!owner||!(owner is Soldier soldier?SoldierVisible(soldier):animation.Visible)||(!ReferenceEquals(site,null)&&!site))continue;
+            if(!owner||!animation.Ready||!(owner is Soldier soldier?SoldierVisible(soldier):animation.Visible)||(!ReferenceEquals(site,null)&&!site))continue;
             Vector2 p=owner.transform.position;
             if(!OnScreen(p,2f,5f))continue;
             if(owner is Villager v&&(v.IsOnShip()||!v.isLocal&&!RenderVisible(p)))continue;
@@ -215,6 +362,7 @@ public sealed partial class IslesView
         }
         if(buildIconsActive)return;
         if(!distantNodes){
+            foreach(var group in resourceInstances.Values)group?.Draw(this);
             while(smallNodes.Count>0&&created<10&&(created==0||Time.realtimeSinceStartupAsDouble<until)){
                 int i=smallNodes.Count-1;
                 var node=smallNodes[i];smallNodes.RemoveAt(i);

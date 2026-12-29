@@ -91,6 +91,8 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         PhotonNetwork.KeepAliveInBackground = 60f;
         PhotonNetwork.IsMessageQueueRunning = true;
 
+        if (PhotonNetwork.InRoom && !PhotonNetwork.OfflineMode)
+            PhotonNetwork.LocalPlayer.SetCustomProperties(new Hashtable { [EffectBatchKey] = true });
         EnsureRequiredManagers();
         ParseIslandAssignments();
 
@@ -115,10 +117,59 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         ApplyLobbyGameSpeed();
     }
 
+    // Only cosmetic soldier attacks are delayed. Damage, status and death events
+    // retain their original ordering and reliability.
+    private const string EffectBatchKey = "attackBatch1";
+    private const int EffectsPerPacket = 16;
+    private readonly List<object> attackEffects = new(EffectsPerPacket);
+    private double nextEffectTime;
+
+    internal static void SendAttackEffect(object[] effect)
+    {
+        if (!PhotonNetwork.InRoom || PhotonNetwork.CurrentRoom.PlayerCount < 2) return;
+        if (!Instance || !Instance.isActiveAndEnabled)
+        {
+            SendSingleEffect(effect);
+            return;
+        }
+        Instance.attackEffects.Add(effect);
+        if (Instance.attackEffects.Count == EffectsPerPacket) Instance.FlushEffects();
+    }
+
+    // Existing payloads use a cannon flag for projectiles and a soldier type for melee.
+    private static void SendSingleEffect(object[] effect) =>
+        NetEvents.RaiseUnreliable(effect[4] is bool ? NetEvents.SoldierAttackVfx : NetEvents.MeleeSlashVfx, effect);
+
+    private void FlushEffects()
+    {
+        bool batch = attackEffects.Count > 1;
+        if (batch)
+        {
+            foreach (var other in PhotonNetwork.CurrentRoom.Players.Values)
+                if (!other.IsLocal && !(other.CustomProperties[EffectBatchKey] is true))
+                {
+                    batch = false;
+                    break;
+                }
+        }
+        if (batch) NetEvents.RaiseUnreliable(NetEvents.AttackEffects, attackEffects.ToArray());
+        else foreach (object[] effect in attackEffects) SendSingleEffect(effect);
+        attackEffects.Clear();
+    }
+
     private void LateUpdate()
     {
-        if (!isGameScene || !PhotonNetwork.InRoom || PhotonNetwork.OfflineMode) return;
+        if (!isGameScene || !PhotonNetwork.InRoom || PhotonNetwork.OfflineMode || PhotonNetwork.CurrentRoom.PlayerCount < 2)
+        {
+            attackEffects.Clear();
+            return;
+        }
         double now = Time.unscaledTimeAsDouble;
+        if (attackEffects.Count > 0 && now >= nextEffectTime)
+        {
+            FlushEffects();
+            nextEffectTime = now + 0.05;
+        }
         if (now < nextMovementTime) return;
         nextMovementTime = now + MovementInterval;
 
@@ -550,6 +601,18 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
             case NetEvents.SoldierEmbarked:
                 if (photonEvent.CustomData is object[] sEmbData) ReceiveSoldierEmbarked(sEmbData);
+                break;
+
+            case NetEvents.AttackEffects:
+                if (photonEvent.CustomData is object[] effects && effects.Length <= EffectsPerPacket)
+                    foreach (var item in effects)
+                    {
+                        if (item is not object[] effect || effect.Length != 8 ||
+                            effect[0] is not float || effect[1] is not float || effect[2] is not float || effect[3] is not float ||
+                            effect[5] is not bool || effect[6] is not int || effect[7] is not int) continue;
+                        if (effect[4] is bool) ReceiveProjectileVfx(effect);
+                        else if (effect[4] is int) ReceiveMeleeSlashVfx(effect);
+                    }
                 break;
 
             case NetEvents.SoldierAttackVfx:
@@ -1216,6 +1279,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
     public override void OnPlayerEnteredRoom(Player newPlayer)
     {
         if (!isGameScene) return;
+        VillagerManager.Instance?.RefreshVillagerSnapshots();
         UpdateStatusText();
         NotificationManager.Instance?.Notify("player_join", $"{newPlayer.NickName} ist dem Spiel beigetreten.", 3f, NotificationType.Info);
 
