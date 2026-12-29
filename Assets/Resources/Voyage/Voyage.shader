@@ -50,8 +50,52 @@ float fleck(float2 p, float2 cell, float2 radius, float t){
     float2 q=(frac(p/cell)-offset)*cell/radius;
     return saturate(1-dot(q,q))*(.5+.5*sin(t+h*67));
 }
+float4 _Holes[3],_Shot;
+void damagedBrig(inout float3 c,float2 q,float t){
+    float sink=_Shot.w;
+    float split=ease((_Shot.y-.46)/1.8)*step(2.5,_Shot.x);
+    if(q.y>=0)paint(c,brig,float2(q.x+.5-.03*sin(q.y*100+t*3),.915-q.y*2.2),.38*saturate(1-q.y/.36)*(1-split));
+    if(q.y<.03+.009*sin(q.x*59+t*4)&&abs(q.x)<.85&&q.y>-1.2){
+        // Each impact defines a jagged seam. Move the four sections independently.
+        float3 cuts=float3(_Holes[0].x,_Holes[1].x,_Holes[2].x);
+        float3 heights=float3(_Holes[0].y,_Holes[1].y,_Holes[2].y);
+        [unroll] for(int j=0;j<4;j++){
+            if(j>0 && split==0)break;
+            float side=j-1.5;
+            float2 part=turn(q-float2(side*.083*split,sink*1.36+split*.035*abs(side)),side*.29*split);
+            float3 dy=part.y-heights;
+            float3 seams=cuts+.023*sin(dy*28)+.009*sin(dy*101)+.07*dy*float3(-1,.35,1);
+            float3 above=step(seams,part.xxx);
+            if(split>0 && abs(dot(above,float3(1,1,1))-j)>.1)continue;
+            float4 ink=picture(brig,part+float2(.5,.92));
+            [unroll] for(int k=0;k<3;k++){
+                if(k<_Shot.x){
+                    float2 v=part-_Holes[k].xy;
+                    float r=length(v)+.005*sin(v.x*350)*sin(v.y*420);
+                    ink.rgb*=.13+.87*smoothstep(.03,.065,r);
+                    ink.a*=smoothstep(.017,.026,r);
+                }
+            }
+            c=lerp(c,ink.rgb,ink.a*(1-smoothstep(.005,.03,q.y)));
+        }
+    }
+    if(_Shot.z>.5){
+        float f=saturate(_Shot.y/.46);
+        float2 ball=lerp(float2(.98,1.08),_Holes[min(2,(int)_Shot.x)].xy,f);
+        ball.y-=1.65*f*(1-f);
+        float2 v=(q-ball)/lerp(.072,.027,f);
+        c=lerp(c,float3(.025,.028,.04)+.35*saturate(1-length(v+.36)),1-smoothstep(.88,1,length(v)));
+    }else if(_Shot.x>.5){
+        float age=_Shot.y-.46;
+        float2 v=q-_Holes[max(0,(int)_Shot.x-1)].xy;
+        glow(c,v,.28,2*saturate(1-age*4));
+        v.y+=age*.21;
+        c=lerp(c,float3(.56,.51,.42),.63*saturate(1-age)*saturate(1-length(v)/(.05+age*.24)));
+    }
+}
 void ship(inout float3 c,float2 p,float w,float t){
     float2 q=turn(p/w-float2(0,.009*sin(t*1.9)),.024*sin(t*1.6));
+    if(w>200 && (_Shot.x>0 || _Shot.z>0)){damagedBrig(c,q,t);return;}
     if(q.y>=0)paint(c,brig,float2(q.x+.5-.03*sin(q.y*100+t*3),.915-q.y*2.2),.38*saturate(1-q.y/.36));
     paint(c,brig,q+float2(.5,.92),1);
 }
@@ -154,11 +198,11 @@ void paintCrispSailor(inout float3 col,sampler2D tex,float2 uv,float2 cellMin,fl
     sharpRgb=saturate(sharpRgb+float3(1.0,.86,.58)*rim);
     col=lerp(col,sharpRgb,sharpAlpha);
 }
-void sailor(inout float3 c,float2 p,int i){
+void sailorFrame(inout float3 c,float2 p,int i,float frameId){
     float4 a=crew[i],m=motion[i];
     float2 uv=turn(p-a.xy,m.x)/a.z*float2(.859375,.859375/m.y)+float2(.5,.9453125);
     if(!within(uv))return;
-    float2 cell=float2(fmod(a.w,8),floor(a.w/8));
+    float2 cell=float2(fmod(frameId,8),floor(frameId/8));
     float2 cellMin=(cell+.004)/8.0, cellMax=(cell+.996)/8.0;
     uv=(uv+cell)/8.0;
     if(m.z==0)paintCrispSailor(c,Sailor0,uv,cellMin,cellMax);
@@ -166,11 +210,20 @@ void sailor(inout float3 c,float2 p,int i){
     else if(m.z==2)paintCrispSailor(c,Sailor2,uv,cellMin,cellMax);
     else paintCrispSailor(c,Sailor3,uv,cellMin,cellMax);
 }
+void sailor(inout float3 c,float2 p,int i){
+    float f=crew[i].w;
+    float3 next=c;
+    sailorFrame(c,p,i,floor(f));
+    sailorFrame(next,p,i,ceil(f));
+    c=lerp(c,next,ease(frac(f)));
+}
 void chart(inout float3 c,float2 p,float t){
     float u=ease((elapsed-.35)/1.75),live=ease((zoom-.12)/.74);
     if(u<=0)return;
     float2 d=abs(p);
-    if(d.x<400*u+700*live&&d.y<216+500*live){
+    float3 behind=c;
+    float spread=ease(zoom/.74);
+    if(d.x<400*u+700*spread&&d.y<216+500*spread){
         c=float3(.82,.58,.28);
         if(d.x<391&&d.y<207){
             c=float3(.228,.43,.435);
@@ -179,7 +232,8 @@ void chart(inout float3 c,float2 p,float t){
         }
         float2 water=p;
         water.x+=1.6*sin(p.y*.36+t)+.8*sin(p.y*.8-t);
-        paint(c,ocean,water/float2(1280,720)+.5,live);
+        paint(c,ocean,frac(water/float2(1280,720)+.5),live);
+        c=lerp(behind,c,1-smoothstep(0,90,max(d.x-400*u,d.y-216)-450*spread));
         c=lerp(c,float3(1,.94,.63),.48*fleck(p,float2(38,30),float2(4,1),t));
         if(chartAge>0){
             float2 offset=(p-marker)*float2(1,-1)/chartScale;

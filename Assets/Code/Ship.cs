@@ -73,7 +73,7 @@ public class Ship : MonoBehaviour
     // Naval combat (for Military ships)
     private float lastCannonFireTime = -10f;
     private const float CannonRangeValue = 16f;
-    private const int CannonDamageValue = 28;
+    internal const int CannonDamageValue = 28;
     private const float CannonCooldown = 2.3f;
     public int CannonDamage => CannonDamageValue;
     public float CannonRange => CannonRangeValue;
@@ -260,6 +260,7 @@ public class Ship : MonoBehaviour
             return;
         }
 
+        pierTarget = null;
         CancelExploration();
         StartRoute(path, destination);
     }
@@ -283,6 +284,7 @@ public class Ship : MonoBehaviour
 
     public void StopMovementCommand()
     {
+        pierTarget = null;
         CancelExploration();
         EndRoute();
     }
@@ -310,7 +312,7 @@ public class Ship : MonoBehaviour
     {
         if (IsExploring) { StopMovementCommand(); return; }
         if (!isLocal || isLocalAI || isSinking || !IsConstructed() || !HasCrew()) return;
-        EndRoute();
+        StopMovementCommand();
         CancelRepair();
         IsExploring = true;
         preferredDirection = netId & 3;
@@ -484,8 +486,63 @@ public class Ship : MonoBehaviour
 
     // ── Naval Combat (Military Ships) ────────────────────────────────────────
 
+    private Steg pierTarget;
+
+    public bool CanAttackPier(Steg pier) =>
+        isLocal && !isSinking && IsMilitaryShip() && IsConstructed() && HasCrew() &&
+        pier != null && pier.HP > 0 && pier.OwnerActor != ownerActorNumber &&
+        FogProjector.IsVisible(pier.GridPosition);
+
+    public bool AttackPier(Steg pier)
+    {
+        if (!CanAttackPier(pier)) return false;
+        Vector2 aim = pier.GridPosition;
+        if (Vector2.Distance(transform.position, aim) > CannonRangeValue)
+        {
+            // Search for reachable firing water, even across a blocked channel.
+            var path = BuildingManager.FindWaterPath(transform.position, aim, stopRadius: (int)CannonRangeValue - 1);
+            if (path.Count == 0)
+            {
+                NotificationManager.Instance?.Notify("pier_path", "Keine Schussposition erreichbar.", 3f, NotificationType.Warning);
+                return false;
+            }
+            CancelExploration();
+            StartRoute(path, path[path.Count - 1]);
+        }
+        else StopMovementCommand();
+
+        CancelRepair();
+        pierTarget = pier;
+        return true;
+    }
+
     private void UpdateNavalCombat()
     {
+        if (!ReferenceEquals(pierTarget, null))
+        {
+            Steg target = pierTarget;
+            if (target == null || target.HP <= 0 || !HasCrew() || target.OwnerActor == ownerActorNumber)
+                StopMovementCommand();
+            else if (Vector2.Distance(transform.position, target.GridPosition) > CannonRangeValue)
+            {
+                if (isMoving) return;
+                StopMovementCommand();
+            }
+            else if (FogProjector.IsVisible(target.GridPosition))
+            {
+                if (isMoving) EndRoute();
+                if (Time.time < lastCannonFireTime + CannonCooldown) return;
+                lastCannonFireTime = Time.time;
+                int attacker = ownerActorNumber;
+                FireCannonAt(target.transform.position, null, () =>
+                {
+                    if (target != null) target.ApplyCannonHit(attacker, true);
+                });
+                return;
+            }
+            else StopMovementCommand();
+        }
+
         if (Time.time < lastCannonFireTime + CannonCooldown) return;
 
         // 1. Hostile Ships (respects Fog of War!)

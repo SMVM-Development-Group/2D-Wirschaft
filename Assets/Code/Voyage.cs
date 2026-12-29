@@ -14,7 +14,6 @@ using Keys = LobbySettingsKeys;
 public sealed partial class Voyage : MonoBehaviourPunCallbacks
 {
     static Voyage current;
-    readonly HashSet<int> readyCrew = new();
     MainMenu menu;
     LobbyManager lobby;
     PanelSettings panel;
@@ -22,7 +21,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     Label heading, notice, progress, messages;
     ScrollView browser, chatScroll;
     Image title, painting;
-    Button ready, chatButton;
+    Button startMatch, chatButton;
     string page;
     string lobbySearchQuery = "";
     string pendingNoticeText;
@@ -40,8 +39,6 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
 
     static Room Room => PhotonNetwork.CurrentRoom;
     static bool Host => PhotonNetwork.IsMasterClient;
-    static bool IsReady(Player p) => p != null && (p.IsMasterClient || p.CustomProperties[Keys.PlayerReady] is true);
-    internal static bool AllReady() => PhotonNetwork.InRoom && PhotonNetwork.PlayerList.All(IsReady);
 
     static Voyage Open()
     {
@@ -82,9 +79,6 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         v.lobby = owner;
         v.unreadChatCount = 0;
         v.lastRenderedChatCount = -1;
-        v.readyCrew.Clear();
-        foreach (var player in PhotonNetwork.PlayerList)
-            if (player.CustomProperties[Keys.PlayerReady] is true) v.readyCrew.Add(player.ActorNumber);
         v.NotifyCrew(Signal.Join);
         v.menu = null;
         if (v.travel >= 1) v.Page("room");
@@ -327,7 +321,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
 
         browser = null;
         chatScroll = null;
-        ready = null;
+        startMatch = null;
         messages = null;
         heading.enableRichText = true;
         title.style.display = page == "home" ? DisplayStyle.Flex : DisplayStyle.None;
@@ -565,11 +559,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 roomPrivateDropdown = Choice("Private Lobby", !Room.IsVisible, Switches, x => { if (Host) Room.IsVisible = !x; }, Host);
                 roomDebugDropdown = Setting("Debug-Modus", Keys.DebugMode, Switches);
 
-                ready = ActionButton("", () =>
-                {
-                    if (Host) lobby.OnStartGameClicked();
-                    else PhotonNetwork.LocalPlayer.SetCustomProperties(new Props { { Keys.PlayerReady, !IsReady(PhotonNetwork.LocalPlayer) } });
-                }, "primary");
+                startMatch = ActionButton("Spiel starten", () => { if (Host) lobby.OnStartGameClicked(); }, "primary");
 
                 var roomFoot = new VisualElement();
                 roomFoot.AddToClassList("action-row");
@@ -595,7 +585,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                         if (error != null) SetNoticeText(error);
                     }, "small", roomTools);
                 }
-                SyncReady();
+                SyncStartButton();
                 return;
         }
 
@@ -695,15 +685,10 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         }
     }
 
-    void SyncReady()
+    void SyncStartButton()
     {
-        if (ready == null || !PhotonNetwork.InRoom) return;
-        bool all = AllReady();
-        string label = Host
-            ? (all ? "Spiel starten" : "Warte auf Crew …")
-            : (IsReady(PhotonNetwork.LocalPlayer) ? "Nicht bereit" : "Bereit melden");
-        ready.text = label;
-        ready.SetEnabled(!Host || all);
+        if (startMatch == null || !PhotonNetwork.InRoom) return;
+        startMatch.style.display = Host ? DisplayStyle.Flex : DisplayStyle.None;
     }
 
     // Updates Captain's Table fields IN-PLACE without closing open dropdowns or interrupting text input!
@@ -764,7 +749,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
         {
             suppressControlCallbacks = false;
         }
-        SyncReady();
+        SyncStartButton();
     }
 
     void RefreshTable(bool rebuildIfRoleChanged = false)
@@ -787,12 +772,7 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
     public override void OnPlayerPropertiesUpdate(Player p, Props changed)
     {
         if (!lobby || Loading || p == null) return;
-        if (!p.IsMasterClient && changed != null && changed[Keys.PlayerReady] is bool isReady)
-        {
-            bool transition = isReady ? readyCrew.Add(p.ActorNumber) : readyCrew.Remove(p.ActorNumber);
-            if (transition) NotifyCrew(isReady ? Signal.Ready : Signal.Unready);
-        }
-        SyncReady();
+        SyncStartButton();
         SyncCast();
     }
 
@@ -804,7 +784,6 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
 
     public override void OnPlayerLeftRoom(Player p)
     {
-        if (p != null) readyCrew.Remove(p.ActorNumber);
         if (lobby && p != null && !p.IsLocal) NotifyCrew(Signal.Leave);
         RefreshTable();
     }

@@ -46,6 +46,7 @@ public class ShipCargoUI : MonoBehaviour
     private Button btnRepair;
     private TextMeshProUGUI txtRepair;
     private Button btnSail;
+    private Button btnAttack;
     private Button btnExplore;
     private TextMeshProUGUI txtExplore;
 
@@ -389,6 +390,13 @@ public class ShipCargoUI : MonoBehaviour
         ahlg.childForceExpandWidth = true;
 
         btnSail = UITheme.CreateButton(actRow, "SailBtn", "SEGELN", UITheme.AccentBlue, UITheme.BorderGold, 14.5f, OnSailClicked);
+        btnAttack = UITheme.CreateButton(actRow, "AttackBtn", "ANGREIFEN", UITheme.ButtonGold, UITheme.BorderGold, 12f, () =>
+        {
+            if (currentShip == null || ShipSailingMode.Instance == null) return;
+            Ship target = currentShip;
+            HideShipUI();
+            ShipSailingMode.Instance.EnableSailingMode(target, attackPier: true);
+        });
         btnExplore = UITheme.CreateButton(actRow, "ExploreBtn", "ERKUNDEN", UITheme.ButtonNeutral, UITheme.BorderGold, 13f, () =>
         {
             if (currentShip == null) return;
@@ -538,6 +546,8 @@ public class ShipCargoUI : MonoBehaviour
         {
             bool canSail = built && currentShip.HasCrew();
             btnSail.interactable = canSail;
+            btnAttack.gameObject.SetActive(currentShip.IsMilitaryShip());
+            btnAttack.interactable = canSail;
             bool exploring = currentShip.IsExploring;
             btnExplore.interactable = canSail || exploring;
             txtExplore.text = exploring ? "STOPP" : "ERKUNDEN";

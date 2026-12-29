@@ -52,6 +52,8 @@ public class FogRevealer : MonoBehaviour
         {
             if (maskObj != null)
             {
+                // Destroy is deferred. A cached mask must exclude this circle immediately.
+                maskObj.SetActive(false);
                 Destroy(maskObj);
                 maskObj = null;
             }
@@ -79,6 +81,7 @@ public class FogRevealer : MonoBehaviour
         {
             if (maskObj != null)
             {
+                maskObj.SetActive(false);
                 Destroy(maskObj);
                 maskObj = null;
             }

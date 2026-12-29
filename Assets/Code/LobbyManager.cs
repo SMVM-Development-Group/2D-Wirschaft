@@ -107,7 +107,6 @@ public class LobbyManager : MonoBehaviourPunCallbacks, IOnEventCallback
     {
         if (!PhotonNetwork.InRoom || !PhotonNetwork.IsMasterClient || isStartingGame) return;
 
-        if (!Voyage.AllReady()) return;
         PhotonNetwork.CurrentRoom.IsOpen = false;
         isStartingGame = true;
         pendingStartAfterPropSync = true;

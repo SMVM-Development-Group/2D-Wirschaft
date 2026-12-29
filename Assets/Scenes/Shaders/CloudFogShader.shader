@@ -2,6 +2,7 @@ Shader "Custom/CloudFogShader"
 {
     Properties
     {
+        [HideInInspector] _IslesNoise ("Mobile Noise", 2D) = "gray" {}
         _MainTex ("Cloud Texture (Unused Legacy)", 2D) = "white" {}
         _DetailTex ("Detail Texture (Unused Legacy)", 2D) = "white" {}
         _MaskTex ("Current Visibility Mask", 2D) = "white" {}
@@ -23,6 +24,7 @@ Shader "Custom/CloudFogShader"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            #pragma multi_compile_local_fragment _ ISLES_MOBILE_2D
             #include "UnityCG.cginc"
 
             struct appdata
@@ -62,6 +64,11 @@ Shader "Custom/CloudFogShader"
             float _MapSize;
             half4 _DayLightTint;
 
+            #if defined(ISLES_MOBILE_2D)
+            sampler2D _IslesNoise;
+            float vnoise(float2 p) { return tex2D(_IslesNoise, p / 32.0).g; }
+            float fbmCloud(float2 p) { return tex2D(_IslesNoise, p / 32.0).r * 0.975; }
+            #else
             float hash21(float2 p)
             {
                 float3 q = frac(p.xyx * float3(0.1031, 0.1030, 0.0973));
@@ -92,6 +99,8 @@ Shader "Custom/CloudFogShader"
                 v += a * vnoise(p);
                 return v;
             }
+
+            #endif
 
             v2f vert (appdata v)
             {

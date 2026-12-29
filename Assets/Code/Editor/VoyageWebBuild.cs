@@ -1,4 +1,6 @@
 #if UNITY_WEBGL
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.Build;
@@ -12,7 +14,28 @@ internal static class VoyageWebBuild
     public static void Quick() => Build(true);
 
     [MenuItem("Isles of Wealth/WebGL/Kompakter Release")]
-    public static void Release() => Build(false);
+    public static void Release()
+    {
+        Build(false);
+        const string folder = "Builds/WebGL-Release";
+        const string archive = "Builds/IslesOfWealth-WebGL.zip";
+        string temporary = archive + ".tmp";
+        if (!File.Exists(Path.Combine(folder, "index.html")))
+            throw new BuildFailedException("WebGL: index.html fehlt.");
+        using (var stream = File.Create(temporary))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        {
+            foreach (string file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories))
+            {
+                string entry = file.Substring(folder.Length + 1).Replace('\\', '/');
+                if (entry.Contains("_DoNotShip/") || entry.EndsWith(".meta")) continue;
+                zip.CreateEntryFromFile(file, entry, System.IO.Compression.CompressionLevel.Fastest);
+            }
+        }
+        if (File.Exists(archive)) File.Replace(temporary, archive, null);
+        else File.Move(temporary, archive);
+        Debug.Log("itch.io: " + Path.GetFullPath(archive));
+    }
 
     static void Build(bool quick)
     {

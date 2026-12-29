@@ -678,6 +678,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
                 if (photonEvent.CustomData is object[] pierData) ReceivePierLine(pierData);
                 break;
 
+            case NetEvents.PierHit:
+                if (photonEvent.CustomData is object[] pierHit && pierHit.Length == 2 && pierHit[0] is int px && pierHit[1] is int py)
+                {
+                    Steg pier = BuildingManager.PierAt(new Vector2Int(px, py));
+                    if (pier != null) pier.ApplyCannonHit(photonEvent.Sender, false);
+                }
+                break;
+
             case NetEvents.PierRemove:
                 if (photonEvent.CustomData is object[] prData) ReceivePierRemove(prData);
                 break;
@@ -974,7 +982,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         {
             int gx = System.Convert.ToInt32(data[i]);
             int gy = System.Convert.ToInt32(data[i + 1]);
-            BuildingManager.Instance.PlaceStegAt(new Vector2(gx, gy), ownerActor == NetEvents.LocalActorNumber, true);
+            BuildingManager.Instance.PlaceStegAt(new Vector2(gx, gy), ownerActor == NetEvents.LocalActorNumber, true, ownerActor);
         }
     }
 
@@ -1049,12 +1057,17 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
 
         // 2. Standalone Stegs
         List<object> stegsList = new List<object>();
+        List<int> pierStats = new List<int>();
         foreach (Vector2Int g in BuildingManager.GetStegPositions())
         {
             stegsList.Add(g.x);
             stegsList.Add(g.y);
+            Steg pier = BuildingManager.PierAt(g);
+            pierStats.Add(pier.OwnerActor);
+            pierStats.Add(pier.HP);
         }
         state[(byte)1] = stegsList.ToArray();
+        state[(byte)6] = pierStats.ToArray();
 
         // 3. Villagers (excluding targetPlayer's own)
         List<object> villagersList = new List<object>();
@@ -1154,11 +1167,18 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         // 2. Stegs
         if (stateData.TryGetValue((byte)1, out object stObj) && stObj is object[] stegs && BuildingManager.Instance != null)
         {
+            stateData.TryGetValue((byte)6, out object stats);
+            int[] pierStats = stats as int[];
             for (int i = 0; i + 1 < stegs.Length; i += 2)
             {
                 int gx = System.Convert.ToInt32(stegs[i]);
                 int gy = System.Convert.ToInt32(stegs[i + 1]);
-                BuildingManager.Instance.PlaceStegAt(new Vector2(gx, gy), false, true);
+                bool hasStats = pierStats != null && i + 1 < pierStats.Length;
+                int owner = hasStats ? pierStats[i] : 0;
+                int hp = hasStats ? pierStats[i + 1] : Steg.MaxHP;
+                Steg existing = BuildingManager.PierAt(new Vector2Int(gx, gy));
+                if (existing != null) existing.SetState(owner, hp);
+                else BuildingManager.Instance.PlaceStegAt(new Vector2(gx, gy), owner == NetEvents.LocalActorNumber, true, owner, hp);
             }
         }
 

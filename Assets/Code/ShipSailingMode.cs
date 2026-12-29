@@ -18,6 +18,7 @@ public class ShipSailingMode : MonoBehaviour
 
     private Ship targetShip;
     private bool isActive;
+    public bool IsPierAttack { get; private set; }
     private GameObject indicatorObj;
     private SpriteRenderer indicatorSr;
     private LineRenderer ringLine;
@@ -57,11 +58,12 @@ public class ShipSailingMode : MonoBehaviour
     public bool IsActive() => isActive;
     public Ship GetTargetShip() => targetShip;
 
-    public void EnableSailingMode(Ship ship)
+    public void EnableSailingMode(Ship ship, bool attackPier = false)
     {
         if (ship == null || !ship.isLocal || !ship.IsConstructed()) return;
         PlacementManager.Instance?.CancelPlacement(silent: true);
 
+        IsPierAttack = attackPier;
         targetShip = ship;
         isActive = true;
         isRightMouseDown = false;
@@ -70,11 +72,12 @@ public class ShipSailingMode : MonoBehaviour
         if (indicatorObj != null) indicatorObj.SetActive(true);
         if (previewRouteLine != null) previewRouteLine.enabled = true;
 
-        NotificationManager.Instance?.Notify("sail_mode", PointerInput.Mobile ? "Tippe zum Segeln auf Wasser." : "Segel-Modus: Linksklick auf Wasser zum Losfahren (Rechtsklick = Abbrechen).", 3f, NotificationType.Info);
+        NotificationManager.Instance?.Notify("sail_mode", attackPier ? "Angriff: Sichtbaren fremden Steg antippen oder anklicken." : PointerInput.Mobile ? "Tippe zum Segeln auf Wasser." : "Segel-Modus: Linksklick auf Wasser zum Losfahren (Rechtsklick = Abbrechen).", 3f, NotificationType.Info);
     }
 
     public void DisableSailingMode()
     {
+        IsPierAttack = false;
         isActive = false;
         isTouchDown = false;
         isRightMouseDown = false;
@@ -182,15 +185,17 @@ public class ShipSailingMode : MonoBehaviour
         if (rawGrid != lastHoverRawGrid)
         {
             lastHoverRawGrid = rawGrid;
-            cachedSnappedWaterGrid = BuildingManager.IsNavigableWater(rawGrid)
+            cachedSnappedWaterGrid = IsPierAttack || BuildingManager.IsNavigableWater(rawGrid)
                 ? rawGrid
                 : BuildingManager.FindNearestWaterCell(rawGrid, 25);
         }
         Vector2Int grid = cachedSnappedWaterGrid;
 
-        bool validWater = BuildingManager.IsNavigableWater(grid) && Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
+        bool validWater = IsPierAttack ? targetShip.CanAttackPier(BuildingManager.PierAt(grid)) :
+            BuildingManager.IsNavigableWater(grid) && Vector2.Distance(targetShip.transform.position, grid) <= maxClickDistance;
         float pulse = 1.0f + 0.14f * Mathf.Sin(Time.unscaledTime * 5.5f);
-        Color col = validWater ? sailIndicatorColor : new Color(0.95f, 0.28f, 0.26f, 0.80f);
+        Color col = IsPierAttack ? (validWater ? Color.red : Color.gray) :
+            validWater ? sailIndicatorColor : new Color(0.95f, 0.28f, 0.26f, 0.80f);
 
         if (indicatorObj != null)
         {
@@ -212,26 +217,25 @@ public class ShipSailingMode : MonoBehaviour
             previewRouteLine.endColor = lineCol;
         }
 
-        if (Mouse.current.leftButton.wasPressedThisFrame)
-        {
-            if (validWater)
-            {
-                targetShip.MoveTo(new Vector3(grid.x, grid.y, targetShip.transform.position.z));
-                IslesView.SpawnOrderPing3D(new Vector2(grid.x, grid.y), sailIndicatorColor, false);
-                AudioManager.Instance?.PlaySelectSound();
-                DisableSailingMode();
-            }
-            else
-            {
-                AudioManager.Instance?.PlayErrorSound();
-            }
-        }
+        if (Mouse.current.leftButton.wasPressedThisFrame) TryTouchDestination(grid);
     }
 
     public void TryTouchDestination(Vector2 world)
     {
         if (!isActive || targetShip == null) return;
         Vector2Int grid = BuildingManager.ToGrid(world);
+        if (IsPierAttack)
+        {
+            if (!targetShip.AttackPier(BuildingManager.PierAt(grid)))
+            {
+                AudioManager.Instance?.PlayErrorSound();
+                return;
+            }
+            IslesView.SpawnOrderPing3D(grid, Color.red, true);
+            AudioManager.Instance?.PlaySelectSound();
+            DisableSailingMode();
+            return;
+        }
         if (!BuildingManager.IsNavigableWater(grid))
             grid = BuildingManager.FindNearestWaterCell(grid, 25);
 

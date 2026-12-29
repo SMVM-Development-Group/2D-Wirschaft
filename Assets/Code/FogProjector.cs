@@ -35,6 +35,8 @@ public class FogProjector : MonoBehaviour
     private const float MaskRenderInterval = 0.06f; // ~16 FPS
     private const float ExploredApplyInterval = 0.14f;
     private float maskRenderTimer;
+    private readonly List<Vector3> maskVision = new();
+    private int maskVersion = -1;
     private float exploredApplyTimer;
 
     public static bool IsExplored(Vector2 pos)
@@ -288,7 +290,7 @@ public class FogProjector : MonoBehaviour
             if (fogShader == null) fogMaterial.color = new Color(0.12f, 0.14f, 0.18f, 0.72f);
         }
 
-        int maskRes = Mathf.Clamp(maskResolution, 512, 2048);
+        int maskRes = Mathf.Clamp(maskResolution, 512, PointerInput.Mobile ? 1024 : 2048);
         // The visibility shader only reads red. Keep a fallback for older GPUs.
         var maskFormat = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8)
             ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
@@ -347,6 +349,7 @@ public class FogProjector : MonoBehaviour
         // Draw above world sprites, even when their sorting order is positive.
         fogRenderer.sortingOrder = 1000;
         instancedFogMat = new Material(fogMaterial);
+        if (GridManager.Instance) GridManager.Instance.ConfigureMobileSurface(instancedFogMat);
         fogRenderer.material = instancedFogMat;
 
         if (instancedFogMat.HasProperty("_MaskTex")) instancedFogMat.SetTexture("_MaskTex", maskTexture);
@@ -361,6 +364,7 @@ public class FogProjector : MonoBehaviour
         if (IslesView.IsActive3D && IslesView.CurrentMode != 0 && IslandManager.Instance && IslandManager.Instance.IsGenerated)
         {
             maskRenderTimer = exploredApplyTimer = 0f;
+            maskVersion = -1;
             return;
         }
         if (maskCamera != null)
@@ -369,7 +373,10 @@ public class FogProjector : MonoBehaviour
             if (maskRenderTimer <= 0f)
             {
                 maskRenderTimer = MaskRenderInterval;
-                maskCamera.Render();
+                // Reuse a stationary mask, but always redraw on returning from 3D
+                // or after the browser loses the render target.
+                if (!PointerInput.Mobile || VisionChanged(maskVision, ref maskVersion) || !maskTexture.IsCreated())
+                    maskCamera.Render();
             }
         }
 

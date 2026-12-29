@@ -4,6 +4,27 @@ using System.Collections.Generic;
 public class Steg : MonoBehaviour
 {
     public Vector2Int GridPosition { get; private set; }
+    public const int MaxHP = 50;
+    public int HP { get; private set; } = MaxHP;
+    public int OwnerActor { get; private set; }
+
+    internal void SetState(int ownerActor, int hp)
+    {
+        OwnerActor = ownerActor;
+        HP = Mathf.Clamp(hp, 1, MaxHP);
+    }
+
+    internal void ApplyCannonHit(int attacker, bool broadcast)
+    {
+        if (HP <= 0 || attacker == OwnerActor || BuildingManager.PierAt(GridPosition) != this) return;
+        if (broadcast)
+            NetEvents.RaiseReliable(NetEvents.PierHit, new object[] { GridPosition.x, GridPosition.y });
+
+        HP = Mathf.Max(0, HP - Ship.CannonDamageValue);
+        FloatingCombatText.Spawn(transform.position, $"{HP}/{MaxHP} HP", Color.yellow);
+        if (HP == 0) BuildingManager.RemoveStegAtGrid(GridPosition, false);
+    }
+
     private bool registered;
     private Vector2Int registeredGrid;
     private SpriteRenderer deck;

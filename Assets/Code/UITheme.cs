@@ -17,15 +17,15 @@ public static class UITheme
 {
     // ── Crafted Maritime-Obsidian & Burnished-Gold Palette ──
     public static readonly Color BackdropDim     = new Color(0.02f, 0.04f, 0.07f, 0.78f);
-    public static readonly Color PanelBg         = new Color(0.08f, 0.11f, 0.16f, 0.96f);
-    public static readonly Color PanelBgDeep     = new Color(0.05f, 0.07f, 0.11f, 0.98f);
-    public static readonly Color CardBg          = new Color(0.11f, 0.16f, 0.23f, 0.96f);
-    public static readonly Color CardBgHover     = new Color(0.16f, 0.23f, 0.32f, 0.99f);
+    public static readonly Color PanelBg         = new Color(0.045f, 0.135f, 0.166f, 0.98f);
+    public static readonly Color PanelBgDeep     = new Color(0.026f, 0.075f, 0.106f, 0.98f);
+    public static readonly Color CardBg          = new Color(0.074f, 0.190f, 0.222f, 0.97f);
+    public static readonly Color CardBgHover     = new Color(0.11f, 0.29f, 0.32f, 0.99f);
     public static readonly Color InputBg         = new Color(0.05f, 0.08f, 0.12f, 0.99f);
 
     public static readonly Color BorderGold      = new Color(0.90f, 0.74f, 0.38f, 0.96f);
     public static readonly Color BorderGoldSoft  = new Color(0.84f, 0.68f, 0.34f, 0.54f);
-    public static readonly Color BorderSubtle    = new Color(0.38f, 0.46f, 0.58f, 0.55f);
+    public static readonly Color BorderSubtle    = new Color(0.34f, 0.60f, 0.61f, 0.38f);
 
     public static readonly Color AccentGold      = new Color(0.98f, 0.83f, 0.42f, 1.00f);
     public static readonly Color AccentGreen     = new Color(0.18f, 0.56f, 0.36f, 1.00f);
@@ -36,9 +36,9 @@ public static class UITheme
     public static readonly Color AccentRedHi     = new Color(0.94f, 0.34f, 0.36f, 1.00f);
     public static readonly Color AccentAmber     = new Color(0.84f, 0.56f, 0.16f, 1.00f);
 
-    public static readonly Color ButtonNeutral   = new Color(0.14f, 0.20f, 0.28f, 0.97f);
+    public static readonly Color ButtonNeutral   = new Color(0.084f, 0.228f, 0.255f, 0.99f);
     public static readonly Color ButtonPrimary   = new Color(0.17f, 0.48f, 0.32f, 0.98f);
-    public static readonly Color ButtonGold      = new Color(0.64f, 0.46f, 0.15f, 0.98f);
+    public static readonly Color ButtonGold      = new Color(0.53f, 0.337f, 0.105f, 1f);
     public static readonly Color ButtonDanger    = new Color(0.58f, 0.17f, 0.19f, 0.98f);
     public static readonly Color ButtonDisabled  = new Color(0.09f, 0.12f, 0.17f, 0.72f);
 

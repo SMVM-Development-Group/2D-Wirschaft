@@ -653,6 +653,9 @@ public class Player_UI : MonoBehaviour
 
         Image bg = bar.gameObject.AddComponent<Image>();
         bg.color = UITheme.PanelBgDeep;
+        var shade = bar.gameObject.AddComponent<UnityEngine.UI.Shadow>();
+        shade.effectColor = new Color(0, .02f, .05f, .42f);
+        shade.effectDistance = new Vector2(0,-4);
 
         // Bottom gold trim line (ignoreLayout = true so HLG never crushes it!)
         RectTransform trim = UITheme.CreateRect("GoldTrim", bar);
@@ -731,7 +734,16 @@ public class Player_UI : MonoBehaviour
         le.minWidth = 64f;
         le.flexibleWidth = 0.25f;
 
-        UITheme.ApplyPanelStyle(slot.gameObject, UITheme.CardBg, UITheme.BorderSubtle, true);
+        Color accent = GetFallbackResourceColor(resId);
+        UITheme.ApplyPanelStyle(slot.gameObject, Color.Lerp(UITheme.CardBg, accent, .075f),
+            Color.Lerp(UITheme.BorderSubtle, accent, .19f), true);
+        var stripe = UITheme.CreateRect("ResourceAccent", slot);
+        stripe.gameObject.AddComponent<LayoutElement>().ignoreLayout = true;
+        stripe.anchorMin = new Vector2(0,.19f); stripe.anchorMax = new Vector2(0,.81f);
+        stripe.pivot = new Vector2(0,.5f); stripe.anchoredPosition = new Vector2(1,0);
+        stripe.sizeDelta = new Vector2(3,0);
+        var line = stripe.gameObject.AddComponent<Image>();
+        line.color = accent; line.raycastTarget = false;
 
         // Tooltip hover trigger
         ResourceSlotHoverTrigger trigger = slot.gameObject.AddComponent<ResourceSlotHoverTrigger>();
@@ -749,8 +761,8 @@ public class Player_UI : MonoBehaviour
         RectTransform icoRT = UITheme.CreateRect("Icon", slot);
         LayoutElement icoLe = icoRT.gameObject.AddComponent<LayoutElement>();
         icoLe.minWidth = 18f;
-        icoLe.preferredWidth = 22f;
-        icoLe.preferredHeight = 22f;
+        icoLe.preferredWidth = 26f;
+        icoLe.preferredHeight = 26f;
         Image icoImg = icoRT.gameObject.AddComponent<Image>();
         icoImg.raycastTarget = false;
         icoImg.preserveAspect = true;
@@ -2366,19 +2378,23 @@ public class Player_UI : MonoBehaviour
         root.gameObject.AddComponent<Image>().color = UITheme.BackdropDim;
         pauseAnimator = root.gameObject.AddComponent<UIPanelAnimator>();
 
-        RectTransform win = UITheme.CreateRect("PauseWindow", root);
+        var fit = UITheme.CreateRect("SettingsBounds", root);
+        fit.anchorMin = fit.anchorMax = fit.pivot = Vector2.one * .5f;
+        fit.sizeDelta = new Vector2(790, 610);
+        fit.gameObject.AddComponent<SettingsFit>();
+        RectTransform win = UITheme.CreateRect("PauseWindow", fit);
         win.anchorMin = win.anchorMax = win.pivot = Vector2.one * .5f;
-        win.sizeDelta = new Vector2(740, 590);
+        win.sizeDelta = new Vector2(790, 610);
         UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         pauseAnimator.windowTarget = win;
         var layout = win.gameObject.AddComponent<VerticalLayoutGroup>();
-        layout.padding = new RectOffset(24, 24, 20, 20);
+        layout.padding = new RectOffset(26, 26, 20, 20);
         layout.spacing = 12;
         layout.childControlWidth = layout.childControlHeight = true;
         layout.childForceExpandWidth = true;
         layout.childForceExpandHeight = false;
 
-        UITheme.CreateText(win, "Title", "EINSTELLUNGEN", 26, UITheme.TextGold,
+        UITheme.CreateText(win, "Title", "ISLES OF WEALTH    <size=65%><color=#A6DCD8>EINSTELLUNGEN</color></size>", 25, UITheme.TextGold,
             TextAlignmentOptions.MidlineLeft, FontStyles.Bold).gameObject.AddComponent<LayoutElement>().preferredHeight = 38;
         var tabs = UITheme.CreateRect("Tabs", win);
         tabs.gameObject.AddComponent<LayoutElement>().preferredHeight = 46;
@@ -2441,19 +2457,40 @@ public class Player_UI : MonoBehaviour
         Action(audio, "Audio zurücksetzen", () => { masterVolSlider.value = .85f; ambientVolSlider.value = .65f; sfxVolSlider.value = .90f; }, UITheme.ButtonNeutral);
 
         RectTransform graphics = Page("Grafik");
-        Heading(graphics, "Darstellung & Leistung", "Auf dem Handy empfiehlt sich 3D mit niedriger Qualität.");
+        Heading(graphics, "Darstellung", "Wähle die Ansicht und passe die Leistung an dein Gerät an.");
+        var strip = UITheme.CreateRect("Qualität", graphics);
+        strip.gameObject.AddComponent<LayoutElement>().preferredHeight = 50;
+        var row = strip.gameObject.AddComponent<HorizontalLayoutGroup>();
+        row.spacing = 8; row.childControlWidth = row.childControlHeight = true;
+        row.childForceExpandWidth = row.childForceExpandHeight = true;
         var choices = new List<Button>();
-        var names = new[] { "2D  |  Maximale Leistung", "3D  |  Niedrig", "3D  |  Normal", "3D  |  Hoch" };
+        var names = new[] { "2D", "3D  Niedrig", "3D  Normal", "3D  Hoch" };
+        var tips = new[] { "Flache Kartenansicht mit animierten Figuren.", "Reduzierte Details für mobile Geräte.",
+            "Ausgewogene Details und Beleuchtung.", "Volle Details, weiche Schatten und zusätzliche Lichtquellen." };
+        var detail = UITheme.CreateText(graphics, "Profil", "", 15, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        detail.gameObject.AddComponent<LayoutElement>().preferredHeight = 30;
+        Button rays = null;
         void RefreshGraphics()
         {
+            int mode = IslesView.CurrentMode;
             for (int i = 0; i < choices.Count; i++)
-                UITheme.SetButtonBaseColor(choices[i], i == IslesView.CurrentMode ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+                UITheme.SetButtonBaseColor(choices[i], i == mode ? UITheme.ButtonGold : UITheme.ButtonNeutral);
+            detail.text = tips[mode];
+            bool available = IslesView.RaysSupported;
+            bool on = available && IslesView.RaysRequested && mode == 3;
+            rays.interactable = available && mode == 3;
+            rays.GetComponentInChildren<TextMeshProUGUI>().text = !available ? "RTX   /   Benötigt DirectX 12 und kompatible Hardware"
+                : mode != 3 ? "RTX   /   Wähle zuerst 3D Hoch" : on ? "RTX   /   AN" : "RTX   /   AUS";
+            UITheme.SetButtonBaseColor(rays, on ? UITheme.ButtonGold : UITheme.ButtonNeutral);
         }
         for (int i = 0; i < names.Length; i++)
         {
             int selected = i;
-            choices.Add(Action(graphics, names[i], () => { IslesView.SetMode(selected); RefreshGraphics(); RefreshViewModeHud(); }, UITheme.ButtonNeutral, 39));
+            choices.Add(Action(strip, names[i], () => { IslesView.SetMode(selected); RefreshGraphics(); RefreshViewModeHud(); }, UITheme.ButtonNeutral, 50));
         }
+        rays = Action(graphics, "RTX", () => { IslesView.SetRays(!IslesView.RaysRequested); RefreshGraphics(); }, UITheme.ButtonNeutral);
+        UITheme.CreateText(graphics, "Warnung", "Raytracing für Wasser, Schatten und Umgebungsverdeckung kann die FPS stark senken.",
+            14, UITheme.TextWarning, TextAlignmentOptions.MidlineLeft).gameObject.AddComponent<LayoutElement>().preferredHeight = 35;
         Button frameLimit = null;
         void RefreshFrameLimit() => frameLimit.GetComponentInChildren<TextMeshProUGUI>().text =
             "Bildrate: " + (PlayerPrefs.GetInt("Graphics.FPS", 0) switch { 30 => "30 FPS (sparsam)", 60 => "60 FPS (flüssig)", _ => "Automatisch" });
@@ -2539,7 +2576,7 @@ public class Player_UI : MonoBehaviour
         returnMenuBtnLabel = returnMenuBtn.GetComponentInChildren<TextMeshProUGUI>();
         refreshSettings = () => { RefreshGraphics(); RefreshControls(); RefreshFrameLimit(); RefreshSchoolModeButtonLabel(); };
         refreshSettings();
-        ShowPage(0);
+        ShowPage(1);
         pauseMenuModal.SetActive(false);
     }
 
@@ -2562,7 +2599,7 @@ public class Player_UI : MonoBehaviour
         System.Func<float, string> format = null)
     {
         RectTransform row = UITheme.CreateRect("Slider_" + label, parent);
-        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
+        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
         HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
         hlg.spacing = 12f;
         hlg.childAlignment = TextAnchor.MiddleLeft;
@@ -2626,7 +2663,7 @@ public class Player_UI : MonoBehaviour
     private Slider CreateScrollSpeedSliderRow(Transform parent)
     {
         RectTransform row = UITheme.CreateRect("Slider_ScrollSpeed", parent);
-        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
+        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
         HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
         hlg.spacing = 12f;
         hlg.childAlignment = TextAnchor.MiddleLeft;
@@ -2827,7 +2864,7 @@ public class Player_UI : MonoBehaviour
     private void AddScoreboardRow(string nick, int actor, bool isLocal, bool isHost, int warehouses)
     {
         RectTransform row = UITheme.CreateRect("SB_" + actor, scoreboardContent);
-        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
+        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 40f;
         UITheme.ApplyPanelStyle(row.gameObject, UITheme.CardBg, isLocal ? UITheme.BorderGold : UITheme.BorderSubtle, true);
 
         HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
@@ -3005,6 +3042,11 @@ public class MinimapClickHandler : MonoBehaviour, IPointerDownHandler, IDragHand
             }
             if (ShipSailingMode.Instance != null && ShipSailingMode.Instance.IsActive())
             {
+                if (ShipSailingMode.Instance.IsPierAttack)
+                {
+                    ShipSailingMode.Instance.TryTouchDestination(worldPos);
+                    return;
+                }
                 Ship target = ShipSailingMode.Instance.GetTargetShip();
                 if (target != null)
                 {

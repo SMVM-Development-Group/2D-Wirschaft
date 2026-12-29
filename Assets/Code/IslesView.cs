@@ -1,3 +1,6 @@
+#if (UNITY_WEBGL || UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+#define ISLES_ADAPTIVE_RESOLUTION
+#endif
 using UnityEngine;
 using UnityEngine.UI;
 using System.Collections.Generic;
@@ -198,8 +201,8 @@ public sealed partial class IslesView : MonoBehaviour
         Vector3 p=ray.GetPoint(dist);
         return new Vector3(p.x,p.z,0);
     }
-    // Scale only the WebGL Low world pass. Leave overlay canvases and input in screen pixels.
-#if UNITY_WEBGL && !UNITY_EDITOR
+    // Scale the mobile 2D world and WebGL Low view. UI and input stay in screen pixels.
+#if ISLES_ADAPTIVE_RESOLUTION
     UniversalRenderPipelineAsset scaledPipeline;
     float defaultScale,appliedScale,scaleWindow,scaleWait;
     int scaleFrames,goodWindows;
@@ -210,7 +213,6 @@ public sealed partial class IslesView : MonoBehaviour
         scaleFrames=goodWindows=0;scaleWindow=scaleWait=0;
     }
     void AdaptResolution(){
-        if(mode!=1)return;
         var pipeline=GraphicsSettings.currentRenderPipeline as UniversalRenderPipelineAsset;
         if(pipeline!=scaledPipeline){
             RestoreResolution();
@@ -220,7 +222,7 @@ public sealed partial class IslesView : MonoBehaviour
             scaleWait=3f;
         }
         float dt=Time.unscaledDeltaTime;
-        if(!pipeline||!Application.isFocused||dt<=0||dt>.25f||
+        if(!pipeline||!Application.isFocused||dt<=0||dt>(mode==0?1f:.25f)||
             !Mathf.Approximately(pipeline.renderScale,appliedScale))return;
         if(scaleWait>0){scaleWait-=dt;return;}
         scaleWindow+=dt;scaleFrames++;
@@ -228,7 +230,9 @@ public sealed partial class IslesView : MonoBehaviour
         float fps=scaleFrames/scaleWindow;
         scaleWindow=0;scaleFrames=0;
         goodWindows=fps>45f?goodWindows+1:0;
-        float wanted=fps<30f?appliedScale-.1f:goodWindows>=3?appliedScale+.1f:appliedScale;
+        // A browser pacing a 30 FPS limit can average slightly below 30.
+        float threshold=mode==0?27f:30f;
+        float wanted=fps<threshold?appliedScale-.1f:goodWindows>=3?appliedScale+.1f:appliedScale;
         wanted=Mathf.Clamp(wanted,Mathf.Min(.6f,defaultScale),defaultScale);
         if(Mathf.Abs(wanted-appliedScale)<.01f)return;
         pipeline.renderScale=appliedScale=wanted;
@@ -237,10 +241,14 @@ public sealed partial class IslesView : MonoBehaviour
 #endif
     void OnDestroy(){
         if(mode!=0)Close();
+#if ISLES_ADAPTIVE_RESOLUTION
+        else RestoreResolution();
+#endif
         if(active==this)active=null;
     }
     void Close(){
-#if UNITY_WEBGL && !UNITY_EDITOR
+        ReleaseRays();
+#if ISLES_ADAPTIVE_RESOLUTION
         RestoreResolution();
 #endif
         if(source)source.cullingMask=oldMask;
@@ -331,10 +339,16 @@ public sealed partial class IslesView : MonoBehaviour
             var im=IslandManager.Instance;
             int target=im&&im.IsGenerated?Mode:0;
             if(mode!=0&&(mode!=target||!source||!world))Close();
+#if ISLES_ADAPTIVE_RESOLUTION
+            if(mode==0){
+                if(target==0&&im&&im.IsGenerated&&PointerInput.Mobile)AdaptResolution();
+                else if(scaledPipeline)RestoreResolution();
+            }
+#endif
             if(target==0)return;
             if(!world){if(!Camera.main)return;Open(Camera.main,target);}
 #if UNITY_WEBGL && !UNITY_EDITOR
-            AdaptResolution();
+            if(mode==1)AdaptResolution();
 #endif
             Vector2 center=source.transform.position;
             SyncCamera();
@@ -375,6 +389,7 @@ public sealed partial class IslesView : MonoBehaviour
                 if(pair.Key)pair.Value.TickVisible(this);
                 else pair.Value.root.SetActive(false);
             }
+            UpdateRays();
             DrawRigBatches();
             TickCombat3D(Time.deltaTime);
             source.cullingMask=oldMask&(1<<5);

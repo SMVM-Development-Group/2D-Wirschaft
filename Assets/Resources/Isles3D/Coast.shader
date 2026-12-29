@@ -6,6 +6,10 @@ Cull Off
 HLSLPROGRAM
 #pragma vertex vert
 #pragma fragment frag
+#if defined(SHADER_API_D3D11) && !defined(SHADER_API_XBOXONE)
+#pragma multi_compile_local_fragment _ ISLES_DXR
+#pragma require inlineraytracing : ISLES_DXR
+#endif
 #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE
 #pragma multi_compile_fragment _ _SHADOWS_SOFT
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
@@ -32,6 +36,21 @@ float noise(float2 p){
  float2 a=floor(p),b=frac(p);b=b*b*(3-2*b);
  return lerp(lerp(hash(a),hash(a+float2(1,0)),b.x),lerp(hash(a+float2(0,1)),hash(a+1),b.x),b.y);
 }
+#if defined(ISLES_DXR)
+RaytracingAccelerationStructure _IslesScene;
+float traceCoast(float3 origin,float3 dir,float distanceLimit,out float3 tint){
+    RayDesc ray;
+    ray.Origin=origin; ray.Direction=normalize(dir); ray.TMin=.015; ray.TMax=distanceLimit;
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+    query.TraceRayInline(_IslesScene,RAY_FLAG_NONE,255,ray);
+    while(query.Proceed()){}
+    tint=0;
+    if(query.CommittedStatus()!=COMMITTED_TRIANGLE_HIT)return 0;
+    uint id=query.CommittedInstanceID();
+    tint=float3(id&255u,(id>>8)&255u,(id>>16)&255u)/255.;
+    return 1-saturate(query.CommittedRayT()/distanceLimit);
+}
+#endif
 float4 frag(V i):SV_Target{
  float2 p=i.w.xz;
  float2 uv=(p-_Region.xy)/_Region.zw;
@@ -134,6 +153,27 @@ float4 frag(V i):SV_Target{
  }
  float4 shadowCoord=TransformWorldToShadowCoord(i.w);
  float shade=MainLightRealtimeShadow(shadowCoord);
+ #if defined(ISLES_DXR)
+ float3 origin=i.w+float3(0,.026,0),tint;
+ float3 sunDir=GetMainLight().direction;
+ float ao=0,penumbra=0;
+ [unroll] for(int j=0;j<8;j++){
+    float a=2.39996*j;
+    float2 disk=float2(cos(a),sin(a))*sqrt((j+.5)/8.);
+    ao+=traceCoast(origin,float3(disk.x,sqrt(1-dot(disk,disk)),disk.y),1.85,tint);
+    penumbra+=saturate(8*traceCoast(origin,sunDir+.045*float3(disk.x,0,disk.y),18,tint));
+ }
+ shade=min(shade,1-penumbra*.125);
+ c*=1-.066*ao;
+ if(_Sea>.5){
+    float3 normal=normalize(float3(.12*(noise(p*3+t)-.5),1,.21*(noise(p*float2(2,7)-t)-.5)));
+    float3 reflected=reflect(-GetWorldSpaceNormalizeViewDir(i.w),normal);
+    float hit=traceCoast(origin,reflected,14,tint);
+    float3 sky=lerp(float3(.73,.81,.95),float3(.12,.43,.84),saturate(reflected.y));
+    c=lerp(c,lerp(sky,tint,hit),.13+.42*hit+.25*pow(1-saturate(reflected.y),3));
+    c+=float3(1,.82,.49)*pow(saturate(dot(reflected,sunDir)),230)*1.8;
+ }
+ #endif
  c*=lerp(float3(.45,.56,.67),float3(1,1,1),shade);
  c*=lerp(float3(1,1,1),float3(.17,.28,.54),_Night);
  if(_Night>.03){

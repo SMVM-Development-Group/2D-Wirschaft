@@ -71,8 +71,8 @@ public class AudioManager : MonoBehaviour
         hammerA = Load("hammerA");
         hammerB = Load("hammerB");
         multiHammer = Load("multiplehammerhit") ?? hammerA;
-        timber = Load("timber");
-        woodHit = Load("woodhit") ?? timber;
+        timber = Load("impactPlank_medium_001") ?? Load("timber");
+        woodHit = Load("impactWood_medium_003") ?? Load("woodhit") ?? timber;
         steel = Load("stealhammer");
         rubble = Load("rubble");
         demolishFall = Load("abrissbotablegen") ?? rubble;

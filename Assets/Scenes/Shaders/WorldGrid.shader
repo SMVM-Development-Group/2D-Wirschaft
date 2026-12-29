@@ -2,6 +2,7 @@ Shader "Custom/WorldGrid"
 {
     Properties
     {
+        [HideInInspector] _IslesNoise ("Mobile Noise", 2D) = "gray" {}
         _GridColor ("Grid Color", Color) = (0.85, 0.97, 1.0, 1)
         _BackgroundColor ("Background Color", Color) = (0.05, 0.52, 0.65, 1)
         _GridSpacing ("Grid Spacing", Float) = 1.0
@@ -18,6 +19,7 @@ Shader "Custom/WorldGrid"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag
+            #pragma multi_compile_local_fragment _ ISLES_MOBILE_2D
             #include "UnityCG.cginc"
 
             struct appdata
@@ -39,6 +41,12 @@ Shader "Custom/WorldGrid"
             float _Fade;
             half4 _DayLightTint;
 
+            #if defined(ISLES_MOBILE_2D)
+            sampler2D _IslesNoise;
+            float vnoise(float2 p) { return tex2D(_IslesNoise, p / 32.0).g; }
+            float fbm3(float2 p) { return tex2D(_IslesNoise, p / 32.0).r * 0.945; }
+            float fbm4(float2 p) { return tex2D(_IslesNoise, p / 32.0).r * 0.9375; }
+            #else
             float hash21(float2 p)
             {
                 float3 q = frac(p.xyx * float3(0.1031, 0.1030, 0.0973));
@@ -80,6 +88,8 @@ Shader "Custom/WorldGrid"
                 v += a * vnoise(p);
                 return v;
             }
+
+            #endif
 
             v2f vert (appdata v)
             {

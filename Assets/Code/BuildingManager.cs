@@ -88,6 +88,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         return IslandManager.IsTerrainBlocked(g) || occupiedBuildingCells.Contains(g) || stegByGrid.ContainsKey(g);
     }
 
+    public static Steg PierAt(Vector2Int cell) => stegByGrid.TryGetValue(cell, out Steg pier) ? pier : null;
+
     public static bool IsStegAt(Vector2 pos) => stegByGrid.ContainsKey(ToGrid(pos));
 
     internal static bool JoinsPierDeck(Vector2Int cell) =>
@@ -202,7 +204,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         }
     }
 
-    public bool PlaceStegAt(Vector2 position, bool isLocal = true, bool skipValidation = false)
+    public bool PlaceStegAt(Vector2 position, bool isLocal = true, bool skipValidation = false, int ownerActor = 0, int hp = Steg.MaxHP)
     {
         Vector2Int grid = ToGrid(position);
 
@@ -233,6 +235,7 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
 
         go.transform.localScale = Vector3.one;
 
+        steg.SetState(isLocal ? NetEvents.LocalActorNumber : ownerActor, hp);
         steg.Initialize(new Vector3(grid.x, grid.y, -0.22f));
         occupiedBuildingCells.Add(grid);
         if (!isLocal) FogMemory.Add(go);
@@ -845,14 +848,14 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
     /// 8-Direction Octile A* water pathfinding avoiding BOTH land AND piers (Stege),
     /// with corner-cutting prevention & automatic pier/shore snapping!
     /// </summary>
-    public static List<Vector2> FindWaterPath(Vector2 start, Vector2 destination, int maxIterations = 60000)
+    public static List<Vector2> FindWaterPath(Vector2 start, Vector2 destination, int maxIterations = 60000, int stopRadius = 0)
     {
         Vector2Int startGrid = ToGrid(start);
         Vector2Int destGrid = ToGrid(destination);
         List<Vector2> empty = new List<Vector2>();
 
         if (!IsNavigableWater(startGrid)) startGrid = FindNearestWaterCell(startGrid);
-        if (!IsNavigableWater(destGrid)) destGrid = FindNearestWaterCell(destGrid);
+        if (stopRadius == 0 && !IsNavigableWater(destGrid)) destGrid = FindNearestWaterCell(destGrid);
 
         if (startGrid == destGrid)
         {
@@ -879,7 +882,8 @@ public class BuildingManager : MonoBehaviour, IOnEventCallback
         while (frontier.Count > 0 && iterations++ < maxIterations)
         {
             Vector2Int current = frontier.Pop();
-            if (current == destGrid) return ReconstructPath(cameFrom, destGrid);
+            if (current == destGrid || (stopRadius > 0 && (current - destGrid).sqrMagnitude <= stopRadius * stopRadius))
+                return ReconstructPath(cameFrom, current);
             if (!closed.Add(current)) continue;
 
             float currentCost = costSoFar[current];

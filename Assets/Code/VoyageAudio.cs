@@ -4,7 +4,7 @@ using UnityEngine;
 // so a scene change never restarts the waves or creates a second AudioListener.
 public sealed partial class Voyage
 {
-    enum Signal { Join, Leave, Ready, Unready, Chat, Error, Tick, Depart }
+    enum Signal { Join, Leave, Chat, Error, Tick, Depart }
     AudioSource waves, shoreBirds, buttonVoice, roomVoice, chatVoice, launchVoice;
     AudioClip tap, wood, bell, confirmation;
     float ambienceGain, effectGain, nextButton, nextRoom, nextChat;
@@ -100,8 +100,6 @@ public sealed partial class Voyage
         {
             case Signal.Join: Sound(roomVoice, confirmation, 0.48f, 1.22f); break;
             case Signal.Leave: Sound(roomVoice, confirmation, 0.37f, 0.84f); break;
-            case Signal.Ready: Sound(roomVoice, bell, 0.22f, 1.42f); break;
-            case Signal.Unready: Sound(roomVoice, wood, 0.36f, 0.94f); break;
             case Signal.Error:
                 if (buttonVoice) buttonVoice.Stop();
                 Sound(roomVoice, wood, 0.5f, 0.72f);

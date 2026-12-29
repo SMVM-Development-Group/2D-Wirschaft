@@ -188,9 +188,9 @@ public sealed partial class Voyage
                 Move(a, dest);
             }
             if (a.to != dest) Move(a, dest);
-            string crown = p.IsMasterClient ? "★ " : (IsReady(p) ? "✓ " : "");
+            string crown = p.IsMasterClient ? "Host  ·  " : "";
             a.tag.text = crown + (string.IsNullOrEmpty(p.NickName) ? $"Kapitän {p.ActorNumber}" : p.NickName);
-            a.tag.style.color = IsReady(p) ? new Color(.62f, 1f, .68f) : new Color(1f, .95f, .78f);
+            a.tag.style.color = p.IsMasterClient ? new Color(1f, .79f, .36f) : new Color(1f, .95f, .78f);
         }
     }
 
@@ -203,6 +203,10 @@ public sealed partial class Voyage
     }
 
     static float Ease(float x) => SmoothStep(0, 1, x);
+
+    AudioSource footsteps;
+    float nextStep;
+    bool leftStep;
 
     void AnimateCrew(Vector2 pointer)
     {
@@ -224,6 +228,13 @@ public sealed partial class Voyage
             }
             a.x = Lerp(a.from, a.to, Ease(f));
             float moving = Abs(a.to - a.from) > 1 ? Sin(f * PI) : 0;
+            if (moving > .25f && travel >= .98f && !launching && clock >= nextStep)
+            {
+                if (!footsteps) footsteps = AddVoice();
+                nextStep = clock + .285f;
+                leftStep = !leftStep;
+                Sound(footsteps, Resources.Load<AudioClip>(leftStep ? "Sound/footstep_wood_000" : "Sound/footstep_wood_001"), .23f, 1);
+            }
             bool click = PointerInput.WasPrimaryPressedThisFrame() &&
                 Abs(pointer.x - 1087 - a.x) < 96 * size && pointer.y > 224 && pointer.y < 510;
             if (!launching && !a.leaving && (click || clock > a.next))
@@ -234,14 +245,14 @@ public sealed partial class Voyage
             }
             float phase = Clamp01((clock - a.started) / 1.65f);
             float power = Ease(phase * 5) * Ease((1 - phase) * 5) * (1 - Ease(elapsed / .65f));
-            float jump = a.action == 2 ? power * Abs(Sin(phase * PI * 2)) : 0;
+            float jump = a.action == 2 ? power * Pow(Sin(phase * PI * 2), 2) : 0;
             float sway = a.action == 3 ? power * Sin(phase * PI * 6) : 0;
-            float y = Lerp(-94, -251, up) - moving * 15 * Abs(Sin(clock * 11)) - jump * 84;
+            float y = Lerp(-94, -251, up) - moving * 15 * Pow(Sin(clock * 11), 2) - jump * 84;
             float h = Lerp(219, 146, up) * size;
             float tilt = .03f * Sin(clock * 1.6f + i) + moving * .12f * Sin(clock * 11) + .24f * sway;
             if (i < figures.Length)
             {
-                figures[i] = new Vector4(a.x + 17 * sway, y, h, a.action * 16 + Round(phase * 15));
+                figures[i] = new Vector4(a.x + 17 * sway, y, h, a.action * 16 + phase * 15);
                 poses[i] = new Vector4(tilt, 1 + .018f * Sin(clock * 2 + i), a.color, 0);
             }
             if (a.tag != null)
@@ -297,7 +308,10 @@ public sealed partial class Voyage
 
         if (launching && travel >= 1) Advance(dt * LaunchSpeed);
         MixHarbor();
-        AnimateCrew(pointer * new Vector2(1600, 900));
+        float scale = Max(sw / 1600f, sh / 900f);
+        Vector2 pixel = (pointer - Vector2.one * .5f) * new Vector2(sw, sh) / scale + new Vector2(800,450);
+        AnimateCrew(pixel);
+        if (menu && page == "home" && travel == 0 && !launching) FireAtBrig(pixel);
         stage.SetFloat("clockTime", clock);
         stage.SetFloat("travel", travel);
         stage.SetFloat("elapsed", elapsed);
@@ -335,11 +349,30 @@ public sealed partial class Voyage
         if (homeZoom == 0) homeZoom = cam.orthographicSize;
         Vector2 home = GameManager.Instance.LocalHomeIslandPos;
         cam.transform.position = new Vector3(home.x, home.y, cam.transform.position.z);
-        cam.orthographicSize = homeZoom * Lerp(1.12f, 1, Ease((zoomTime - 2.6f) / 1.0f));
+        bool three = IslesView.Is3D(cam);
+        float flight = Ease((zoomTime - 2.35f) / 3.65f);
+        if (three)
+        {
+            IslesView.Arrive(flight);
+            cam.orthographicSize = homeZoom * Lerp(1.52f, 1f, flight);
+            if (arrivalTitle == null)
+            {
+                arrivalTitle = new Image { image = title.image, scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
+                arrivalTitle.style.position = Position.Absolute;
+                arrivalTitle.style.left = Length.Percent(30);
+                arrivalTitle.style.width = Length.Percent(40);
+                arrivalTitle.style.height = Length.Percent(23);
+                root.Add(arrivalTitle);
+            }
+            arrivalTitle.style.top = Length.Percent(7 + 4 * (1 - flight));
+            arrivalTitle.style.opacity = Ease((zoomTime - 2.75f)/.8f) * (1 - Ease((zoomTime - 4.65f)/1.1f));
+        }
+        else cam.orthographicSize = homeZoom * Lerp(1.12f, 1, Ease((zoomTime - 2.4f) / 1.4f));
         float units = 900 / (2 * Max(0.1f, cam.orthographicSize) * 1.025f);
         stage.SetVector("cameraScale", new Vector4(units * (1600f / 900f) / Max(0.1f, cam.aspect), units, 0, 0));
-        painting.style.opacity = 1 - Ease((zoomTime - 2.6f) / 1.0f);
-        if (zoomTime < 3.1f) return;
+        painting.style.opacity = 1 - Ease((zoomTime - 2.25f) / 1.55f);
+        float hudStart = three ? 5.55f : 3.3f;
+        if (zoomTime < hudStart) return;
 
         foreach (var canvas in hiddenHud)
         {
@@ -350,8 +383,8 @@ public sealed partial class Voyage
             canvas.enabled = true;
         }
         foreach (var group in fadingHud)
-            if (group) group.alpha = Ease((zoomTime - 3.1f) / .5f);
-        if (zoomTime < 3.6f) return;
+            if (group) group.alpha = Ease((zoomTime - hudStart) / .5f);
+        if (zoomTime < hudStart + .5f) return;
         foreach (var group in fadingHud) if (group) Destroy(group);
         foreach (var canvas in hiddenHud) if (canvas) canvas.enabled = true;
         launching = false;

@@ -17,6 +17,7 @@ public class GridManager : MonoBehaviour
     private Material runtimeBorderMat;
     private Material runtimeFallbackGridMat;
     private Material runtimeGridMat;
+    private Texture2D mobileNoise;
 
     public float HalfGridSize => gridSize * 0.5f;
 
@@ -84,6 +85,7 @@ public class GridManager : MonoBehaviour
         if (gridMaterial != null)
         {
             runtimeGridMat = new Material(gridMaterial);
+            ConfigureMobileSurface(runtimeGridMat);
             gridRenderer.sharedMaterial = runtimeGridMat;
         }
         else
@@ -95,11 +97,63 @@ public class GridManager : MonoBehaviour
         }
     }
 
+    // Both full-screen effects scroll through the same seamless noise field.
+    // Bake once per map instead of hashing lattice points per pixel per frame.
+    internal void ConfigureMobileSurface(Material material)
+    {
+        if (!PointerInput.Mobile || !material.HasProperty("_IslesNoise")) return;
+        if (!mobileNoise) mobileNoise = BakeMobileNoise();
+        material.SetTexture("_IslesNoise", mobileNoise);
+        material.EnableKeyword("ISLES_MOBILE_2D");
+    }
+
+    private static Texture2D BakeMobileNoise()
+    {
+        const int size = 256, period = 32;
+        var random = new System.Random(8127);
+        var lattice = new float[period * period];
+        for (int i = 0; i < lattice.Length; i++)
+            lattice[i] = (float)random.NextDouble();
+
+        float Noise(float x, float y)
+        {
+            int ix = (int)x, iy = (int)y;
+            float u = x - ix, v = y - iy;
+            u *= u * (3f - 2f * u);
+            v *= v * (3f - 2f * v);
+            int left = ix % period, right = (ix + 1) % period;
+            int bottom = (iy % period) * period, top = ((iy + 1) % period) * period;
+            float a = Mathf.LerpUnclamped(lattice[bottom + left], lattice[bottom + right], u);
+            float b = Mathf.LerpUnclamped(lattice[top + left], lattice[top + right], u);
+            return Mathf.LerpUnclamped(a, b, v);
+        }
+
+        var pixels = new Color32[size * size];
+        for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+        {
+            float u = (x + .5f) * period / size, v = (y + .5f) * period / size;
+            float low = Noise(u, v);
+            float layered = (8 * low + 4 * Noise(v * 2 + 17, u * 2 + 9)
+                           + 2 * Noise(u * 4 + 5, v * 4 + 23) + Noise(v * 8 + 13, u * 8 + 4)) / 15f;
+            pixels[y * size + x] = new Color32((byte)(layered * 255), (byte)(low * 255), 0, 255);
+        }
+        var texture = new Texture2D(size, size, TextureFormat.RGBA32, true, true)
+        {
+            name = "Mobile water and clouds", wrapMode = TextureWrapMode.Repeat,
+            filterMode = FilterMode.Bilinear
+        };
+        texture.SetPixels32(pixels);
+        texture.Apply(true, true);
+        return texture;
+    }
+
     private void OnDestroy()
     {
         if (runtimeBorderMat != null) Destroy(runtimeBorderMat);
         if (runtimeFallbackGridMat != null) Destroy(runtimeFallbackGridMat);
         if (runtimeGridMat != null) Destroy(runtimeGridMat);
+        if (mobileNoise != null) Destroy(mobileNoise);
         if (Instance == this) Instance = null;
     }
 
