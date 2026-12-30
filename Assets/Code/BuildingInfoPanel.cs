@@ -259,7 +259,7 @@ public class BuildingInfoPanel : MonoBehaviour
         var thumb = handle.gameObject.AddComponent<Image>();
         thumb.sprite = UITheme.RoundedSmallSprite;
         thumb.type = Image.Type.Sliced;
-        thumb.color = UITheme.BorderGold;
+        thumb.color = UITheme.TextMuted;
         bar.handleRect = handle;
         bar.targetGraphic = thumb;
         contentScroll.verticalScrollbar = bar;
@@ -341,7 +341,7 @@ public class BuildingInfoPanel : MonoBehaviour
 
         txtSubtitle = UITheme.CreateText(titleCol, "Sub", "Aktiv", 12.5f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
 
-        Button closeBtn = UITheme.CreateButton(hdrRow, "Close", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 14f, Hide);
+        Button closeBtn = UITheme.CreateButton(hdrRow, "Close", "×", UITheme.ButtonNeutral, UITheme.BorderSubtle, 14f, Hide);
         LayoutElement closeLE = closeBtn.gameObject.AddComponent<LayoutElement>();
         closeLE.preferredWidth = 34f;
         closeLE.minWidth = 34f;
@@ -419,7 +419,7 @@ public class BuildingInfoPanel : MonoBehaviour
         hvlg.childControlHeight = true;
         hvlg.childForceExpandWidth = true;
 
-        btnUpgradeHouse = UITheme.CreateButton(houseSec, "UpgradeHouseBtn", "HAUS AUSBAUEN", UITheme.ButtonGold, UITheme.BorderGold, 13f, OnUpgradeHouseClicked);
+        btnUpgradeHouse = UITheme.CreateButton(houseSec, "UpgradeHouseBtn", "Haus ausbauen", UITheme.ButtonGold, UITheme.BorderGold, 13f, OnUpgradeHouseClicked);
         btnUpgradeHouse.gameObject.AddComponent<LayoutElement>().preferredHeight = 52f;
         txtUpgradeHouse = btnUpgradeHouse.GetComponentInChildren<TextMeshProUGUI>();
 
@@ -454,10 +454,10 @@ public class BuildingInfoPanel : MonoBehaviour
         fhlg.childControlHeight = true;
         fhlg.childForceExpandWidth = true;
 
-        btnPause = UITheme.CreateButton(footerRow, "PauseBtn", "PAUSIEREN", UITheme.AccentAmber, UITheme.BorderGoldSoft, 13.5f, OnTogglePauseClicked);
+        btnPause = UITheme.CreateButton(footerRow, "PauseBtn", "Pausieren", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 13.5f, OnTogglePauseClicked);
         txtPause = btnPause.GetComponentInChildren<TextMeshProUGUI>();
 
-        btnDemolish = UITheme.CreateButton(footerRow, "DemolishBtn", "ABREISSEN", UITheme.ButtonDanger, UITheme.BorderSubtle, 13f, OnDemolishClicked);
+        btnDemolish = UITheme.CreateButton(footerRow, "DemolishBtn", "Abreißen", UITheme.ButtonDanger, UITheme.BorderSubtle, 13f, OnDemolishClicked);
         txtDemolish = btnDemolish.GetComponentInChildren<TextMeshProUGUI>();
 
         panelRoot.gameObject.SetActive(false);
@@ -473,7 +473,7 @@ public class BuildingInfoPanel : MonoBehaviour
         bvlg.childControlHeight = true;
         bvlg.childForceExpandWidth = true;
 
-        UITheme.CreateText(bSec, "MatHdr", "WAFFENMATERIAL (STÄRKE-MULTIPLIKATOR)", 11.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
+        UITheme.CreateText(bSec, "MatHdr", "Waffenmaterial und Stärke", 13f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
             .gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
 
         RectTransform matRow = null;
@@ -514,7 +514,7 @@ public class BuildingInfoPanel : MonoBehaviour
             matButtons[i] = mb;
         }
 
-        UITheme.CreateText(bSec, "RecruitHdr", "SOLDATEN AUSBILDEN (KONTER-SYSTEM)", 11.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
+        UITheme.CreateText(bSec, "RecruitHdr", "Soldaten ausbilden", 13f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
             .gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
 
         orderButtons = new Button[4];
@@ -605,7 +605,7 @@ public class BuildingInfoPanel : MonoBehaviour
         btnCancelQueue.gameObject.AddComponent<LayoutElement>().preferredHeight = 32f;
 
         // Weapon Forge / Upgrade Modal Button (Feuer, Gift, Frost, Blutung, Hellebarde, Dornen, Festung...)
-        Button btnForge = UITheme.CreateButton(bSec, "WeaponForgeBtn", "WAFFENSCHMIEDE (UPGRADES)", UITheme.ButtonGold, UITheme.BorderGold, 12.5f, () =>
+        Button btnForge = UITheme.CreateButton(bSec, "WeaponForgeBtn", "Waffenschmiede", UITheme.ButtonGold, UITheme.BorderGold, 12.5f, () =>
         {
             WeaponForgeUI.Instance?.Open(SoldierType.Bow);
         });
@@ -727,7 +727,7 @@ public class BuildingInfoPanel : MonoBehaviour
                     b.GetUpgradeCost(out int uw, out int us, out int ui);
                     string costStr = $"{uw} Holz, {us} Stein" + (ui > 0 ? $", {ui} Eisen" : "");
                     int bedGain = (d != null && d.sleepCapacity >= 4) ? 3 : 2;
-                    txtUpgradeHouse.text = $"AUSBAU STUFE {b.houseLevel + 1} (+{bedGain} Betten, +75 HP)\n<size=11><color=#FFE299>Kosten: {costStr}</color></size>";
+                    txtUpgradeHouse.text = $"Ausbau auf Stufe {b.houseLevel + 1} (+{bedGain} Betten, +75 HP)\n<size=11><color=#FFE299>Kosten: {costStr}</color></size>";
                     bool afford = ResourceManager.Instance != null && ResourceManager.Instance.CanAfford(uw, us, ui, 0);
                     btnUpgradeHouse.interactable = afford;
                     UITheme.SetButtonBaseColor(btnUpgradeHouse, afford ? UITheme.ButtonGold : UITheme.ButtonDisabled);
@@ -852,8 +852,8 @@ public class BuildingInfoPanel : MonoBehaviour
             btnDemolish.gameObject.SetActive(true);
         }
 
-        txtPause.text = b.IsProductionPaused ? "FORTSETZEN" : "PAUSIEREN";
-        UITheme.SetButtonBaseColor(btnPause, b.IsProductionPaused ? UITheme.ButtonPrimary : UITheme.AccentAmber);
+        txtPause.text = b.IsProductionPaused ? "Fortsetzen" : "Pausieren";
+        UITheme.SetButtonBaseColor(btnPause, b.IsProductionPaused ? UITheme.ButtonPrimary : UITheme.ButtonNeutral);
         UpdateDemolishButtonText();
     }
 
@@ -965,13 +965,13 @@ public class BuildingInfoPanel : MonoBehaviour
         if (txtDemolish == null || currentBuilding == null) return;
         if (pendingDemolishConfirm)
         {
-            txtDemolish.text = "WIRKLICH ABREISSEN?";
-            UITheme.SetButtonBaseColor(btnDemolish, UITheme.AccentRedHi);
+            txtDemolish.text = "Wirklich abreißen?";
+            UITheme.SetButtonBaseColor(btnDemolish, UITheme.AccentRed);
         }
         else
         {
             string refundNote = currentBuilding.IsConstructed() ? " (50%)" : " (100%)";
-            txtDemolish.text = "ABREISSEN" + refundNote;
+            txtDemolish.text = "Abreißen" + refundNote;
             UITheme.SetButtonBaseColor(btnDemolish, UITheme.ButtonDanger);
         }
     }

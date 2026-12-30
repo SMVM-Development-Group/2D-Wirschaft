@@ -247,7 +247,7 @@ public class ShipCargoUI : MonoBehaviour
         txtShipName = UITheme.CreateText(titleCol, "ShipName", "Schiff", 18.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         txtShipRole = UITheme.CreateText(titleCol, "ShipRole", "Handelsschiff", 12.5f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
 
-        Button closeBtn = UITheme.CreateButton(hdr, "Close", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 14f, HideShipUI);
+        Button closeBtn = UITheme.CreateButton(hdr, "Close", "×", UITheme.ButtonNeutral, UITheme.BorderSubtle, 14f, HideShipUI);
         LayoutElement cLE = closeBtn.gameObject.AddComponent<LayoutElement>();
         cLE.preferredWidth = 34f;
         cLE.minWidth = 34f;
@@ -363,9 +363,9 @@ public class ShipCargoUI : MonoBehaviour
         abhlg.childControlHeight = true;
         abhlg.childForceExpandWidth = true;
 
-        btnAutoBoardToggle = UITheme.CreateButton(autoRow, "AutoBoardBtn", "AUTO-EINLADEN: AUS", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 11.5f, OnToggleAutoBoardClicked);
+        btnAutoBoardToggle = UITheme.CreateButton(autoRow, "AutoBoardBtn", "Automatisch laden aus", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 11.5f, OnToggleAutoBoardClicked);
         txtAutoBoardToggle = btnAutoBoardToggle.GetComponentInChildren<TextMeshProUGUI>();
-        UITheme.CreateButton(autoRow, "LoadAllNearBtn", "ALLE NAHEN LADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 11.5f, OnLoadAllNearbyClicked);
+        UITheme.CreateButton(autoRow, "LoadAllNearBtn", "Alle in der Nähe laden", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 11.5f, OnLoadAllNearbyClicked);
 
         // Load Buttons Row
         RectTransform loadRow = UITheme.CreateRect("LoadButtonsRow", ctrlGroup);
@@ -389,22 +389,22 @@ public class ShipCargoUI : MonoBehaviour
         ahlg.childControlHeight = true;
         ahlg.childForceExpandWidth = true;
 
-        btnSail = UITheme.CreateButton(actRow, "SailBtn", "SEGELN", UITheme.AccentBlue, UITheme.BorderGold, 14.5f, OnSailClicked);
-        btnAttack = UITheme.CreateButton(actRow, "AttackBtn", "ANGREIFEN", UITheme.ButtonGold, UITheme.BorderGold, 12f, () =>
+        btnSail = UITheme.CreateButton(actRow, "SailBtn", "Segeln", UITheme.AccentBlue, UITheme.BorderGold, 14.5f, OnSailClicked);
+        btnAttack = UITheme.CreateButton(actRow, "AttackBtn", "Angreifen", UITheme.ButtonDanger, UITheme.BorderGold, 12f, () =>
         {
             if (currentShip == null || ShipSailingMode.Instance == null) return;
             Ship target = currentShip;
             HideShipUI();
             ShipSailingMode.Instance.EnableSailingMode(target, attackPier: true);
         });
-        btnExplore = UITheme.CreateButton(actRow, "ExploreBtn", "ERKUNDEN", UITheme.ButtonNeutral, UITheme.BorderGold, 13f, () =>
+        btnExplore = UITheme.CreateButton(actRow, "ExploreBtn", "Erkunden", UITheme.ButtonNeutral, UITheme.BorderGold, 13f, () =>
         {
             if (currentShip == null) return;
             currentShip.ToggleExploration();
             RefreshHeaderStatsOnly();
         });
         txtExplore = btnExplore.GetComponentInChildren<TextMeshProUGUI>();
-        UITheme.CreateButton(actRow, "UnloadAllBtn", "ALLES AUSLADEN", UITheme.ButtonPrimary, UITheme.BorderGoldSoft, 11.5f, OnUnloadAllClicked);
+        UITheme.CreateButton(actRow, "UnloadAllBtn", "Alles ausladen", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 11.5f, OnUnloadAllClicked);
 
         panelRoot.gameObject.SetActive(false);
         BuildSubModal(modalParent);
@@ -437,14 +437,14 @@ public class ShipCargoUI : MonoBehaviour
         subModalAnimator.windowTarget = win;
 
         // Clean title that stops well before the [X] button (zero overlap!)
-        subModalTitle = UITheme.CreateText(win, "SubTitle", "LADEN", 17f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        subModalTitle = UITheme.CreateText(win, "SubTitle", "Laden", 17f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         subModalTitle.rectTransform.anchorMin = new Vector2(0f, 1f);
         subModalTitle.rectTransform.anchorMax = new Vector2(1f, 1f);
         subModalTitle.rectTransform.pivot = new Vector2(0f, 1f);
         subModalTitle.rectTransform.offsetMin = new Vector2(18f, -44f);
         subModalTitle.rectTransform.offsetMax = new Vector2(-54f, -12f);
 
-        Button closeBtn = UITheme.CreateButton(win, "CloseSub", "X", UITheme.ButtonDanger, UITheme.BorderSubtle, 14f, HideSubModal);
+        Button closeBtn = UITheme.CreateButton(win, "CloseSub", "×", UITheme.ButtonNeutral, UITheme.BorderSubtle, 14f, HideSubModal);
         RectTransform cRT = closeBtn.GetComponent<RectTransform>();
         cRT.anchorMin = new Vector2(1f, 1f);
         cRT.anchorMax = new Vector2(1f, 1f);
@@ -536,11 +536,11 @@ public class ShipCargoUI : MonoBehaviour
 
         txtCrewStatus.text = !built
             ? "Status: Schiff wird noch am Steg gebaut …"
-            : (currentShip.HasCrew() ? PointerInput.Mobile ? "Besatzung an Bord. Segeln wählen und Wasser antippen." : "Besatzung: An Bord (Segelbereit · Rechtsklick auf Wasser)" : "Besatzung: Fehlt! (Benötigt 1 freien Bewohner)");
+            : (currentShip.HasCrew() ? PointerInput.Mobile ? "Besatzung an Bord. Segeln wählen und Wasser antippen." : "Besatzung: An Bord (Segelbereit · Rechtsklick auf Wasser)" : "Für die Besatzung fehlt ein freier Bewohner.");
         txtCrewStatus.color = !built ? UITheme.TextWarning : (currentShip.HasCrew() ? UITheme.TextPositive : UITheme.TextNegative);
 
         txtCapacity.gameObject.SetActive(built);
-        txtCapacity.text = $"Laderaum: {currentShip.GetUsedSlotCount()} / {currentShip.GetSlotCount()} Slots  (Klick auf Slot = Entladen)";
+        txtCapacity.text = $"Laderaum: {currentShip.GetUsedSlotCount()} / {currentShip.GetSlotCount()} Plätze belegt. Zum Entladen Platz wählen.";
 
         if (btnSail != null)
         {
@@ -550,7 +550,7 @@ public class ShipCargoUI : MonoBehaviour
             btnAttack.interactable = canSail;
             bool exploring = currentShip.IsExploring;
             btnExplore.interactable = canSail || exploring;
-            txtExplore.text = exploring ? "STOPP" : "ERKUNDEN";
+            txtExplore.text = exploring ? "Stopp" : "Erkunden";
             UITheme.SetButtonBaseColor(btnExplore, exploring ? UITheme.ButtonGold :
                 canSail ? UITheme.ButtonNeutral : UITheme.ButtonDisabled);
             UITheme.SetButtonBaseColor(btnSail, canSail ? UITheme.AccentBlue : UITheme.ButtonDisabled);
@@ -559,7 +559,7 @@ public class ShipCargoUI : MonoBehaviour
         if (btnAutoBoardToggle != null && txtAutoBoardToggle != null)
         {
             bool on = currentShip.autoBoardNearbySoldiers;
-            txtAutoBoardToggle.text = on ? "AUTO-EINLADEN: AN" : "AUTO-EINLADEN: AUS";
+            txtAutoBoardToggle.text = on ? "Automatisch laden an" : "Automatisch laden aus";
             UITheme.SetButtonBaseColor(btnAutoBoardToggle, on ? UITheme.ButtonGold : UITheme.ButtonNeutral);
         }
 
@@ -683,7 +683,7 @@ public class ShipCargoUI : MonoBehaviour
         subModalShowingMaterials = false;
         ClearSubModal();
         soldierRows.Clear();
-        subModalTitle.text = "SOLDATEN AN BORD NEHMEN";
+        subModalTitle.text = "Soldaten an Bord nehmen";
 
         SoldierType[] types = { SoldierType.Spear, SoldierType.Shield, SoldierType.Sword, SoldierType.Bow };
         foreach (SoldierType t in types)
@@ -740,7 +740,7 @@ public class ShipCargoUI : MonoBehaviour
         subModalShowingMaterials = true;
         ClearSubModal();
         materialRows.Clear();
-        subModalTitle.text = "ROHSTOFFE VERLADEN (bis 16 / Slot)";
+        subModalTitle.text = "Rohstoffe laden (16 pro Platz)";
 
         string[] resources = { "holz", "stein", "eisen", "gold", "weizen", "fleisch", "wüstenfrucht" };
         foreach (string resId in resources)

@@ -4,62 +4,50 @@ using UnityEngine.EventSystems;
 using UnityEngine.UI;
 using TMPro;
 
-/// <summary>
-/// Flagship Isles-of-Wealth Maritime-Gold UI Design System:
-/// - Cohesive Deep Maritime Obsidian + Warm Mahogany Slate + Burnished Antique Gold palette
-/// - True sculpted 9-slice panel & button textures with real non-clamped specular rims & baked inner border
-/// - Unified Resource/Mood/Unit/UI sprite icon registry & German localized display names
-/// - Zero-allocation converging UIButtonPolish (click SFX on onClick, never on scroll drags)
-/// - Inner-window spring UIPanelAnimator (fullscreen backdrops never shrink!)
-/// - Canvas-space staggered UIResourcePop & centralized Escape-key priority guard
-/// </summary>
+/// <summary>Shared styles, icons and controls for the in-game canvas.</summary>
 public static class UITheme
 {
-    // ── Crafted Maritime-Obsidian & Burnished-Gold Palette ──
-    public static readonly Color BackdropDim     = new Color(0.02f, 0.04f, 0.07f, 0.78f);
-    public static readonly Color PanelBg         = new Color(0.045f, 0.135f, 0.166f, 0.98f);
-    public static readonly Color PanelBgDeep     = new Color(0.026f, 0.075f, 0.106f, 0.98f);
-    public static readonly Color CardBg          = new Color(0.074f, 0.190f, 0.222f, 0.97f);
-    public static readonly Color CardBgHover     = new Color(0.11f, 0.29f, 0.32f, 0.99f);
-    public static readonly Color InputBg         = new Color(0.05f, 0.08f, 0.12f, 0.99f);
+    public static readonly Color BackdropDim    = new Color32(3, 14, 21, 165);
+    public static readonly Color PanelBg        = new Color32(12, 40, 50, 247);
+    public static readonly Color PanelBgDeep    = new Color32(7, 26, 37, 245);
+    public static readonly Color CardBg         = new Color32(24, 58, 68, 255);
+    public static readonly Color CardBgHover    = new Color32(40, 80, 90, 255);
+    public static readonly Color InputBg        = new Color32(11, 33, 42, 255);
 
-    public static readonly Color BorderGold      = new Color(0.90f, 0.74f, 0.38f, 0.96f);
-    public static readonly Color BorderGoldSoft  = new Color(0.84f, 0.68f, 0.34f, 0.54f);
-    public static readonly Color BorderSubtle    = new Color(0.34f, 0.60f, 0.61f, 0.38f);
+    // Keep the existing theme keys for panels created by other game systems.
+    public static readonly Color BorderGold     = new Color32(235, 190, 113, 100);
+    public static readonly Color BorderGoldSoft = new Color32(235, 190, 113, 32);
+    public static readonly Color BorderSubtle   = new Color32(191, 224, 216, 27);
+    public static readonly Color AccentGold     = new Color32(245, 193, 104, 255);
+    public static readonly Color AccentGreen    = new Color32(18, 117, 80, 255);
+    public static readonly Color AccentGreenHi  = new Color32(78, 218, 154, 255);
+    public static readonly Color AccentBlue     = new Color32(24, 90, 115, 255);
+    public static readonly Color AccentBlueHi   = new Color32(104, 218, 210, 255);
+    public static readonly Color AccentRed      = new Color32(174, 46, 60, 255);
+    public static readonly Color AccentRedHi    = new Color32(240, 82, 91, 255);
+    public static readonly Color AccentAmber    = new Color32(221, 147, 46, 255);
 
-    public static readonly Color AccentGold      = new Color(0.98f, 0.83f, 0.42f, 1.00f);
-    public static readonly Color AccentGreen     = new Color(0.18f, 0.56f, 0.36f, 1.00f);
-    public static readonly Color AccentGreenHi   = new Color(0.32f, 0.86f, 0.52f, 1.00f);
-    public static readonly Color AccentBlue      = new Color(0.16f, 0.46f, 0.74f, 1.00f);
-    public static readonly Color AccentBlueHi    = new Color(0.34f, 0.72f, 0.98f, 1.00f);
-    public static readonly Color AccentRed       = new Color(0.68f, 0.20f, 0.22f, 1.00f);
-    public static readonly Color AccentRedHi     = new Color(0.94f, 0.34f, 0.36f, 1.00f);
-    public static readonly Color AccentAmber     = new Color(0.84f, 0.56f, 0.16f, 1.00f);
+    public static readonly Color ButtonNeutral  = new Color32(36, 72, 81, 255);
+    public static readonly Color ButtonPrimary  = new Color32(13, 112, 106, 255);
+    public static readonly Color ButtonGold     = new Color32(131, 83, 30, 255);
+    public static readonly Color ButtonDanger   = new Color32(149, 53, 46, 255);
+    public static readonly Color ButtonDisabled = new Color32(23, 45, 54, 220);
 
-    public static readonly Color ButtonNeutral   = new Color(0.084f, 0.228f, 0.255f, 0.99f);
-    public static readonly Color ButtonPrimary   = new Color(0.17f, 0.48f, 0.32f, 0.98f);
-    public static readonly Color ButtonGold      = new Color(0.53f, 0.337f, 0.105f, 1f);
-    public static readonly Color ButtonDanger    = new Color(0.58f, 0.17f, 0.19f, 0.98f);
-    public static readonly Color ButtonDisabled  = new Color(0.09f, 0.12f, 0.17f, 0.72f);
+    public static readonly Color TextPrimary    = new Color32(255, 249, 235, 255);
+    public static readonly Color TextSecondary  = new Color32(201, 222, 220, 255);
+    public static readonly Color TextMuted      = new Color32(167, 193, 194, 255);
+    public static readonly Color TextGold       = new Color32(255, 218, 153, 255);
+    public static readonly Color TextPositive   = new Color32(123, 236, 185, 255);
+    public static readonly Color TextNegative   = new Color32(255, 145, 145, 255);
+    public static readonly Color TextWarning    = new Color32(255, 210, 105, 255);
 
-    public static readonly Color TextPrimary     = new Color(0.98f, 0.96f, 0.91f, 1.00f);
-    public static readonly Color TextSecondary   = new Color(0.78f, 0.81f, 0.86f, 1.00f);
-    public static readonly Color TextMuted       = new Color(0.54f, 0.59f, 0.67f, 1.00f);
-    public static readonly Color TextGold        = new Color(0.99f, 0.86f, 0.50f, 1.00f);
-    public static readonly Color TextPositive    = new Color(0.42f, 0.95f, 0.58f, 1.00f);
-    public static readonly Color TextNegative    = new Color(0.99f, 0.46f, 0.46f, 1.00f);
-    public static readonly Color TextWarning     = new Color(1.00f, 0.82f, 0.32f, 1.00f);
-
-    // ── Centralized Same-Frame Escape Guard (Eliminates Double-Close Races!) ──
     private static int escapeConsumedFrame = -1;
     public static void ConsumeEscapeThisFrame() => escapeConsumedFrame = Time.frameCount;
     public static bool WasEscapeConsumedThisFrame => escapeConsumedFrame == Time.frameCount;
 
-    // ── Procedural High-Craft Sprites (Cached) ──
+    private static Sprite hudSprite;
     private static Sprite roundedPanelSprite;
     private static Sprite roundedSmallSprite;
-    private static Sprite glossyBarSprite;
-    private static Sprite taperedRuleSprite;
     private static Sprite circleSprite;
     private static Sprite whiteSprite;
     private static readonly Dictionary<string, Sprite> cachedResourceSprites = new Dictionary<string, Sprite>();
@@ -69,7 +57,7 @@ public static class UITheme
         get
         {
             if (roundedPanelSprite == null)
-                roundedPanelSprite = CreateBeveledRoundedSprite(64, 13, 2, addSpecularRim: true);
+                roundedPanelSprite = CreateRoundedSprite(64, 21);
             return roundedPanelSprite;
         }
     }
@@ -79,30 +67,13 @@ public static class UITheme
         get
         {
             if (roundedSmallSprite == null)
-                roundedSmallSprite = CreateBeveledRoundedSprite(36, 8, 1, addSpecularRim: true);
+                roundedSmallSprite = CreateRoundedSprite(36, 11);
             return roundedSmallSprite;
         }
     }
 
-    public static Sprite GlossyBarSprite
-    {
-        get
-        {
-            if (glossyBarSprite == null)
-                glossyBarSprite = CreateGlossyBarSprite(32, 20);
-            return glossyBarSprite;
-        }
-    }
-
-    public static Sprite TaperedRuleSprite
-    {
-        get
-        {
-            if (taperedRuleSprite == null)
-                taperedRuleSprite = CreateTaperedRuleSprite(128, 4);
-            return taperedRuleSprite;
-        }
-    }
+    public static Sprite GlossyBarSprite => WhiteSprite;
+    public static Sprite TaperedRuleSprite => WhiteSprite;
 
     public static Sprite CircleSprite
     {
@@ -267,121 +238,37 @@ public static class UITheme
     public static bool IsPointerOverUI() => PointerInput.IsAnyPointerOverUI();
     public static bool IsPointerOverUI(int pointerId) => PointerInput.IsTouchOverUI(pointerId);
 
-    // ── Procedural Texture Generators (True Non-Clamped Specular & Gloss Curves!) ──
-
-    private static Sprite CreateBeveledRoundedSprite(int size, int radius, int borderPx, bool addSpecularRim)
+    private static Sprite CreateRoundedSprite(int size, int radius, bool hud = false)
     {
-        Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
-        tex.name = $"UITheme_Bevel_{size}";
-        tex.hideFlags = HideFlags.DontUnloadUnusedAsset;
-        tex.filterMode = FilterMode.Bilinear;
-        tex.wrapMode = TextureWrapMode.Clamp;
-
-        Color[] pixels = new Color[size * size];
-        float r = radius;
-
+        var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+        {
+            name = $"UITheme_Rounded_{size}",
+            hideFlags = HideFlags.DontUnloadUnusedAsset,
+            filterMode = FilterMode.Bilinear,
+            wrapMode = TextureWrapMode.Clamp
+        };
+        var pixels = new Color32[size * size];
+        float center = size * .5f;
         for (int y = 0; y < size; y++)
         {
-            float ny = (float)y / (size - 1);
-            // Keep base luminance strictly in [0.76 .. 0.90] so the top specular rim shines brightly at 1.00!
-            float vGrad = Mathf.Lerp(0.76f, 0.90f, Mathf.Pow(ny, 0.78f));
-
+            float dy = Mathf.Max(0, Mathf.Abs(y + .5f - center) - center + radius);
+            float t = (float)y / (size - 1);
+            // The HUD's sea glass and brass edge share a single nine-sliced texture.
+            Color surface = Color.Lerp(PanelBgDeep, PanelBg, t);
+            Color rim = Color.Lerp(new Color32(88, 75, 52, 255), new Color32(208, 172, 103, 255), t);
             for (int x = 0; x < size; x++)
             {
-                float dx = 0f, dy = 0f;
-                if (x < r) dx = r - x - 0.5f;
-                else if (x >= size - r) dx = x - (size - r) + 0.5f;
-
-                if (y < r) dy = r - y - 0.5f;
-                else if (y >= size - r) dy = y - (size - r) + 0.5f;
-
-                float dist = Mathf.Sqrt(dx * dx + dy * dy);
-                float alpha = Mathf.Clamp01(r - dist + 0.5f);
-                float c = vGrad;
-
-                if (addSpecularRim && alpha > 0.55f)
-                {
-                    float edgeDist = r - dist;
-                    if (y >= size - 4 && edgeDist >= 0.7f && edgeDist <= 2.8f)
-                    {
-                        float rim = 1f - Mathf.Abs(edgeDist - 1.6f) / 1.4f;
-                        c = Mathf.Lerp(c, 1.0f, Mathf.Clamp01(rim) * 0.92f);
-                    }
-                    else if (y <= 3 && edgeDist >= 0.7f && edgeDist <= 2.4f)
-                    {
-                        c *= 0.80f;
-                    }
-                    else if (edgeDist <= 1.6f)
-                    {
-                        c *= 0.90f;
-                    }
-                }
-
-                float clamped = Mathf.Clamp01(c);
-                pixels[y * size + x] = new Color(clamped, clamped, clamped, alpha);
+                float dx = Mathf.Max(0, Mathf.Abs(x + .5f - center) - center + radius);
+                float edge = radius - Mathf.Sqrt(dx * dx + dy * dy);
+                Color pixel = hud ? Color.Lerp(rim, surface, Mathf.Clamp01(edge - .45f)) : Color.white;
+                pixel.a *= Mathf.Clamp01(edge + .5f);
+                pixels[y * size + x] = pixel;
             }
         }
-
-        tex.SetPixels(pixels);
-        tex.Apply();
-
-        float pad = radius + borderPx + 2;
-        Vector4 border = new Vector4(pad, pad, pad, pad);
-        Sprite s = Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), 100f, 0, SpriteMeshType.FullRect, border);
-        s.name = tex.name + "_Sprite";
-        return s;
-    }
-
-    private static Sprite CreateGlossyBarSprite(int w, int h)
-    {
-        Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
-        tex.name = "UITheme_GlossyBar";
-        tex.hideFlags = HideFlags.DontUnloadUnusedAsset;
-        tex.filterMode = FilterMode.Bilinear;
-        tex.wrapMode = TextureWrapMode.Clamp;
-
-        Color[] px = new Color[w * h];
-        for (int y = 0; y < h; y++)
-        {
-            float ny = (float)y / (h - 1);
-            // Crisp liquid-gloss highlight band in upper half without clamping flat!
-            float lum = ny > 0.54f
-                ? Mathf.Lerp(0.92f, 1.00f, Mathf.Sin(((ny - 0.54f) / 0.46f) * Mathf.PI * 0.85f))
-                : Mathf.Lerp(0.72f, 0.88f, ny / 0.54f);
-            float c = Mathf.Clamp01(lum);
-            for (int x = 0; x < w; x++) px[y * w + x] = new Color(c, c, c, 1f);
-        }
-        tex.SetPixels(px);
-        tex.Apply();
-        Sprite s = Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f);
-        s.name = "UITheme_GlossyBar_Sprite";
-        return s;
-    }
-
-    private static Sprite CreateTaperedRuleSprite(int w, int h)
-    {
-        Texture2D tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
-        tex.name = "UITheme_TaperedRule";
-        tex.hideFlags = HideFlags.DontUnloadUnusedAsset;
-        tex.filterMode = FilterMode.Bilinear;
-        tex.wrapMode = TextureWrapMode.Clamp;
-
-        Color[] px = new Color[w * h];
-        for (int y = 0; y < h; y++)
-        {
-            float vy = 1f - Mathf.Abs(((float)y / (h - 1)) * 2f - 1f);
-            for (int x = 0; x < w; x++)
-            {
-                float nx = Mathf.Abs(((float)x / (w - 1)) * 2f - 1f);
-                float alpha = Mathf.Clamp01(1f - nx * nx) * Mathf.Clamp01(vy * 1.4f);
-                px[y * w + x] = new Color(1f, 1f, 1f, alpha);
-            }
-        }
-        tex.SetPixels(px);
-        tex.Apply();
-        Sprite s = Sprite.Create(tex, new Rect(0, 0, w, h), new Vector2(0.5f, 0.5f), 100f);
-        s.name = "UITheme_TaperedRule_Sprite";
-        return s;
+        tex.SetPixels32(pixels);
+        tex.Apply(false, true);
+        return Sprite.Create(tex, new Rect(0, 0, size, size), Vector2.one * .5f, 100f, 0,
+            SpriteMeshType.FullRect, Vector4.one * (radius + 1));
     }
 
     private static Sprite CreateCircleSprite(int size)
@@ -529,6 +416,16 @@ public static class UITheme
         return go.GetComponent<RectTransform>();
     }
 
+    public static Image ApplyHudStyle(GameObject go)
+    {
+        if (hudSprite == null) hudSprite = CreateRoundedSprite(56, 16, true);
+        Image img = GetOrAdd<Image>(go);
+        img.sprite = hudSprite;
+        img.type = Image.Type.Sliced;
+        img.color = Color.white;
+        return img;
+    }
+
     public static Image ApplyPanelStyle(GameObject go, Color? bg = null, Color? border = null, bool smallRadius = false)
     {
         Image img = GetOrAdd<Image>(go);
@@ -536,11 +433,11 @@ public static class UITheme
         img.type = Image.Type.Sliced;
         img.color = bg ?? PanelBg;
 
-        if (border.HasValue)
+        if (border.HasValue && border.Value != BorderGoldSoft && border.Value != BorderSubtle)
         {
             Outline outline = GetOrAdd<Outline>(go);
             outline.effectColor = border.Value;
-            outline.effectDistance = new Vector2(1.35f, -1.35f);
+            outline.effectDistance = new Vector2(.75f, -.75f);
         }
 
         return img;
@@ -612,8 +509,13 @@ public static class UITheme
             TextMeshProUGUI txt = CreateText(rt, "Label", label, PointerInput.Mobile ? Mathf.Max(14f, fontSize) : fontSize, TextPrimary, TextAlignmentOptions.Center, FontStyles.Bold, false);
             txt.rectTransform.anchorMin = Vector2.zero;
             txt.rectTransform.anchorMax = Vector2.one;
-            txt.rectTransform.offsetMin = new Vector2(8f, 2f);
-            txt.rectTransform.offsetMax = new Vector2(-8f, -2f);
+            float inset = label.Length == 1 ? 1f : 5f;
+            txt.rectTransform.offsetMin = new Vector2(inset, 1f);
+            txt.rectTransform.offsetMax = -txt.rectTransform.offsetMin;
+            polish.label = txt;
+            txt.enableAutoSizing = true;
+            txt.fontSizeMax = txt.fontSize;
+            txt.fontSizeMin = Mathf.Min(txt.fontSize, Mathf.Max(10f, txt.fontSize * .78f));
         }
 
         if (onClick != null) btn.onClick.AddListener(onClick);
@@ -667,12 +569,12 @@ public static class UITheme
         input.placeholder = placeholder;
         input.characterLimit = charLimit;
         input.contentType = contentType;
-        input.caretColor = AccentGold;
-        input.selectionColor = new Color(0.84f, 0.68f, 0.32f, 0.35f);
+        input.caretColor = AccentBlueHi;
+        input.selectionColor = new Color(0.17f, 0.68f, .65f, 0.42f);
         return input;
     }
 
-    public static GameObject CreateDivider(Transform parent, string name = "GoldRule", float height = 3f)
+    public static GameObject CreateDivider(Transform parent, string name = "GoldRule", float height = 1f)
     {
         RectTransform rt = CreateRect(name, parent);
         Image img = rt.gameObject.AddComponent<Image>();
@@ -693,9 +595,10 @@ public static class UITheme
 /// </summary>
 public class UIButtonPolish : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler, IPointerDownHandler, IPointerUpHandler
 {
+    internal TextMeshProUGUI label;
     public bool playClickSound = true;
-    public float hoverScale = 1.035f;
-    public float pressScale = 0.96f;
+    public float hoverScale = 1f;
+    public float pressScale = 0.975f;
 
     private Image targetImage;
     private Outline targetOutline;
@@ -791,6 +694,7 @@ public class UIButtonPolish : MonoBehaviour, IPointerEnterHandler, IPointerExitH
         }
 
         if (!dirty) return;
+        if (label != null) label.canvasRenderer.SetAlpha(interactable ? 1f : .68f);
 
         float targetScaleMult = 1f;
         Color targetCol = baseColor;
@@ -803,14 +707,15 @@ public class UIButtonPolish : MonoBehaviour, IPointerEnterHandler, IPointerExitH
         }
         else if (isPressed)
         {
-            targetCol = AdjustBrightness(baseColor, 0.85f);
-            targetBorder = UITheme.AccentGold;
+            targetCol = baseColor.a == 0 ? UITheme.CardBg : Color.Lerp(baseColor, Color.black, .15f);
+            targetBorder = UITheme.BorderGold;
             targetScaleMult = pressScale;
         }
         else if (isHovered)
         {
-            targetCol = AdjustBrightness(baseColor, 1.24f);
-            targetBorder = UITheme.AccentGold;
+            targetCol = baseColor.a == 0 ? UITheme.CardBgHover :
+                Color.Lerp(baseColor, Color.white, baseColor == UITheme.ButtonPrimary ? .025f : .07f);
+            targetBorder = UITheme.BorderGold;
             targetScaleMult = hoverScale;
         }
 
@@ -851,15 +756,7 @@ public class UIButtonPolish : MonoBehaviour, IPointerEnterHandler, IPointerExitH
         Mathf.Abs(a.b - b.b) < 0.004f &&
         Mathf.Abs(a.a - b.a) < 0.004f;
 
-    private Color GetDisabledColor() =>
-        new Color(baseColor.r * 0.44f, baseColor.g * 0.44f, baseColor.b * 0.44f, baseColor.a * 0.65f);
-
-    private static Color AdjustBrightness(Color c, float factor) =>
-        new Color(
-            Mathf.Clamp01(c.r * factor + (factor > 1f ? 0.035f : 0f)),
-            Mathf.Clamp01(c.g * factor + (factor > 1f ? 0.032f : 0f)),
-            Mathf.Clamp01(c.b * factor + (factor > 1f ? 0.025f : 0f)),
-            c.a);
+    private Color GetDisabledColor() => UITheme.ButtonDisabled;
 
     public void OnPointerEnter(PointerEventData eventData) { if (IsInteractable()) { isHovered = true; dirty = true; } }
     public void OnPointerExit(PointerEventData eventData)  { isHovered = false; isPressed = false; dirty = true; }
@@ -892,7 +789,7 @@ public class UIPanelAnimator : MonoBehaviour
         canvasGroup.alpha = 0f;
         canvasGroup.interactable = true;
         canvasGroup.blocksRaycasts = true;
-        GetScaleTarget().localScale = Vector3.one * 0.93f;
+        GetScaleTarget().localScale = Vector3.one * 0.97f;
     }
 
     public void HideAnimated()
@@ -924,13 +821,8 @@ public class UIPanelAnimator : MonoBehaviour
         {
             animProgress = Mathf.Clamp01(animProgress + dt / 0.18f);
             float easeOut = 1f - Mathf.Pow(1f - animProgress, 3f);
-            // Subtle spring overshoot (0.93 -> 1.012 -> 1.0)
-            float spring = animProgress < 0.72f
-                ? Mathf.Lerp(0.93f, 1.012f, animProgress / 0.72f)
-                : Mathf.Lerp(1.012f, 1.0f, (animProgress - 0.72f) / 0.28f);
-
             canvasGroup.alpha = easeOut;
-            target.localScale = Vector3.one * spring;
+            target.localScale = Vector3.one * Mathf.Lerp(.97f, 1f, easeOut);
 
             if (animProgress >= 1f)
             {

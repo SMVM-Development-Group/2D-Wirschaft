@@ -92,7 +92,7 @@ public sealed class IslandGuide : MonoBehaviour
         title = UITheme.CreateText(transform, "Title", "", 16.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         Place(title.rectTransform, 46, 8, 294, 32);
 
-        Button closeBtn = UITheme.CreateButton(transform, "Close", "X", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 13, () => panelAnim.HideAnimated());
+        Button closeBtn = UITheme.CreateButton(transform, "Close", "×", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 18, () => panelAnim.HideAnimated());
         Place((RectTransform)closeBtn.transform, 352, 9, 30, 30);
 
         // Progress bar under header

@@ -209,14 +209,14 @@ public class WeaponForgeUI : MonoBehaviour
         tvlg.childAlignment = TextAnchor.MiddleLeft;
         tvlg.spacing = 2f;
 
-        TextMeshProUGUI titleTxt = UITheme.CreateText(titleCol, "Title", "WAFFENSCHMIEDE — SPEZIALISIERUNGS-PFADE (STUFE I–III)", 20f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        TextMeshProUGUI titleTxt = UITheme.CreateText(titleCol, "Title", "Waffenschmiede", 20f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         titleTxt.gameObject.AddComponent<LayoutElement>().preferredHeight = 26f;
         MakeAutoFit(titleTxt, 13f, 20f, false);
-        TextMeshProUGUI subTxt = UITheme.CreateText(titleCol, "Sub", "1 Pfad pro Waffe fürs ganze Reich (Stufe I–III) · Teures Umschmieden erlaubt späten Konter-Wechsel!", 12f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        TextMeshProUGUI subTxt = UITheme.CreateText(titleCol, "Sub", "Jede Waffe hat eine Spezialisierung für dein ganzes Reich. Ein Wechsel kostet Rohstoffe.", 12f, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
         subTxt.gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
         MakeAutoFit(subTxt, 9.5f, 12f, false);
 
-        Button closeBtn = UITheme.CreateButton(hdr, "CloseBtn", "X", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 15f, Close);
+        Button closeBtn = UITheme.CreateButton(hdr, "CloseBtn", "×", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 15f, Close);
         LayoutElement cle = closeBtn.gameObject.AddComponent<LayoutElement>();
         cle.minWidth = 36f;
         cle.preferredWidth = 36f;
@@ -381,7 +381,7 @@ public class WeaponForgeUI : MonoBehaviour
         nle.flexibleWidth = 1f;
         MakeAutoFit(nameTxt, 11.5f, 15.5f, false);
 
-        TextMeshProUGUI badgeTxt = UITheme.CreateText(topRow, "Badge", "WÄHLBAR", 11f, UITheme.TextGold, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
+        TextMeshProUGUI badgeTxt = UITheme.CreateText(topRow, "Badge", "Wählbar", 11f, UITheme.TextGold, TextAlignmentOptions.MidlineRight, FontStyles.Bold);
         LayoutElement ble = badgeTxt.gameObject.AddComponent<LayoutElement>();
         ble.minWidth = 96f;
         ble.preferredWidth = 136f;
@@ -429,7 +429,7 @@ public class WeaponForgeUI : MonoBehaviour
         bhlg.childControlHeight = true;
         bhlg.childForceExpandWidth = true;
 
-        Button equipBtn = UITheme.CreateButton(btnRow, "EquipBtn", "AUSRÜSTEN", UITheme.AccentBlue, UITheme.BorderGoldSoft, 12f, () =>
+        Button equipBtn = UITheme.CreateButton(btnRow, "EquipBtn", "Ausrüsten", UITheme.AccentBlue, UITheme.BorderGoldSoft, 12f, () =>
         {
             WeaponUpgradeSystem.EquipMod(selectedWeapon, mod, refitExistingArmy: true);
             RefreshAll();
@@ -437,7 +437,7 @@ public class WeaponForgeUI : MonoBehaviour
         TextMeshProUGUI equipLbl = equipBtn.GetComponentInChildren<TextMeshProUGUI>();
         MakeAutoFit(equipLbl, 9.5f, 12f, false);
 
-        Button upgradeBtn = UITheme.CreateButton(btnRow, "UpgradeBtn", "SCHMIEDEN", UITheme.ButtonPrimary, UITheme.BorderGold, 12f, () =>
+        Button upgradeBtn = UITheme.CreateButton(btnRow, "UpgradeBtn", "Schmieden", UITheme.ButtonPrimary, UITheme.BorderGold, 12f, () =>
         {
             if (WeaponUpgradeSystem.IsPathLockedOut(mod))
             {
@@ -500,7 +500,7 @@ public class WeaponForgeUI : MonoBehaviour
         bool isReforge = WeaponUpgradeSystem.IsPathLockedOut(mod);
         if (!isReforge && nextTier > WeaponUpgradeSystem.MaxTier)
         {
-            var maxT = UITheme.CreateText(row, "MaxInfo", "<color=#F5D06A><b>[III] MAXIMALE STUFE ERREICHT</b></color>", 11.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft);
+            var maxT = UITheme.CreateText(row, "MaxInfo", "<color=#F5D06A><b>Höchste Stufe erreicht</b></color>", 11.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft);
             MakeAutoFit(maxT, 9.5f, 11.5f, false);
             return;
         }
@@ -557,28 +557,28 @@ public class WeaponForgeUI : MonoBehaviour
             WeaponMod committed = WeaponUpgradeSystem.GetCommittedMod(selectedWeapon);
 
             string tierSuffix = !isStandard ? $" <color=#F5D06A>(St. {WeaponUpgradeSystem.TierToRoman(displayTier)})</color>" : "";
-            c.prosLbl.text = $"<color=#6FE38B><b>+ VORTEILE{tierSuffix}:</b></color> {WeaponUpgradeSystem.FormatPros(c.mod, displayTier)}";
-            c.consLbl.text = $"<color=#F87171><b>- NACHTEILE:</b></color> {WeaponUpgradeSystem.FormatCons(c.mod, displayTier)}";
+            c.prosLbl.text = $"<color=#6FE38B><b>Vorteile{tierSuffix}:</b></color> {WeaponUpgradeSystem.FormatPros(c.mod, displayTier)}";
+            c.consLbl.text = $"<color=#F87171><b>Nachteile:</b></color> {WeaponUpgradeSystem.FormatCons(c.mod, displayTier)}";
 
             if (isStandard)
             {
-                c.badgeLbl.text = committed == WeaponMod.None ? "AKTIV" : "ERSETZT";
+                c.badgeLbl.text = committed == WeaponMod.None ? "Aktiv" : "Ersetzt";
                 c.badgeLbl.color = committed == WeaponMod.None ? UITheme.TextGold : UITheme.TextMuted;
             }
             else if (lockedOut)
             {
-                c.badgeLbl.text = "UMSCHMIEDBAR";
+                c.badgeLbl.text = "Umschmiedbar";
                 c.badgeLbl.color = UITheme.TextWarning;
             }
             else if (lvl == 0)
             {
-                c.badgeLbl.text = "WÄHLBAR";
+                c.badgeLbl.text = "Wählbar";
                 c.badgeLbl.color = UITheme.TextSecondary;
             }
             else
             {
                 string tierDots = lvl == 1 ? "[I / III]" : (lvl == 2 ? "[II / III]" : "[III / III]");
-                c.badgeLbl.text = $"STUFE {WeaponUpgradeSystem.TierToRoman(lvl)} {tierDots}";
+                c.badgeLbl.text = $"Stufe {WeaponUpgradeSystem.TierToRoman(lvl)} {tierDots}";
                 c.badgeLbl.color = UITheme.TextGold;
             }
 
@@ -589,7 +589,7 @@ public class WeaponForgeUI : MonoBehaviour
                 c.upgradeBtn.gameObject.SetActive(false);
                 c.equipBtn.gameObject.SetActive(true);
                 c.equipBtn.interactable = false;
-                c.equipLbl.text = committed == WeaponMod.None ? "AKTIVE STANDARD-WAFFE" : $"ERSETZT ({WeaponUpgradeSystem.GetSpec(committed).shortTag.ToUpperInvariant()})";
+                c.equipLbl.text = committed == WeaponMod.None ? "Standardwaffe aktiv" : $"Ersetzt ({WeaponUpgradeSystem.GetSpec(committed).shortTag.ToUpperInvariant()})";
                 UITheme.SetButtonBaseColor(c.equipBtn, committed == WeaponMod.None ? UITheme.ButtonGold : UITheme.ButtonDisabled);
             }
             else if (lockedOut)
@@ -600,10 +600,10 @@ public class WeaponForgeUI : MonoBehaviour
                 bool confirming = pendingReforgeConfirm == c.mod && Time.unscaledTime < pendingReforgeExpiresAt;
                 c.upgradeBtn.interactable = affordReforge;
                 c.upgradeLbl.text = !affordReforge
-                    ? "UMSCHMIEDEN (ROHSTOFFE FEHLEN)"
-                    : (confirming ? "BESTÄTIGEN (ALT VERFÄLLT!)" : "UMSCHMIEDEN → STUFE I");
+                    ? "Rohstoffe fehlen"
+                    : (confirming ? "Alte Spezialisierung ersetzen?" : "Auf Stufe I umschmieden");
                 UITheme.SetButtonBaseColor(c.upgradeBtn,
-                    !affordReforge ? UITheme.ButtonDisabled : (confirming ? UITheme.ButtonDanger : UITheme.AccentAmber));
+                    !affordReforge ? UITheme.ButtonDisabled : (confirming ? UITheme.ButtonDanger : UITheme.ButtonPrimary));
             }
             else if (lvl == 0)
             {
@@ -611,7 +611,7 @@ public class WeaponForgeUI : MonoBehaviour
                 c.upgradeBtn.gameObject.SetActive(true);
                 bool afford = WeaponUpgradeSystem.CanAffordNextTier(c.mod);
                 c.upgradeBtn.interactable = afford;
-                c.upgradeLbl.text = afford ? "WÄHLEN & SCHMIEDEN (ST. I)" : "ZU WENIG ROHSTOFFE";
+                c.upgradeLbl.text = afford ? "Stufe I schmieden" : "Rohstoffe fehlen";
                 UITheme.SetButtonBaseColor(c.upgradeBtn, afford ? UITheme.ButtonPrimary : UITheme.ButtonDisabled);
             }
             else if (lvl < WeaponUpgradeSystem.MaxTier)
@@ -621,7 +621,7 @@ public class WeaponForgeUI : MonoBehaviour
                 bool afford = WeaponUpgradeSystem.CanAffordNextTier(c.mod);
                 c.upgradeBtn.interactable = afford;
                 string nextR = WeaponUpgradeSystem.TierToRoman(lvl + 1);
-                c.upgradeLbl.text = afford ? $"UPGRADE → STUFE {nextR}" : $"STUFE {nextR} (ROHSTOFFE FEHLEN)";
+                c.upgradeLbl.text = afford ? $"Ausbau auf Stufe {nextR}" : $"Stufe {nextR} (Rohstoffe fehlen)";
                 UITheme.SetButtonBaseColor(c.upgradeBtn, afford ? UITheme.ButtonGold : UITheme.ButtonDisabled);
             }
             else
@@ -629,7 +629,7 @@ public class WeaponForgeUI : MonoBehaviour
                 c.equipBtn.gameObject.SetActive(false);
                 c.upgradeBtn.gameObject.SetActive(true);
                 c.upgradeBtn.interactable = false;
-                c.upgradeLbl.text = "MAXIMALE STUFE III AKTIV";
+                c.upgradeLbl.text = "Stufe III aktiv";
                 UITheme.SetButtonBaseColor(c.upgradeBtn, UITheme.ButtonGold);
             }
 

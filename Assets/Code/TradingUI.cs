@@ -179,7 +179,7 @@ public class TradingUI : MonoBehaviour
         marketIcon.rectTransform.pivot = new Vector2(0f, 1f);
         marketIcon.rectTransform.anchoredPosition = new Vector2(24f, -18f);
 
-        TextMeshProUGUI title = UITheme.CreateText(win, "Title", "HANDELSMARKT", 25f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        TextMeshProUGUI title = UITheme.CreateText(win, "Title", "Markt", 25f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         title.rectTransform.anchorMin = new Vector2(0f, 1f);
         title.rectTransform.anchorMax = new Vector2(0.45f, 1f);
         title.rectTransform.pivot = new Vector2(0f, 1f);
@@ -193,7 +193,7 @@ public class TradingUI : MonoBehaviour
         balanceHeaderText.rectTransform.anchoredPosition = new Vector2(-66f, -19f);
         balanceHeaderText.rectTransform.sizeDelta = new Vector2(520f, 34f);
 
-        Button closeBtn = UITheme.CreateButton(win, "CloseBtn", "X", UITheme.ButtonDanger, UITheme.BorderGoldSoft, 16f, ClosePanel);
+        Button closeBtn = UITheme.CreateButton(win, "CloseBtn", "×", UITheme.ButtonNeutral, UITheme.BorderGoldSoft, 16f, ClosePanel);
         RectTransform cRT = closeBtn.GetComponent<RectTransform>();
         cRT.anchorMin = new Vector2(1f, 1f);
         cRT.anchorMax = new Vector2(1f, 1f);
@@ -236,11 +236,11 @@ public class TradingUI : MonoBehaviour
         thlg.childControlWidth = true;
         thlg.childControlHeight = true;
 
-        AddHeaderCol(tblHdr, "VERKÄUFER", 1.8f);
-        AddHeaderCol(tblHdr, "WARE & MENGE", 1.5f);
-        AddHeaderCol(tblHdr, "PREIS (GOLD)", 1.2f);
-        AddHeaderCol(tblHdr, "STÜCKPREIS", 1.0f);
-        AddHeaderCol(tblHdr, "AKTION", 1.3f);
+        AddHeaderCol(tblHdr, "Verkäufer", 1.8f);
+        AddHeaderCol(tblHdr, "Ware und Menge", 1.5f);
+        AddHeaderCol(tblHdr, "Preis in Gold", 1.2f);
+        AddHeaderCol(tblHdr, "Stückpreis", 1.0f);
+        AddHeaderCol(tblHdr, "Aktion", 1.3f);
 
         // Offers Scroll Area
         RectTransform scrollRT = UITheme.CreateRect("OffersScroll", win);
@@ -305,7 +305,7 @@ public class TradingUI : MonoBehaviour
         chlg.childControlWidth = true;
         chlg.childControlHeight = true;
 
-        UITheme.CreateText(createHdr, "CreateTitle", "NEUES VERKAUFSANGEBOT ERSTELLEN", 13.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
+        UITheme.CreateText(createHdr, "CreateTitle", "Neues Angebot", 13.5f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
             .gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
         unitPricePreviewText = UITheme.CreateText(createHdr, "UnitPreview", "", 13f, UITheme.TextSecondary, TextAlignmentOptions.MidlineRight);
         unitPricePreviewText.gameObject.AddComponent<LayoutElement>().preferredWidth = 260f;
@@ -359,7 +359,7 @@ public class TradingUI : MonoBehaviour
         priceInput.onValueChanged.AddListener(_ => UpdateUnitPricePreview());
         priceInput.onSubmit.AddListener(_ => OnCreateOfferClicked());
 
-        Button createBtn = UITheme.CreateButton(inputsRow, "CreateOfferBtn", "ANGEBOT EINSTELLEN", UITheme.ButtonPrimary, UITheme.BorderGold, 14.5f, OnCreateOfferClicked);
+        Button createBtn = UITheme.CreateButton(inputsRow, "CreateOfferBtn", "Angebot erstellen", UITheme.ButtonPrimary, UITheme.BorderGold, 14.5f, OnCreateOfferClicked);
         createBtn.gameObject.AddComponent<LayoutElement>().preferredWidth = 212f;
 
         panelRoot.SetActive(false);
@@ -575,7 +575,7 @@ public class TradingUI : MonoBehaviour
             if (isMine)
             {
                 Button cancelBtn = null;
-                cancelBtn = UITheme.CreateButton(row, "Cancel", "STORNIEREN", UITheme.ButtonDanger, UITheme.BorderSubtle, 13f, () =>
+                cancelBtn = UITheme.CreateButton(row, "Cancel", "Stornieren", UITheme.ButtonDanger, UITheme.BorderSubtle, 13f, () =>
                 {
                     if (Time.unscaledTime < actionCooldownUntil) return;
                     actionCooldownUntil = Time.unscaledTime + 0.4f;
@@ -588,7 +588,7 @@ public class TradingUI : MonoBehaviour
             {
                 bool canAfford = localGold >= offer.totalPrice;
                 Button buyBtn = null;
-                buyBtn = UITheme.CreateButton(row, "Buy", canAfford ? "KAUFEN" : "ZU TEUER",
+                buyBtn = UITheme.CreateButton(row, "Buy", canAfford ? "Kaufen" : "Zu teuer",
                     canAfford ? UITheme.ButtonPrimary : UITheme.ButtonDisabled,
                     UITheme.BorderGoldSoft, 13f, () =>
                     {

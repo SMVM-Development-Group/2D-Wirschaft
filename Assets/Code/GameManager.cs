@@ -1405,14 +1405,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         UITheme.ApplyPanelStyle(chatPanelRoot.gameObject, UITheme.PanelBg, UITheme.BorderGoldSoft);
 
         // Header
-        TextMeshProUGUI title = UITheme.CreateText(chatPanelRoot, "Title", "SPIEL-CHAT  <size=11><color=#94A3B8>[T]</color></size>", 14f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+        TextMeshProUGUI title = UITheme.CreateText(chatPanelRoot, "Title", "Chat  <size=11><color=#94A3B8>[T]</color></size>", 14f, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
         title.rectTransform.anchorMin = new Vector2(0f, 1f);
         title.rectTransform.anchorMax = new Vector2(1f, 1f);
         title.rectTransform.pivot = new Vector2(0.5f, 1f);
         title.rectTransform.anchoredPosition = new Vector2(0f, -8f);
         title.rectTransform.sizeDelta = new Vector2(-24f, 24f);
 
-        Button closeBtn = UITheme.CreateButton(chatPanelRoot, "CloseChat", "X", UITheme.ButtonNeutral, UITheme.BorderSubtle, 13f, CloseChatPanel);
+        Button closeBtn = UITheme.CreateButton(chatPanelRoot, "CloseChat", "×", UITheme.ButtonNeutral, UITheme.BorderSubtle, 13f, CloseChatPanel);
         RectTransform cRT = closeBtn.GetComponent<RectTransform>();
         cRT.anchorMin = new Vector2(1f, 1f);
         cRT.anchorMax = new Vector2(1f, 1f);
@@ -1475,7 +1475,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         chatPanelRoot.gameObject.SetActive(false);
 
         // Toggle pill button
-        Button toggleBtn = UITheme.CreateButton(hudParent, "ChatToggleBtn", PointerInput.Mobile ? "CHAT" : "CHAT [T]", UITheme.PanelBg, UITheme.BorderGoldSoft, 13f, ToggleChatPanel);
+        Button toggleBtn = UITheme.CreateButton(hudParent, "ChatToggleBtn", PointerInput.Mobile ? "Chat" : "Chat [T]", UITheme.PanelBg, UITheme.BorderGoldSoft, 13f, ToggleChatPanel);
         chatToggleButtonGO = toggleBtn.gameObject;
         RectTransform tRT = toggleBtn.GetComponent<RectTransform>();
         tRT.anchorMin = new Vector2(0f, 0f);

@@ -329,9 +329,15 @@ public sealed partial class IslesView
             float houseFill=(w==1&&d==1&&id!="Steg")?1.04f:.97f;
             float scale=boat?Mathf.Max(w,d)*1.12f/span:house?Mathf.Min((rotated?d:w)/Mathf.Max(.01f,bounds.size.x),(rotated?w:d)/Mathf.Max(.01f,bounds.size.z))*houseFill:
                 unit!=null?UnitTargetHeight(id)/Mathf.Max(.01f,bounds.size.y):.94f/span;
+            // Fit previews and built piers identically, with pilings below the waterline.
+            if(id=="Steg")scale=1f/span;
             // The small residence should read as a modest cottage, not a town hall.
             if(house && id=="Kleines_Haus")scale*=.68f;
             Vector3 offset=new Vector3(bounds.center.x,bounds.min.y,bounds.center.z);
+            if(id=="Steg"){
+                foreach(var r in renderers)
+                    if(r.name.Contains("Pier_Planks")){offset.y=r.bounds.max.y;break;}
+            }
             if(unit!=null&&!site){
                 // Weapons and backpacks skew the bounding box. The belt lies on the rig's axis.
                 foreach(var r in renderers)if(r.name=="Belt"||r.name.StartsWith("Belt.")){
@@ -888,7 +894,11 @@ public sealed partial class IslesView
                 var cell=Vector2Int.RoundToInt(pos);
                 bool across=BuildingManager.JoinsPierDeck(cell+Vector2Int.left)||BuildingManager.JoinsPierDeck(cell+Vector2Int.right);
                 if(owner is Transform)across|=PlacementManager.Instance.ValidPierPreview(cell+Vector2Int.left)||PlacementManager.Instance.ValidPierPreview(cell+Vector2Int.right);
+                int shore=owner is Transform&&!PlacementManager.Instance.ValidPierPreview(cell)?0:PierArt.ShoreMask(cell);
+                PierArt.ShoreFit(shore,out var shift,out var spanXZ);
+                root.transform.position=XYZ(pos+shift,y);
                 root.transform.rotation=Quaternion.Euler(0,across?90:0,0);
+                root.transform.localScale=across?new Vector3(spanXZ.y,1,spanXZ.x):new Vector3(spanXZ.x,1,spanXZ.y);
             }else if(house){
                 float heading=owner is Transform?PlacementManager.Instance.PreviewAngle:boat?owner.transform.eulerAngles.z:angle;
                 root.transform.rotation=Quaternion.Euler(0,(boat?180:0)-heading,0);

@@ -153,7 +153,7 @@ public class NotificationManager : MonoBehaviour
         bool clickable = entry.focusWorldPos.HasValue;
 
         RectTransform cardRT = UITheme.CreateRect("ToastCard", panel);
-        Image bg = UITheme.ApplyPanelStyle(cardRT.gameObject, UITheme.PanelBg, new Color(accent.r, accent.g, accent.b, 0.78f), true);
+        Image bg = UITheme.ApplyPanelStyle(cardRT.gameObject, UITheme.PanelBg, UITheme.BorderGold, true);
         bg.raycastTarget = clickable;
 
         CanvasGroup cg = cardRT.gameObject.AddComponent<CanvasGroup>();
@@ -186,7 +186,7 @@ public class NotificationManager : MonoBehaviour
         }
 
         string display = clickable
-            ? $"{entry.message}  <size=11><color=#FFE08A>[Klick = Fokus]</color></size>"
+            ? $"{entry.message}  <size=12><color=#90C5FF>Zeigen</color></size>"
             : entry.message;
 
         TextMeshProUGUI tmp = UITheme.CreateText(cardRT, "Text", display, 13.5f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Normal, false);
