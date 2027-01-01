@@ -102,6 +102,17 @@ public class WorldEventSystem : MonoBehaviour
         BuildUI();
     }
 
+    internal void CaptureLocalState(LocalSave.Snapshot s)
+    {
+        s.eventCycle=eventCycleIndex; s.eventTimer=nextEventTimer; s.eventPending=pendingDilemmaReady||IsDilemmaOpen; s.eventDilemma=pendingDilemmaId;
+        s.eventBuff=(int)activeBuff; s.eventRemaining=buffRemainingSeconds; s.eventLabel=activeBuffLabel; s.eventColor=activeBuffColor;
+        s.eventTitle=buffPillTitle ? buffPillTitle.text : "Weltereignis";
+    }
+    internal void RestoreLocalState(LocalSave.Snapshot s)
+    {
+        eventCycleIndex=s.eventCycle; nextEventTimer=s.eventTimer; pendingDilemmaReady=s.eventPending; pendingDilemmaId=s.eventDilemma;
+        if(s.eventRemaining>0f)ActivateBuff((ActiveBuffKind)s.eventBuff,s.eventTitle,s.eventLabel,s.eventRemaining,s.eventColor);
+    }
     private void Update()
     {
         if (Voyage.Loading) return;

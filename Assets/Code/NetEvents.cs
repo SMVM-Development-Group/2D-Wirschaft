@@ -71,6 +71,11 @@ public static class NetEvents
     /// Generates a globally unique network ID scoped to the local player's ActorNumber
     /// so IDs from different clients can NEVER collide.
     /// </summary>
+    internal static void ReserveLocalId(int id)
+    {
+        if (id / 100000 == LocalActorNumber && id % 100000 < 99999)
+            localSequence = System.Math.Max(localSequence, id % 100000 + 1);
+    }
     public static int AllocateNetId()
     {
         int actor = LocalActorNumber;

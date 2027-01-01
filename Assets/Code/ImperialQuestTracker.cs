@@ -41,6 +41,8 @@ public class ImperialQuestTracker : MonoBehaviour
         BuildUI();
     }
 
+    internal void CaptureLocalState(LocalSave.Snapshot s) { s.questStage=currentStage; s.questCollapsed=collapsed; }
+    internal void RestoreLocalState(LocalSave.Snapshot s) { currentStage=Mathf.Clamp(s.questStage,0,TotalStages); if(collapsed!=s.questCollapsed)ToggleCollapse(); }
     private void Update()
     {
         if (Voyage.Loading) return;

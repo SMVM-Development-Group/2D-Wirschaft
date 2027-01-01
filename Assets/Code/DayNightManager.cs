@@ -76,6 +76,11 @@ public class DayNightManager : MonoBehaviour
         cycleDuration = Mathf.Max(15f, cycleDuration);
     }
 
+    internal void RestoreLocalClock(int day, float hour)
+    {
+        currentDay = Mathf.Max(1, day); currentHour = Mathf.Clamp(hour, 0f, 23.999f);
+        localElapsedSeconds = Mathf.Max(0, ((currentDay - 1) * 24f + currentHour - 8f) * cycleDuration / 24f);
+    }
     private void Update()
     {
         if (!uiBuilt) TryBuildUI();

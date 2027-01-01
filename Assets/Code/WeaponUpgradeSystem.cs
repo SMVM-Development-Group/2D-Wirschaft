@@ -303,6 +303,23 @@ public static class WeaponUpgradeSystem
         modsByWeapon[SoldierType.Bow] = new[] { WeaponMod.None, WeaponMod.Bow_Fire, WeaponMod.Bow_Poison, WeaponMod.Bow_Frost };
     }
 
+    internal static List<LocalSave.Amount> CaptureLocalForge()
+    {
+        var result = new List<LocalSave.Amount>();
+        foreach (var kv in modLevels) result.Add(new LocalSave.Amount { id = "level:" + (int)kv.Key, value = kv.Value });
+        foreach (var kv in activeMod) result.Add(new LocalSave.Amount { id = "active:" + (int)kv.Key, value = (int)kv.Value });
+        return result;
+    }
+    internal static void RestoreLocalForge(List<LocalSave.Amount> records)
+    {
+        foreach (var r in records)
+        {
+            if (r.id == null || !int.TryParse(r.id.Substring(r.id.IndexOf(':') + 1), out int key)) continue;
+            if (r.id.StartsWith("level:")) modLevels[(WeaponMod)key] = Mathf.Clamp(r.value, 0, MaxTier);
+            else if (r.id.StartsWith("active:")) activeMod[(SoldierType)key] = (WeaponMod)r.value;
+        }
+        OnForgeChanged?.Invoke();
+    }
     public static void ResetForNewMatch()
     {
         modLevels.Clear();

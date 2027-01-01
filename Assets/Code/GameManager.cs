@@ -64,6 +64,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         }
 
         NetEvents.ResetLocalSequence();
+        LocalSave.Ready = false;
     }
 
     public override void OnEnable()
@@ -104,7 +105,19 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
             try { yield return IslandManager.Instance.GenerateSteps(); }
             finally { PhotonNetwork.IsMessageQueueRunning = true; }
         }
-        SpawnMatchEntities();
+        bool restoring = PhotonNetwork.OfflineMode && LocalSave.Pending != null;
+        bool spawnFailed = false;
+        try { SpawnMatchEntities(); }
+        catch (System.Exception e) { Debug.LogException(e); LocalSave.Pending = null; spawnFailed = true; MainMenu.LastNoticeMessage = "Spielstand konnte nicht geladen werden."; }
+        if (spawnFailed) { ReturnToMenu(); yield break; }
+        if (restoring)
+        {
+            yield return null;
+            try { LocalSave.Finish(LocalSave.Pending); }
+            catch (System.Exception e) { Debug.LogException(e); spawnFailed = true; MainMenu.LastNoticeMessage = "Spielstand konnte nicht geladen werden."; }
+            LocalSave.Pending = null;
+            if (spawnFailed) { ReturnToMenu(); yield break; }
+        }
         // Restore direct late joining once deterministic spawning is complete.
         if (Voyage.Loading && PhotonNetwork.IsMasterClient && PhotonNetwork.InRoom)
             PhotonNetwork.CurrentRoom.IsOpen = true;
@@ -115,6 +128,7 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         // Apply lobby GameSpeed only once the voyage intro transition has finished
         while (Voyage.Loading) yield return null;
         ApplyLobbyGameSpeed();
+        LocalSave.Ready = LocalSave.IsLocalSession;
     }
 
     // Only cosmetic soldier attacks are delayed. Damage, status and death events
@@ -184,10 +198,16 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         stoppedShips.Flush();
     }
 
+    private float nextAutoSave = 300f;
     private void Update()
     {
         if (!isGameScene) return;
 
+        if (LocalSave.Available && !IsMatchEnded)
+        {
+            nextAutoSave -= Time.unscaledDeltaTime;
+            if (nextAutoSave <= 0f) { nextAutoSave = 300f; LocalSave.Save(true); }
+        }
         if (!chatBuilt) TryBuildGameChatUI();
 
         // Escape closes open in-game chat first
@@ -403,6 +423,14 @@ public class GameManager : MonoBehaviourPunCallbacks, IOnEventCallback
         {
             mainCam.transform.position = new Vector3(LocalHomeIslandPos.x, LocalHomeIslandPos.y, -10f);
             mainCam.transform.rotation = Quaternion.identity;
+        }
+
+        if (PhotonNetwork.OfflineMode && LocalSave.Pending != null)
+        {
+            LocalSave.Spawn(LocalSave.Pending, this);
+            hasEverHadLocalWarehouse = true;
+            hasEverHadEnemyWarehouse = LocalSave.Pending.aiCount > 0;
+            return;
         }
 
         // Determine if this client is a genuine late-joiner (match already running > 12s)

@@ -106,6 +106,7 @@ public class BuildingInstance : MonoBehaviour
     public int bowSoldierCost = 7;
 
     public enum BarracksResource { Wood, Stone, Gold, Iron }
+    [System.Serializable]
     public struct QueuedRecruitOrder
     {
         public SoldierType type;
@@ -829,6 +830,33 @@ public class BuildingInstance : MonoBehaviour
 
     // ── Construction Coroutine ───────────────────────────────────────────────
 
+    internal void CaptureLocalState(LocalSave.BuildingState s)
+    {
+        s.schedule = (int)currentSchedule; s.paused = IsProductionPaused; s.builder = isBuilderHut;
+        s.production = productionTimer; s.growth = houseGrowthTimer; s.autoRecruit = autoRecruit;
+        s.queue = new List<QueuedRecruitOrder>(recruitOrderDetails); s.activeRecruit = currentRecruitingOrder;
+        s.recruiting = currentRecruitingType.HasValue; s.recruitTimer = recruitTimer;
+    }
+    internal void RestoreLocalOwner(int actor)
+    {
+        ownerActorNumber = actor; isLocal = actor == NetEvents.LocalActorNumber;
+        var wh = GetComponent<Warehouse>(); if (wh) wh.SetOwner(isLocal, actor);
+        var fr = GetComponent<FogRevealer>(); if (fr) fr.Configure(isLocal, fr.radius);
+        var fm = GetComponent<FogMemory>(); if (isLocal && fm) Destroy(fm); else if (!isLocal && !fm) FogMemory.Add(gameObject);
+        ApplyOwnerVisualTint();
+    }
+    internal void RestoreLocalState(LocalSave.BuildingState s)
+    {
+        if (s.level > 1) { houseLevel = s.level; maxHP += 75 * (s.level - 1); }
+        currentHP = Mathf.Clamp(s.hp, 1, maxHP); ConstructionProgress = Mathf.Clamp01(s.construction);
+        currentSchedule = (ScheduleMode)s.schedule; IsProductionPaused = s.paused; isBuilderHut = s.builder;
+        productionTimer = s.production; houseGrowthTimer = s.growth; autoRecruit = s.autoRecruit;
+        recruitOrderDetails.Clear(); recruitQueue.Clear();
+        foreach (var order in s.queue) { recruitOrderDetails.Add(order); recruitQueue.Add(order.type); }
+        currentRecruitingOrder = s.activeRecruit; currentRecruitingType = s.recruiting ? s.activeRecruit.type : (SoldierType?)null;
+        recruitTimer = s.recruitTimer;
+        var wh = GetComponent<Warehouse>(); if (wh) wh.currentHealth = currentHP;
+    }
     private IEnumerator ConstructionRoutine()
     {
         float buildDuration = data != null ? Mathf.Max(1f, data.buildTime) : 3f;
@@ -859,7 +887,7 @@ public class BuildingInstance : MonoBehaviour
         if (isLocal && netId > 0 && PhotonNetwork.InRoom)
             NetEvents.RaiseReliable(NetEvents.ConstructionPhase, new object[] { netId, false });
 
-        float elapsed = 0f;
+        float elapsed = Mathf.Clamp01(ConstructionProgress) * buildDuration;
         float soundTimer = 0f;
         while (FollowingOwner ? !remoteCompleted : elapsed < buildDuration)
         {

@@ -61,6 +61,18 @@ public class OceanTreasureSystem : MonoBehaviour
         }
     }
 
+    internal void CaptureLocalState(LocalSave.Snapshot s)
+    {
+        s.treasureCount= TreasuresClaimedByLocal; s.treasureSequence=nextDynamicId; s.treasureTimer=respawnTimer; s.treasureSpawned=spawned;
+        foreach(var n in ActiveTreasures) if(n!=null && !n.claimed) s.treasures.Add(new LocalSave.TreasureState{id=n.id,kind=(int)n.kind,pos=n.pos,phase=n.phase});
+    }
+    internal void RestoreLocalState(LocalSave.Snapshot s)
+    {
+        foreach(var n in ActiveTreasures) if(n!=null && n.visualGO)Destroy(n.visualGO);
+        ActiveTreasures.Clear(); TreasuresClaimedByLocal=s.treasureCount; nextDynamicId=Mathf.Max(1000,s.treasureSequence); respawnTimer=s.treasureTimer; spawned=s.treasureSpawned;
+        EnsureSprites();
+        if(s.treasures!=null)foreach(var n in s.treasures)if(n!=null)CreateTreasureNode(n.id,n.pos,(OceanTreasureKind)n.kind,n.phase);
+    }
     private void Update()
     {
         if (Voyage.Loading) return;

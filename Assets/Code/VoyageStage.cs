@@ -270,6 +270,7 @@ public sealed partial class Voyage
     void LateUpdate()
     {
         if (!stage || !frame) return;
+        if (menu && page == "saves") { var import = LocalSave.PollImport(); if (import != null) { Page("saves", false); SetNoticeText(import); } }
         float dt = Min(.1f, Time.unscaledDeltaTime);
         clock += dt;
         bool inward = lobby || launching;

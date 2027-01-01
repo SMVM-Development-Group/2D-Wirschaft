@@ -343,11 +343,34 @@ public sealed partial class Voyage : MonoBehaviourPunCallbacks
                 var divider = new VisualElement();
                 divider.AddToClassList("menu-divider");
                 actions.Add(divider);
+                Link("Spielstände", "saves", "menu-item menu-subtle");
                 Link("Einstellungen", "prefs", "menu-item menu-subtle");
                 Link("Mitwirkende", "credits", "menu-item menu-subtle");
                 if (!PointerInput.Mobile) Link("Beenden", "quit", "menu-item menu-subtle menu-quit");
                 return;
 
+            case "saves":
+                heading.text = "Lokale Spielstände";
+                fields.Add(new Label("Nur auf diesem Gerät gespeichert."));
+                if (menu != null)
+                {
+                    var manual = ActionButton("Fortsetzen · " + LocalSave.Describe(false), () => menu.OnContinueLocalMatch(false), "primary");
+                    manual.SetEnabled(LocalSave.HasSave(false));
+                    var automatic = ActionButton("Autosave · " + LocalSave.Describe(true), () => menu.OnContinueLocalMatch(true), "small");
+                    automatic.SetEnabled(LocalSave.HasSave(true));
+                    var saveTools = new VisualElement();
+                    saveTools.AddToClassList("action-row");
+                    actions.Add(saveTools);
+                    ActionButton("Exportieren", () => SetNoticeText(LocalSave.Export(!LocalSave.HasSave(false))), "small", saveTools)
+                        .SetEnabled(LocalSave.HasSave(false) || LocalSave.HasSave(true));
+                    ActionButton("Importieren", () =>
+                    {
+                        string message = LocalSave.BeginImport();
+                        Page("saves", false);
+                        SetNoticeText(message);
+                    }, "small", saveTools);
+                }
+                break;
             case "create":
                 heading.text = "Neue Seefahrt";
                 if (menu != null)

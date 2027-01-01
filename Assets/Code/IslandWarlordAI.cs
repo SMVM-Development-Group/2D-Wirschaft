@@ -343,6 +343,20 @@ public class IslandWarlordAI : MonoBehaviour
         initialized = true;
     }
 
+    internal LocalSave.AIState CaptureLocalState() => new LocalSave.AIState { actor=actorNumber, population=population, tier=currentWeaponTier, seq=aiNetSeq, raids=RaidsRepelled, build=buildTimer, recruit=recruitTimer, raid=raidTimer, stock=LocalSave.Amounts(stock), spear=(int)modSpear, shield=(int)modShield, sword=(int)modSword, bow=(int)modBow };
+    internal static void RestoreLocalBrains(int count, List<LocalSave.AIState> states)
+    {
+        ConfiguredMatchAICount = Mathf.Clamp(count, 0, 3);
+        TakeOverAsMasterClient();
+        foreach (var state in states)
+        {
+            var ai = FindByActor(state.actor); if (!ai) continue;
+            ai.population = state.population; ai.currentWeaponTier = state.tier; ai.aiNetSeq = Mathf.Max(ai.aiNetSeq,state.seq);
+            ai.RaidsRepelled = state.raids; ai.buildTimer = state.build; ai.recruitTimer = state.recruit; ai.raidTimer = state.raid;
+            foreach(var entry in state.stock) ai.stock[entry.id]=entry.value;
+            ai.modSpear=(WeaponMod)state.spear; ai.modShield=(WeaponMod)state.shield; ai.modSword=(WeaponMod)state.sword; ai.modBow=(WeaponMod)state.bow;
+        }
+    }
     private void Update()
     {
         if (!initialized || Voyage.Loading || !HasAISimulationAuthority) return;

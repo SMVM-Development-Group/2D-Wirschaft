@@ -333,6 +333,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
 
     public override void OnCreateRoomFailed(short returnCode, string message)
     {
+        LocalSave.Pending = null;
         isJoiningOrCreating = false;
         SetStatus($"Lobby konnte nicht erstellt werden: {message}", UITheme.TextNegative);
         SetConnectionActionsInteractable(true);
@@ -466,11 +467,18 @@ public class MainMenu : MonoBehaviourPunCallbacks
         CheckDispatch(PhotonNetwork.CreateRoom(NewRoomCode(), opts, TypedLobby.Default));
     }
 
-    public void OnOfflineSoloClicked()
+    public void OnOfflineSoloClicked() => StartLocalMatch(null);
+    internal void OnContinueLocalMatch(bool automatic)
+    {
+        var save = LocalSave.Load(automatic);
+        if (save == null) { SetStatus("Kein lesbarer Spielstand.", UITheme.TextWarning); return; }
+        StartLocalMatch(save);
+    }
+    private void StartLocalMatch(LocalSave.Snapshot save)
     {
         if (pendingOfflineSolo || isJoiningOrCreating) return;
         if (!PreparePlayerName()) return;
-
+        LocalSave.Pending = save;
         isJoiningOrCreating = true;
         if (PhotonNetwork.IsConnected)
         {
@@ -512,9 +520,11 @@ public class MainMenu : MonoBehaviourPunCallbacks
                 { LobbySettingsKeys.GameStartTime, PhotonNetwork.Time }
             }
         };
+        if (LocalSave.Pending != null) LocalSave.ApplySettings(opts.CustomRoomProperties, LocalSave.Pending);
         if (!PhotonNetwork.CreateRoom("Solo_Offline", opts))
         {
             isJoiningOrCreating = false;
+            LocalSave.Pending = null;
             SetStatus("Einzelspieler-Start fehlgeschlagen.", UITheme.TextNegative);
         }
     }
@@ -579,6 +589,7 @@ public class MainMenu : MonoBehaviourPunCallbacks
     internal void OnReconnectClicked()
     {
         pendingOfflineSolo = false;
+        LocalSave.Pending = null;
         isJoiningOrCreating = false;
         refreshingRooms = false;
         InitializePhotonConnection();

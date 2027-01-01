@@ -82,6 +82,7 @@ public class Villager : MonoBehaviour
         SetHealth(Mathf.Abs(hp));
     }
 
+    internal void RestoreLocalHealth(float hp, float savedMood) { SetHealth(hp); mood = Mathf.Clamp(savedMood, 0, 100); }
     private void SetHealth(float value)
     {
         if (Health == value) return;

@@ -597,6 +597,8 @@ public class Player_UI : MonoBehaviour
 
     // ── Public Resource API (Preserved Contracts) ────────────────────────────
 
+    internal List<LocalSave.Amount> CaptureLocalResources() => LocalSave.Amounts(values);
+
     public void SetResource(string id, int val)
     {
         if (string.IsNullOrEmpty(id)) return;
@@ -2352,6 +2354,9 @@ public class Player_UI : MonoBehaviour
     // ── Pause / Settings / Help Modal ────────────────────────────────────────
 
     private System.Action refreshSettings, refreshSliderLabels;
+    private Button pauseSaveButton, pauseExportButton;
+    private TextMeshProUGUI pauseSaveStatus;
+    private bool pauseSaveBusy;
 
     private void BuildPauseMenuModal()
     {
@@ -2371,17 +2376,26 @@ public class Player_UI : MonoBehaviour
         win.sizeDelta = new Vector2(790, 610);
         UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
         pauseAnimator.windowTarget = win;
-        var layout = win.gameObject.AddComponent<VerticalLayoutGroup>();
-        layout.padding = new RectOffset(26, 26, 20, 20);
-        layout.spacing = 12;
-        layout.childControlWidth = layout.childControlHeight = true;
-        layout.childForceExpandWidth = true;
-        layout.childForceExpandHeight = false;
+        // Fixed outer regions keep the content independent of sprite layout preferences.
+        void Region(RectTransform rect, bool bottom, float inset, float height)
+        {
+            rect.anchorMin = new Vector2(0, bottom ? 0 : 1);
+            rect.anchorMax = new Vector2(1, bottom ? 0 : 1);
+            rect.offsetMin = new Vector2(24, bottom ? inset : -inset - height);
+            rect.offsetMax = new Vector2(-24, bottom ? inset + height : -inset);
+        }
+        void FixedHeight(GameObject go, float height)
+        {
+            var le = UITheme.GetOrAdd<LayoutElement>(go);
+            le.minHeight = le.preferredHeight = height;
+            le.flexibleHeight = 0;
+            le.layoutPriority = 10;
+        }
 
         RectTransform Row(Transform parent, string name, float height, bool equal = false)
         {
             var line = UITheme.CreateRect(name, parent);
-            line.gameObject.AddComponent<LayoutElement>().preferredHeight = height;
+            FixedHeight(line.gameObject, height);
             var flow = line.gameObject.AddComponent<HorizontalLayoutGroup>();
             flow.spacing = 10;
             flow.childAlignment = TextAnchor.MiddleLeft;
@@ -2391,16 +2405,21 @@ public class Player_UI : MonoBehaviour
             return line;
         }
         refreshSliderLabels = null;
-        var header = Row(win, "Header", 46);
-        UITheme.CreateIcon(header, "Compass", UITheme.GetUiIcon("icon_compass"), 42);
+        var header = Row(win, "Header", 44);
+        Region(header, false, 20, 44);
+        UITheme.CreateIcon(header, "Compass", UITheme.GetUiIcon("icon_compass"), 32);
         UITheme.CreateText(header, "Title", "Einstellungen", 27, UITheme.TextPrimary,
             TextAlignmentOptions.MidlineLeft, FontStyles.Bold).gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
         var close = UITheme.CreateButton(header, "Close", PointerInput.Mobile ? "×" : "Esc", UITheme.CardBg,
             UITheme.BorderSubtle, PointerInput.Mobile ? 24 : 15, TogglePauseMenu);
-        close.gameObject.AddComponent<LayoutElement>().preferredWidth = 56;
+        var closeSize = close.gameObject.AddComponent<LayoutElement>();
+        closeSize.minWidth = closeSize.preferredWidth = 52;
+        closeSize.minHeight = closeSize.preferredHeight = 36;
+        closeSize.flexibleWidth = closeSize.flexibleHeight = 0;
+        closeSize.layoutPriority = 10;
 
         var tabs = UITheme.CreateRect("Tabs", win);
-        tabs.gameObject.AddComponent<LayoutElement>().preferredHeight = 46;
+        Region(tabs, false, 76, 46);
         UITheme.ApplyPanelStyle(tabs.gameObject, UITheme.PanelBgDeep, smallRadius: true);
         var tabLayout = tabs.gameObject.AddComponent<HorizontalLayoutGroup>();
         tabLayout.padding = new RectOffset(4, 4, 4, 4);
@@ -2409,7 +2428,9 @@ public class Player_UI : MonoBehaviour
         tabLayout.childForceExpandWidth = tabLayout.childForceExpandHeight = true;
 
         var body = UITheme.CreateRect("Content", win);
-        body.gameObject.AddComponent<LayoutElement>().flexibleHeight = 1;
+        body.anchorMin = Vector2.zero; body.anchorMax = Vector2.one;
+        body.offsetMin = new Vector2(24, 112);
+        body.offsetMax = new Vector2(-24, -134);
         UITheme.ApplyPanelStyle(body.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
         var pages = new List<RectTransform>();
         var tabButtons = new List<Button>();
@@ -2424,30 +2445,50 @@ public class Player_UI : MonoBehaviour
         RectTransform Page(string name)
         {
             int index = pages.Count;
-            tabButtons.Add(UITheme.CreateButton(tabs, "Tab_" + name, name, UITheme.PanelBgDeep,
-                UITheme.BorderSubtle, 16, () => ShowPage(index)));
+            var tab = UITheme.CreateButton(tabs, "Tab_" + name, name, UITheme.PanelBgDeep,
+                UITheme.BorderSubtle, 16, () => ShowPage(index));
+            var tabSize = tab.gameObject.AddComponent<LayoutElement>();
+            tabSize.minWidth = tabSize.preferredWidth = 0;
+            tabSize.flexibleWidth = 1;
+            tabButtons.Add(tab);
             var page = UITheme.CreateRect(name, body);
             page.anchorMin = Vector2.zero; page.anchorMax = Vector2.one;
-            page.offsetMin = page.offsetMax = Vector2.zero;
-            var group = page.gameObject.AddComponent<VerticalLayoutGroup>();
-            group.padding = new RectOffset(22, 22, 18, 18);
-            group.spacing = 10;
+            page.offsetMin = new Vector2(8, 8); page.offsetMax = new Vector2(-8, -8);
+            var viewport = UITheme.CreateRect("Viewport", page);
+            viewport.anchorMin = Vector2.zero; viewport.anchorMax = Vector2.one;
+            viewport.offsetMin = Vector2.zero; viewport.offsetMax = Vector2.zero;
+            viewport.gameObject.AddComponent<Image>().color = Color.clear;
+            viewport.gameObject.AddComponent<RectMask2D>();
+            var content = UITheme.CreateRect("Rows", viewport);
+            content.anchorMin = new Vector2(0, 1); content.anchorMax = new Vector2(1, 1);
+            content.pivot = new Vector2(.5f, 1);
+            content.anchoredPosition = Vector2.zero; content.sizeDelta = Vector2.zero;
+            var group = content.gameObject.AddComponent<VerticalLayoutGroup>();
+            group.padding = new RectOffset(14, 14, 8, 10);
+            group.spacing = 8;
             group.childControlWidth = group.childControlHeight = true;
             group.childForceExpandWidth = true; group.childForceExpandHeight = false;
+            var fitter = content.gameObject.AddComponent<ContentSizeFitter>();
+            fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+            var scroll = page.gameObject.AddComponent<ScrollRect>();
+            scroll.viewport = viewport; scroll.content = content;
+            scroll.horizontal = false; scroll.vertical = true;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 30;
             pages.Add(page);
-            return page;
+            return content;
         }
         void Heading(Transform parent, string title, string description)
         {
-            UITheme.CreateText(parent, "Heading", title, 21, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
-                .gameObject.AddComponent<LayoutElement>().preferredHeight = 28;
-            UITheme.CreateText(parent, "Description", description, 15, UITheme.TextSecondary, TextAlignmentOptions.TopLeft)
-                .gameObject.AddComponent<LayoutElement>().preferredHeight = 26;
+            var heading = UITheme.CreateText(parent, "Heading", title, 21, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
+            FixedHeight(heading.gameObject, 28);
+            var descriptionText = UITheme.CreateText(parent, "Description", description, 15, UITheme.TextSecondary, TextAlignmentOptions.TopLeft);
+            FixedHeight(descriptionText.gameObject, 32);
         }
         Button Action(Transform parent, string label, UnityEngine.Events.UnityAction action, Color color, float height = 40)
         {
             var button = UITheme.CreateButton(parent, label, label, color, UITheme.BorderSubtle, 16, action);
-            button.gameObject.AddComponent<LayoutElement>().preferredHeight = height;
+            FixedHeight(button.gameObject, height);
             return button;
         }
         System.Action<bool, bool> Switch(Transform parent, string title, UnityEngine.Events.UnityAction click)
@@ -2579,7 +2620,7 @@ public class Player_UI : MonoBehaviour
         Heading(help, "Kurzreferenz", "Die Steuerung gilt in 2D und 3D.");
         void HelpRow(string topic, string desktop, string mobile)
         {
-            var line = Row(help, topic, 58);
+            var line = Row(help, topic, 56);
             UITheme.ApplyPanelStyle(line.gameObject, UITheme.CardBg, UITheme.BorderSubtle, true);
             line.GetComponent<HorizontalLayoutGroup>().padding = new RectOffset(16, 16, 0, 0);
             UITheme.CreateText(line, "Topic", topic, 16, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
@@ -2588,6 +2629,8 @@ public class Player_UI : MonoBehaviour
             var sizing = hint.gameObject.AddComponent<LayoutElement>();
             sizing.minWidth = sizing.preferredWidth = 0;
             sizing.flexibleWidth = 1;
+            sizing.minHeight = sizing.preferredHeight = 48;
+            hint.alignment = TextAlignmentOptions.MidlineLeft;
         }
         HelpRow("Kamera", "Mit WASD oder gedrückter rechter Maustaste bewegen. Mit dem Mausrad zoomen.",
             "Karte mit einem Finger verschieben und mit zwei Fingern zoomen.");
@@ -2598,21 +2641,47 @@ public class Player_UI : MonoBehaviour
         HelpRow("Truppen", "Mit Linksklick oder Rahmen auswählen. Rechtsklick gibt Befehle. F für Angriffsmarsch, H für Halten, X für Stopp.",
             "Rahmen aktivieren und ziehen. Ziel gedrückt halten oder die Minikarte nutzen.");
 
+        // Save is a small, direct action, not an extra settings category.
+        pauseSaveStatus = UITheme.CreateText(win, "SaveStatus", "", 14, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
+        Region(pauseSaveStatus.rectTransform, true, 76, 26);
+        pauseSaveStatus.overflowMode = TextOverflowModes.Ellipsis;
         var footer = UITheme.CreateRect("Actions", win);
-        footer.gameObject.AddComponent<LayoutElement>().preferredHeight = 48;
+        Region(footer, true, 20, 48);
         var footerLayout = footer.gameObject.AddComponent<HorizontalLayoutGroup>();
         footerLayout.spacing = 10; footerLayout.childControlWidth = footerLayout.childControlHeight = true; footerLayout.childForceExpandWidth = true; footerLayout.childForceExpandHeight = true;
-        UITheme.CreateButton(footer, "ResumeBtn", "Weiterspielen", UITheme.ButtonPrimary, UITheme.BorderGold, 16, TogglePauseMenu);
+        Button FooterAction(string name, string label, Color bg, UnityEngine.Events.UnityAction click)
+        {
+            var btn = UITheme.CreateButton(footer, name, label, bg, UITheme.BorderSubtle, 15, click);
+            var le = btn.gameObject.AddComponent<LayoutElement>();
+            le.minWidth = le.preferredWidth = 0;
+            le.flexibleWidth = 1;
+            return btn;
+        }
+        FooterAction("ResumeBtn", "Weiterspielen", UITheme.ButtonPrimary, TogglePauseMenu);
+        pauseSaveButton = FooterAction("SaveBtn", "Spiel speichern", UITheme.ButtonNeutral, () =>
+        {
+            pauseSaveStatus.text = LocalSave.Save(false);
+            if (pauseSaveStatus.text == "Speichern ...")
+            {
+                pauseSaveBusy = true;
+                StartCoroutine(RefreshLocalSaveStatus(pauseSaveStatus));
+            }
+            RefreshPauseSaveActions(false);
+        });
+        pauseExportButton = FooterAction("ExportBtn", "Exportieren", UITheme.CardBg, () =>
+        {
+            pauseSaveStatus.text = LocalSave.Export(!LocalSave.HasSave(false));
+        });
         if (!PointerInput.Mobile && ParallelGameWindow.IsSupported)
         {
             Button open = null;
-            open = UITheme.CreateButton(footer, "OpenGameWindowBtn", "Neues Fenster", UITheme.ButtonNeutral,
-                UITheme.BorderGoldSoft, 13, () => {
-                    string error = ParallelGameWindow.Open();
-                    open.GetComponentInChildren<TextMeshProUGUI>().text = error ?? "Neues Fenster";
-                });
+            open = Action(controls, "Neues Spielfenster", () =>
+            {
+                string error = ParallelGameWindow.Open();
+                open.GetComponentInChildren<TextMeshProUGUI>().text = error ?? "Neues Spielfenster";
+            }, UITheme.CardBg);
         }
-        returnMenuBtn = UITheme.CreateButton(footer, "ReturnMenuBtn", "Hauptmenü", UITheme.CardBg, UITheme.BorderGoldSoft, 15, () =>
+        returnMenuBtn = FooterAction("ReturnMenuBtn", "Hauptmenü", UITheme.CardBg, () =>
         {
             if (!pendingReturnMenuConfirm)
             {
@@ -2626,7 +2695,7 @@ public class Player_UI : MonoBehaviour
         });
         returnMenuBtnLabel = returnMenuBtn.GetComponentInChildren<TextMeshProUGUI>();
         returnMenuBtnLabel.color = UITheme.TextNegative;
-        refreshSettings = () => { RefreshGraphics(); RefreshControls(); RefreshSchoolModeButtonLabel(); };
+        refreshSettings = () => { RefreshGraphics(); RefreshControls(); RefreshSchoolModeButtonLabel(); RefreshPauseSaveActions(true); };
         refreshSettings();
         ShowPage(1);
         pauseMenuModal.SetActive(false);
@@ -2634,6 +2703,28 @@ public class Player_UI : MonoBehaviour
 
     private static int originalVSync, originalFrameRate;
     private static bool originalFrameSettingsKnown;
+    private void RefreshPauseSaveActions(bool refreshText)
+    {
+        if (!pauseSaveButton || !pauseExportButton || !pauseSaveStatus) return;
+        bool local = LocalSave.IsLocalSession;
+        pauseSaveButton.interactable = local && LocalSave.Available &&
+            GameManager.Instance != null && !GameManager.Instance.IsMatchEnded && !pauseSaveBusy;
+        pauseExportButton.gameObject.SetActive(local);
+        pauseExportButton.interactable = local && !pauseSaveBusy && (LocalSave.HasSave(false) || LocalSave.HasSave(true));
+        if (refreshText && !pauseSaveBusy)
+            pauseSaveStatus.text = !local ? "Speichern nur im Einzelspieler verfügbar."
+                : LocalSave.HasSave(false) ? "Letzte lokale Sicherung: " + LocalSave.Describe(false)
+                : LocalSave.HasSave(true) ? "Letzter Autosave: " + LocalSave.Describe(true)
+                : "Lokaler Spielstand · Autosave alle 5 Minuten";
+    }
+    private System.Collections.IEnumerator RefreshLocalSaveStatus(TextMeshProUGUI label)
+    {
+        float deadline = Time.realtimeSinceStartup + 20f;
+        while (label && LocalSave.SyncStatus == "Speichern ..." && Time.realtimeSinceStartup < deadline) yield return new WaitForSecondsRealtime(.25f);
+        if (label) label.text = LocalSave.SyncStatus == "Speichern ..." ? "Speichern dauert länger ..." : LocalSave.SyncStatus;
+        pauseSaveBusy = false;
+        RefreshPauseSaveActions(false);
+    }
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
     internal static void ApplyFrameLimit()
     {

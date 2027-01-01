@@ -128,7 +128,7 @@ public class Ship : MonoBehaviour
         netTargetRot = transform.rotation.eulerAngles.z;
 
         // ONLY assign local crew once the ship has finished construction!
-        if (isLocal && IsConstructed() && assignedCrew == null)
+        if (LocalSave.Pending == null && isLocal && IsConstructed() && assignedCrew == null)
         {
             AssignFirstAvailableVillager();
         }
@@ -190,7 +190,7 @@ public class Ship : MonoBehaviour
 
         if (!IsConstructed()) return;
 
-        if (isLocal && assignedCrew == null) AssignFirstAvailableVillager();
+        if (LocalSave.Pending == null && isLocal && assignedCrew == null) AssignFirstAvailableVillager();
 
         if (IsExploring)
         {
@@ -650,6 +650,11 @@ public class Ship : MonoBehaviour
 
     public bool HasCrew() => assignedCrew != null;
 
+    internal void RestoreLocalCrew(Villager v)
+    {
+        if (assignedCrew && assignedCrew != v) { var old = assignedCrew; assignedCrew = null; old.ReleaseFromShip(); old.gameObject.SetActive(true); }
+        if (v && assignedCrew != v) AssignCrew(v);
+    }
     public void AssignCrew(Villager v)
     {
         if (v == null) return;

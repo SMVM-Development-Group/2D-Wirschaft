@@ -20,6 +20,7 @@ public class FogProjector : MonoBehaviour
     private static int exploredResolution = 1024;
     private static float exploredWorldSize = 1000f;
 
+    internal static List<Vector2Int> CaptureLocalExploration() => new List<Vector2Int>(exploredCells);
     public static int ExplorationVersion => explorationVersion;
 
     [Header("Fog Settings (Preserved Scene Bindings)")]
