@@ -2364,25 +2364,25 @@ public class Player_UI : MonoBehaviour
         pauseMenuModal = root.gameObject;
         root.anchorMin = Vector2.zero; root.anchorMax = Vector2.one;
         root.offsetMin = root.offsetMax = Vector2.zero;
-        root.gameObject.AddComponent<Image>().color = UITheme.BackdropDim;
+        root.gameObject.AddComponent<Image>().color = new Color32(3, 14, 21, 135);
         pauseAnimator = root.gameObject.AddComponent<UIPanelAnimator>();
 
         var fit = UITheme.CreateRect("SettingsBounds", root);
         fit.anchorMin = fit.anchorMax = fit.pivot = Vector2.one * .5f;
-        fit.sizeDelta = new Vector2(790, 610);
+        fit.sizeDelta = new Vector2(840, 590);
         fit.gameObject.AddComponent<SettingsFit>();
         RectTransform win = UITheme.CreateRect("PauseWindow", fit);
         win.anchorMin = win.anchorMax = win.pivot = Vector2.one * .5f;
-        win.sizeDelta = new Vector2(790, 610);
-        UITheme.ApplyPanelStyle(win.gameObject, UITheme.PanelBg, UITheme.BorderGold);
+        win.sizeDelta = new Vector2(840, 590);
+        UITheme.ApplyHudStyle(win.gameObject); // same nine-sliced maritime glass and brass frame as the HUD
         pauseAnimator.windowTarget = win;
         // Fixed outer regions keep the content independent of sprite layout preferences.
         void Region(RectTransform rect, bool bottom, float inset, float height)
         {
             rect.anchorMin = new Vector2(0, bottom ? 0 : 1);
             rect.anchorMax = new Vector2(1, bottom ? 0 : 1);
-            rect.offsetMin = new Vector2(24, bottom ? inset : -inset - height);
-            rect.offsetMax = new Vector2(-24, bottom ? inset + height : -inset);
+            rect.offsetMin = new Vector2(22, bottom ? inset : -inset - height);
+            rect.offsetMax = new Vector2(-22, bottom ? inset + height : -inset);
         }
         void FixedHeight(GameObject go, float height)
         {
@@ -2405,33 +2405,37 @@ public class Player_UI : MonoBehaviour
             return line;
         }
         refreshSliderLabels = null;
-        var header = Row(win, "Header", 44);
-        Region(header, false, 20, 44);
-        UITheme.CreateIcon(header, "Compass", UITheme.GetUiIcon("icon_compass"), 32);
-        UITheme.CreateText(header, "Title", "Einstellungen", 27, UITheme.TextPrimary,
+        var header = Row(win, "Header", 48);
+        Region(header, false, 18, 48);
+        UITheme.CreateIcon(header, "Compass", UITheme.GetUiIcon("icon_compass"), 40);
+        UITheme.CreateText(header, "Title", "SPIELMENÜ", 23, UITheme.TextGold,
             TextAlignmentOptions.MidlineLeft, FontStyles.Bold).gameObject.AddComponent<LayoutElement>().flexibleWidth = 1;
-        var close = UITheme.CreateButton(header, "Close", PointerInput.Mobile ? "×" : "Esc", UITheme.CardBg,
-            UITheme.BorderSubtle, PointerInput.Mobile ? 24 : 15, TogglePauseMenu);
+        var close = UITheme.CreateButton(header, "Close", PointerInput.Mobile ? "×" : "Esc", Color.clear,
+            UITheme.BorderGoldSoft, PointerInput.Mobile ? 24 : 14, TogglePauseMenu);
         var closeSize = close.gameObject.AddComponent<LayoutElement>();
         closeSize.minWidth = closeSize.preferredWidth = 52;
         closeSize.minHeight = closeSize.preferredHeight = 36;
         closeSize.flexibleWidth = closeSize.flexibleHeight = 0;
         closeSize.layoutPriority = 10;
 
+        // The narrow settings navigation mirrors the compact command dock.
+        // Leave the actual world visible behind a single cohesive HUD frame.
         var tabs = UITheme.CreateRect("Tabs", win);
-        Region(tabs, false, 76, 46);
-        UITheme.ApplyPanelStyle(tabs.gameObject, UITheme.PanelBgDeep, smallRadius: true);
-        var tabLayout = tabs.gameObject.AddComponent<HorizontalLayoutGroup>();
-        tabLayout.padding = new RectOffset(4, 4, 4, 4);
-        tabLayout.spacing = 3;
+        tabs.anchorMin = new Vector2(0, 0); tabs.anchorMax = new Vector2(0, 1);
+        tabs.offsetMin = new Vector2(22, 105); tabs.offsetMax = new Vector2(186, -80);
+        UITheme.ApplyPanelStyle(tabs.gameObject, new Color32(6, 25, 35, 205), smallRadius: true);
+        var tabLayout = tabs.gameObject.AddComponent<VerticalLayoutGroup>();
+        tabLayout.padding = new RectOffset(8, 8, 10, 10);
+        tabLayout.spacing = 6;
         tabLayout.childControlWidth = tabLayout.childControlHeight = true;
-        tabLayout.childForceExpandWidth = tabLayout.childForceExpandHeight = true;
+        tabLayout.childForceExpandWidth = true;
+        tabLayout.childForceExpandHeight = false;
 
         var body = UITheme.CreateRect("Content", win);
         body.anchorMin = Vector2.zero; body.anchorMax = Vector2.one;
-        body.offsetMin = new Vector2(24, 112);
-        body.offsetMax = new Vector2(-24, -134);
-        UITheme.ApplyPanelStyle(body.gameObject, UITheme.PanelBgDeep, UITheme.BorderSubtle, true);
+        body.offsetMin = new Vector2(198, 105);
+        body.offsetMax = new Vector2(-22, -80);
+        UITheme.ApplyPanelStyle(body.gameObject, new Color32(6, 25, 35, 188), smallRadius: true);
         var pages = new List<RectTransform>();
         var tabButtons = new List<Button>();
         void ShowPage(int index)
@@ -2439,24 +2443,31 @@ public class Player_UI : MonoBehaviour
             for (int i = 0; i < pages.Count; i++)
             {
                 pages[i].gameObject.SetActive(i == index);
-                UITheme.SetButtonBaseColor(tabButtons[i], i == index ? UITheme.ButtonPrimary : UITheme.PanelBgDeep);
+                UITheme.SetButtonBaseColor(tabButtons[i], i == index ? UITheme.ButtonPrimary : Color.clear);
+                tabButtons[i].GetComponentInChildren<TextMeshProUGUI>().color = i == index ? UITheme.TextGold : UITheme.TextSecondary;
             }
         }
         RectTransform Page(string name)
         {
             int index = pages.Count;
-            var tab = UITheme.CreateButton(tabs, "Tab_" + name, name, UITheme.PanelBgDeep,
-                UITheme.BorderSubtle, 16, () => ShowPage(index));
-            var tabSize = tab.gameObject.AddComponent<LayoutElement>();
+            var tab = UITheme.CreateButton(tabs, "Tab_" + name, name, Color.clear,
+                UITheme.BorderGoldSoft, 16, () => ShowPage(index));
+            FixedHeight(tab.gameObject, 44);
+            var tabSize = tab.GetComponent<LayoutElement>();
             tabSize.minWidth = tabSize.preferredWidth = 0;
             tabSize.flexibleWidth = 1;
+            var tabLabel = tab.GetComponentInChildren<TextMeshProUGUI>();
+            tabLabel.alignment = TextAlignmentOptions.MidlineLeft;
+            tabLabel.rectTransform.offsetMin = new Vector2(15, 2);
+            tabLabel.rectTransform.offsetMax = new Vector2(-10, -2);
+            tabLabel.textWrappingMode = TextWrappingModes.NoWrap;
             tabButtons.Add(tab);
             var page = UITheme.CreateRect(name, body);
             page.anchorMin = Vector2.zero; page.anchorMax = Vector2.one;
             page.offsetMin = new Vector2(8, 8); page.offsetMax = new Vector2(-8, -8);
             var viewport = UITheme.CreateRect("Viewport", page);
             viewport.anchorMin = Vector2.zero; viewport.anchorMax = Vector2.one;
-            viewport.offsetMin = Vector2.zero; viewport.offsetMax = Vector2.zero;
+            viewport.offsetMin = Vector2.zero; viewport.offsetMax = new Vector2(-10, 0);
             viewport.gameObject.AddComponent<Image>().color = Color.clear;
             viewport.gameObject.AddComponent<RectMask2D>();
             var content = UITheme.CreateRect("Rows", viewport);
@@ -2464,7 +2475,7 @@ public class Player_UI : MonoBehaviour
             content.pivot = new Vector2(.5f, 1);
             content.anchoredPosition = Vector2.zero; content.sizeDelta = Vector2.zero;
             var group = content.gameObject.AddComponent<VerticalLayoutGroup>();
-            group.padding = new RectOffset(14, 14, 8, 10);
+            group.padding = new RectOffset(14, 12, 8, 10);
             group.spacing = 8;
             group.childControlWidth = group.childControlHeight = true;
             group.childForceExpandWidth = true; group.childForceExpandHeight = false;
@@ -2475,6 +2486,24 @@ public class Player_UI : MonoBehaviour
             scroll.horizontal = false; scroll.vertical = true;
             scroll.movementType = ScrollRect.MovementType.Clamped;
             scroll.scrollSensitivity = 30;
+            // Small auto-hiding sea-glass scroll thumb for longer pages.
+            var bar = UITheme.CreateRect("Scrollbar", page);
+            bar.anchorMin = new Vector2(1, 0); bar.anchorMax = new Vector2(1, 1);
+            bar.offsetMin = new Vector2(-7, 8); bar.offsetMax = new Vector2(-2, -8);
+            UITheme.ApplyPanelStyle(bar.gameObject, UITheme.InputBg, smallRadius: true);
+            var thumbArea = UITheme.CreateRect("SlidingArea", bar);
+            thumbArea.anchorMin = Vector2.zero; thumbArea.anchorMax = Vector2.one;
+            thumbArea.offsetMin = thumbArea.offsetMax = Vector2.zero;
+            var thumb = UITheme.CreateRect("Handle", thumbArea);
+            thumb.anchorMin = Vector2.zero; thumb.anchorMax = Vector2.one;
+            thumb.offsetMin = thumb.offsetMax = Vector2.zero;
+            var thumbImage = UITheme.ApplyPanelStyle(thumb.gameObject, UITheme.TextMuted, smallRadius: true);
+            var scrollbar = bar.gameObject.AddComponent<Scrollbar>();
+            scrollbar.direction = Scrollbar.Direction.BottomToTop;
+            scrollbar.handleRect = thumb;
+            scrollbar.targetGraphic = thumbImage;
+            scroll.verticalScrollbar = scrollbar;
+            scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
             pages.Add(page);
             return content;
         }
@@ -2482,18 +2511,18 @@ public class Player_UI : MonoBehaviour
         {
             var heading = UITheme.CreateText(parent, "Heading", title, 21, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold);
             FixedHeight(heading.gameObject, 28);
-            var descriptionText = UITheme.CreateText(parent, "Description", description, 15, UITheme.TextSecondary, TextAlignmentOptions.TopLeft);
-            FixedHeight(descriptionText.gameObject, 32);
+            var descriptionText = UITheme.CreateText(parent, "Description", description, 14, UITheme.TextMuted, TextAlignmentOptions.TopLeft);
+            FixedHeight(descriptionText.gameObject, 30);
         }
         Button Action(Transform parent, string label, UnityEngine.Events.UnityAction action, Color color, float height = 40)
         {
-            var button = UITheme.CreateButton(parent, label, label, color, UITheme.BorderSubtle, 16, action);
+            var button = UITheme.CreateButton(parent, label, label, color, UITheme.BorderGoldSoft, 15, action);
             FixedHeight(button.gameObject, height);
             return button;
         }
         System.Action<bool, bool> Switch(Transform parent, string title, UnityEngine.Events.UnityAction click)
         {
-            var button = Action(parent, title, click, UITheme.CardBg, 48);
+            var button = Action(parent, title, click, Color.Lerp(UITheme.PanelBgDeep, UITheme.CardBg, .45f), 44);
             var label = button.GetComponentInChildren<TextMeshProUGUI>();
             label.alignment = TextAlignmentOptions.MidlineLeft;
             label.rectTransform.offsetMin = new Vector2(16, 0);
@@ -2515,7 +2544,7 @@ public class Player_UI : MonoBehaviour
             {
                 button.interactable = available;
                 status.text = enabled ? "An" : "Aus";
-                rail.color = enabled ? UITheme.ButtonPrimary : UITheme.CardBgHover;
+                rail.color = enabled ? UITheme.ButtonPrimary : UITheme.InputBg;
                 knob.rectTransform.anchoredPosition = new Vector2(enabled ? 10 : -10, 0);
             };
         }
@@ -2533,7 +2562,7 @@ public class Player_UI : MonoBehaviour
 
         RectTransform graphics = Page("Grafik");
         Heading(graphics, "Ansicht & Leistung", "Wähle die Kartenansicht und den Detailgrad der Spielwelt.");
-        var strip = Row(graphics, "Qualität", 52, true);
+        var strip = Row(graphics, "Qualität", 44, true);
         var choices = new List<Button>();
         var names = new[] { "2D", "3D  Niedrig", "3D  Normal", "3D  Hoch" };
         var tips = new[] { "Flache Kartenansicht mit animierten Figuren.", "Reduzierte Details für mobile Geräte.",
@@ -2548,11 +2577,11 @@ public class Player_UI : MonoBehaviour
         {
             int mode = IslesView.CurrentMode;
             for (int i = 0; i < choices.Count; i++)
-                UITheme.SetButtonBaseColor(choices[i], i == mode ? UITheme.ButtonPrimary : UITheme.CardBg);
+                UITheme.SetButtonBaseColor(choices[i], i == mode ? UITheme.ButtonPrimary : new Color32(9, 36, 47, 220));
             detail.text = tips[mode];
             int fps = PlayerPrefs.GetInt("Graphics.FPS", 0);
             for (int i = 0; i < limits.Length; i++)
-                UITheme.SetButtonBaseColor(fpsButtons[i], fps == limits[i] ? UITheme.ButtonPrimary : UITheme.CardBg);
+                UITheme.SetButtonBaseColor(fpsButtons[i], fps == limits[i] ? UITheme.ButtonPrimary : new Color32(9, 36, 47, 220));
             bool available = IslesView.RaysSupported;
             bool on = available && IslesView.RaysRequested && mode == 3;
             rays(on, available && mode == 3);
@@ -2562,7 +2591,11 @@ public class Player_UI : MonoBehaviour
         for (int i = 0; i < names.Length; i++)
         {
             int selected = i;
-            choices.Add(Action(strip, names[i], () => { IslesView.SetMode(selected); RefreshGraphics(); RefreshViewModeHud(); }, UITheme.ButtonNeutral, 50));
+            var choice = Action(strip, names[i], () => { IslesView.SetMode(selected); RefreshGraphics(); RefreshViewModeHud(); }, UITheme.ButtonNeutral, 44);
+            var choiceSize = choice.GetComponent<LayoutElement>();
+            choiceSize.minWidth = choiceSize.preferredWidth = 0;
+            choiceSize.flexibleWidth = 1;
+            choices.Add(choice);
         }
         var fpsRow = Row(graphics, "FrameRate", 48);
         UITheme.CreateText(fpsRow, "Label", "Bildrate", 17, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
@@ -2576,7 +2609,9 @@ public class Player_UI : MonoBehaviour
                 ApplyFrameLimit();
                 RefreshGraphics();
             }, UITheme.CardBg);
-            option.GetComponent<LayoutElement>().preferredWidth = 138;
+            var fpsSize = option.GetComponent<LayoutElement>();
+            fpsSize.minWidth = fpsSize.preferredWidth = 104;
+            fpsSize.flexibleWidth = 0;
             fpsButtons.Add(option);
         }
         rays = Switch(graphics, "Raytracing (RTX)", () => { IslesView.SetRays(!IslesView.RaysRequested); RefreshGraphics(); });
@@ -2621,10 +2656,10 @@ public class Player_UI : MonoBehaviour
         void HelpRow(string topic, string desktop, string mobile)
         {
             var line = Row(help, topic, 56);
-            UITheme.ApplyPanelStyle(line.gameObject, UITheme.CardBg, UITheme.BorderSubtle, true);
+            UITheme.ApplyPanelStyle(line.gameObject, Color.Lerp(UITheme.PanelBgDeep, UITheme.CardBg, .40f), smallRadius: true);
             line.GetComponent<HorizontalLayoutGroup>().padding = new RectOffset(16, 16, 0, 0);
             UITheme.CreateText(line, "Topic", topic, 16, UITheme.TextGold, TextAlignmentOptions.MidlineLeft, FontStyles.Bold)
-                .gameObject.AddComponent<LayoutElement>().preferredWidth = 100;
+                .gameObject.AddComponent<LayoutElement>().preferredWidth = 88;
             var hint = UITheme.CreateText(line, "Hint", PointerInput.Mobile ? mobile : desktop, 15, UITheme.TextPrimary);
             var sizing = hint.gameObject.AddComponent<LayoutElement>();
             sizing.minWidth = sizing.preferredWidth = 0;
@@ -2643,22 +2678,25 @@ public class Player_UI : MonoBehaviour
 
         // Save is a small, direct action, not an extra settings category.
         pauseSaveStatus = UITheme.CreateText(win, "SaveStatus", "", 14, UITheme.TextSecondary, TextAlignmentOptions.MidlineLeft);
-        Region(pauseSaveStatus.rectTransform, true, 76, 26);
+        Region(pauseSaveStatus.rectTransform, true, 72, 24);
         pauseSaveStatus.overflowMode = TextOverflowModes.Ellipsis;
         var footer = UITheme.CreateRect("Actions", win);
-        Region(footer, true, 20, 48);
+        Region(footer, true, 20, 42);
+        UITheme.ApplyPanelStyle(footer.gameObject, new Color32(6, 25, 35, 188), smallRadius: true);
         var footerLayout = footer.gameObject.AddComponent<HorizontalLayoutGroup>();
-        footerLayout.spacing = 10; footerLayout.childControlWidth = footerLayout.childControlHeight = true; footerLayout.childForceExpandWidth = true; footerLayout.childForceExpandHeight = true;
+        footerLayout.padding = new RectOffset(5, 5, 4, 4);
+        footerLayout.spacing = 5; footerLayout.childControlWidth = footerLayout.childControlHeight = true; footerLayout.childForceExpandWidth = true; footerLayout.childForceExpandHeight = true;
         Button FooterAction(string name, string label, Color bg, UnityEngine.Events.UnityAction click)
         {
-            var btn = UITheme.CreateButton(footer, name, label, bg, UITheme.BorderSubtle, 15, click);
+            var btn = UITheme.CreateButton(footer, name, label, bg, UITheme.BorderGoldSoft, 15, click);
             var le = btn.gameObject.AddComponent<LayoutElement>();
             le.minWidth = le.preferredWidth = 0;
             le.flexibleWidth = 1;
             return btn;
         }
-        FooterAction("ResumeBtn", "Weiterspielen", UITheme.ButtonPrimary, TogglePauseMenu);
-        pauseSaveButton = FooterAction("SaveBtn", "Spiel speichern", UITheme.ButtonNeutral, () =>
+        var resume = FooterAction("ResumeBtn", "Weiterspielen", UITheme.ButtonPrimary, TogglePauseMenu);
+        resume.GetComponent<LayoutElement>().flexibleWidth = 1.35f;
+        pauseSaveButton = FooterAction("SaveBtn", "Spiel speichern", Color.clear, () =>
         {
             pauseSaveStatus.text = LocalSave.Save(false);
             if (pauseSaveStatus.text == "Speichern ...")
@@ -2668,7 +2706,7 @@ public class Player_UI : MonoBehaviour
             }
             RefreshPauseSaveActions(false);
         });
-        pauseExportButton = FooterAction("ExportBtn", "Exportieren", UITheme.CardBg, () =>
+        pauseExportButton = FooterAction("ExportBtn", "Exportieren", Color.clear, () =>
         {
             pauseSaveStatus.text = LocalSave.Export(!LocalSave.HasSave(false));
         });
@@ -2681,7 +2719,7 @@ public class Player_UI : MonoBehaviour
                 open.GetComponentInChildren<TextMeshProUGUI>().text = error ?? "Neues Spielfenster";
             }, UITheme.CardBg);
         }
-        returnMenuBtn = FooterAction("ReturnMenuBtn", "Hauptmenü", UITheme.CardBg, () =>
+        returnMenuBtn = FooterAction("ReturnMenuBtn", "Hauptmenü", Color.clear, () =>
         {
             if (!pendingReturnMenuConfirm)
             {
@@ -2694,7 +2732,7 @@ public class Player_UI : MonoBehaviour
             GameManager.Instance?.ReturnToMenu();
         });
         returnMenuBtnLabel = returnMenuBtn.GetComponentInChildren<TextMeshProUGUI>();
-        returnMenuBtnLabel.color = UITheme.TextNegative;
+        returnMenuBtnLabel.color = UITheme.TextSecondary;
         refreshSettings = () => { RefreshGraphics(); RefreshControls(); RefreshSchoolModeButtonLabel(); RefreshPauseSaveActions(true); };
         refreshSettings();
         ShowPage(1);
@@ -2742,8 +2780,10 @@ public class Player_UI : MonoBehaviour
         System.Func<float, string> format = null, float min = 0f, float max = 1f)
     {
         RectTransform row = UITheme.CreateRect("Slider_" + label, parent);
-        row.gameObject.AddComponent<LayoutElement>().preferredHeight = 52f;
-        UITheme.ApplyPanelStyle(row.gameObject, UITheme.CardBg, UITheme.BorderSubtle, true);
+        var rowSize = UITheme.GetOrAdd<LayoutElement>(row.gameObject);
+        rowSize.minHeight = rowSize.preferredHeight = 48f;
+        rowSize.flexibleHeight = 0; rowSize.layoutPriority = 10;
+        UITheme.ApplyPanelStyle(row.gameObject, new Color32(9, 36, 47, 220), UITheme.BorderSubtle, true);
         HorizontalLayoutGroup hlg = row.gameObject.AddComponent<HorizontalLayoutGroup>();
         hlg.spacing = 12f;
         hlg.padding = new RectOffset(16, 16, 0, 0);
@@ -2753,12 +2793,12 @@ public class Player_UI : MonoBehaviour
         hlg.childControlHeight = true;
 
         TextMeshProUGUI lbl = UITheme.CreateText(row, "Lbl", label, 16f, UITheme.TextPrimary, TextAlignmentOptions.MidlineLeft);
-        lbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 170f;
+        lbl.gameObject.AddComponent<LayoutElement>().preferredWidth = 152f;
 
         RectTransform sliderRT = UITheme.CreateRect("SliderObj", row);
         LayoutElement sle = sliderRT.gameObject.AddComponent<LayoutElement>();
         sle.flexibleWidth = 1f;
-        sle.preferredHeight = 20f;
+        sle.preferredHeight = 28f;
 
         sliderRT.gameObject.AddComponent<Image>().color = Color.clear;
         Slider slider = sliderRT.gameObject.AddComponent<Slider>();
@@ -2824,8 +2864,8 @@ public class Player_UI : MonoBehaviour
         {
             CloseAllModalsExcept("pause");
             pendingReturnMenuConfirm = false;
-            if (returnMenuBtnLabel != null) { returnMenuBtnLabel.text = "Hauptmenü"; returnMenuBtnLabel.color = UITheme.TextNegative; }
-            if (returnMenuBtn != null) UITheme.SetButtonBaseColor(returnMenuBtn, UITheme.CardBg);
+            if (returnMenuBtnLabel != null) { returnMenuBtnLabel.text = "Hauptmenü"; returnMenuBtnLabel.color = UITheme.TextSecondary; }
+            if (returnMenuBtn != null) UITheme.SetButtonBaseColor(returnMenuBtn, Color.clear);
             if (AudioManager.Instance != null)
             {
                 if (masterVolSlider != null) masterVolSlider.SetValueWithoutNotify(AudioManager.Instance.MasterVolume);
